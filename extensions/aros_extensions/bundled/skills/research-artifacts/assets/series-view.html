@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Research data explorer</title>
+<style>
+  :root { color-scheme:light dark; --paper:#fff; --ink:#202833; --muted:#627181; --line:#dce2e7; --accent:#246bce; }
+  @media(prefers-color-scheme:dark) { :root { --paper:#181c22; --ink:#e3e9ef; --muted:#9ba8b6; --line:#37424e; --accent:#8bbcff; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--paper); color:var(--ink); font:16px/1.6 system-ui,sans-serif; letter-spacing:0; }
+  main { max-width:1100px; margin:auto; padding:clamp(18px,4vw,48px); }
+  h1 { font-size:28px; line-height:1.25; margin:0 0 12px; overflow-wrap:anywhere; }
+  p { margin:0 0 18px; max-width:78ch; overflow-wrap:anywhere; }
+  .muted, figcaption { color:var(--muted); font-size:13px; }
+  fieldset { border:0; padding:0; margin:0; min-width:0; max-width:100%; display:flex; gap:10px 18px; flex-wrap:wrap; }
+  legend { font-size:13px; color:var(--muted); margin-bottom:8px; }
+  fieldset label { display:flex; align-items:center; gap:6px; min-width:0; max-width:100%; }
+  .series-name { min-width:0; overflow-wrap:anywhere; }
+  fieldset input, .swatch { flex-shrink:0; }
+  .controls { display:flex; flex-wrap:wrap; gap:18px 30px; align-items:end; border-block:1px solid var(--line); padding:16px 0; }
+  .range { display:flex; gap:10px; flex-wrap:wrap; align-items:end; }
+  .range label { display:grid; gap:3px; font-size:13px; color:var(--muted); }
+  input[type=number] { width:110px; color:var(--ink); background:var(--paper); border:1px solid var(--line); border-radius:5px; padding:7px; font:inherit; }
+  input[type=checkbox] { accent-color:var(--accent); }
+  button { color:var(--ink); background:var(--paper); border:1px solid var(--line); border-radius:5px; padding:7px 12px; font:inherit; cursor:pointer; }
+  input, button, textarea { letter-spacing:0; }
+  button:focus-visible, textarea:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  figure { margin:20px 0; }
+  svg { display:block; width:100%; height:auto; overflow:visible; }
+  svg text { fill:var(--muted); font:12px system-ui,sans-serif; }
+  .plot-line { fill:none; stroke-width:2; vector-effect:non-scaling-stroke; }
+  .grid { stroke:var(--line); stroke-width:1; }
+  #status { min-height:1.5em; }
+  #discussion { border-top:1px solid var(--line); padding-top:16px; }
+  #discussion label { display:block; margin-bottom:6px; font-size:14px; }
+  textarea { display:block; width:100%; min-width:0; resize:vertical; color:var(--ink); background:var(--paper); border:1px solid var(--line); border-radius:5px; padding:10px; font:14px/1.5 system-ui,sans-serif; overflow-wrap:anywhere; margin-bottom:14px; }
+  .discussion-actions { display:flex; flex-wrap:wrap; gap:10px; }
+  #copy-status { min-height:1.5em; margin:8px 0 0; }
+  details { border-top:1px solid var(--line); padding-top:16px; margin-top:20px; }
+  summary { cursor:pointer; }
+  .table-scroll { overflow:auto; max-height:340px; margin-top:14px; }
+  table { width:100%; border-collapse:collapse; text-align:right; font-size:13px; font-variant-numeric:tabular-nums; }
+  th,td { white-space:nowrap; padding:7px 12px; border-bottom:1px solid var(--line); }
+  td { white-space:pre; }
+  th { position:sticky; top:0; background:var(--paper); }
+  .empty { color:var(--muted); }
+  @media(max-width:500px) { main { padding:18px; } .controls { gap:14px; } fieldset label { font-size:14px; } }
+</style>
+<main>
+  <h1 id="title"></h1><p id="description"></p>
+  <div class="controls">
+    <fieldset id="series"><legend>Series</legend></fieldset>
+    <div class="range"><label>From x<input id="from" type="number" step="any"></label><label>To x<input id="to" type="number" step="any"></label><button id="reset" type="button">Reset range</button></div>
+  </div>
+  <figure>
+    <svg id="plot" viewBox="0 0 960 440" role="img" aria-label="Selected research data series"></svg>
+    <figcaption id="status" aria-live="polite"></figcaption>
+  </figure>
+  <section id="discussion" aria-label="Discussion" hidden>
+    <label for="question">Discussion question</label>
+    <textarea id="question" rows="3"></textarea>
+    <label for="discussion-summary">Selection summary</label>
+    <textarea id="discussion-summary" rows="9" readonly></textarea>
+    <div class="discussion-actions">
+      <button id="compose" type="button" hidden>Add to conversation draft</button>
+      <button id="copy-summary" type="button">Copy summary</button>
+    </div>
+    <p id="copy-status" class="muted" role="status"></p>
+  </section>
+  <details><summary>Source data and chart conventions</summary>
+    <p id="source" class="muted"></p>
+    <p class="muted">The chart uses linear axes and connects rows in their original order. Empty y cells stay gaps. Filtering changes only this view. The table retains the CSV cell text.</p>
+    <p id="table-note" class="muted"></p><div class="table-scroll"><table id="table"></table></div>
+  </details>
+</main>
+<script type="application/json" id="research-data">__RESEARCH_DATA__</script>
+<script>
+  const data = JSON.parse(document.getElementById('research-data').textContent);
+  const $ = id => document.getElementById(id);
+  $('title').textContent = document.title = data.title;
+  $('description').textContent = data.description;
+  $('source').textContent = `${data.source} · ${data.rows.length} rows · ${data.columns.slice(1).join(', ')}`;
+  const colors = ['#397dcc','#c06b28','#2f8b7a','#a35fa2','#73862a','#bf6475'];
+  const enabled = data.columns.slice(1).map(() => true);
+  const extent = values => values.reduce((range, value) => [Math.min(range[0], value), Math.max(range[1], value)], [Infinity, -Infinity]);
+  const originalX = extent(data.rows.map(row => row.values[0]));
+  const discussionEnabled = Boolean(data.discussionPrompt?.trim());
+  let shownRows = 0;
+  function updateDiscussion() {
+    if (!discussionEnabled) return;
+    const lo = $('from').valueAsNumber, hi = $('to').valueAsNumber;
+    const validRange = Number.isFinite(lo) && Number.isFinite(hi) && lo <= hi;
+    const lines = [
+      `Chart: ${data.title}`,
+      `Source: ${data.source}`,
+      `Series: ${JSON.stringify(data.columns.slice(1).filter((_, index) => enabled[index]))}`,
+      `X axis: ${data.xLabel} (column: ${data.columns[0]})`,
+      `X range: ${$('from').value || '(unset)'} to ${$('to').value || '(unset)'}${validRange ? '' : ' (invalid range)'}`,
+    ];
+    if (data.yLabel) lines.push(`Y axis: ${data.yLabel}`);
+    lines.push(`Rows shown: ${shownRows} of ${data.rows.length} (table: ${Math.min(shownRows, 200)})`,
+      `Question: ${$('question').value}`);
+    $('discussion-summary').value = lines.join('\n');
+    $('copy-status').textContent = '';
+  }
+  if (discussionEnabled) {
+    $('discussion').hidden = false;
+    $('question').value = data.discussionPrompt;
+    $('question').addEventListener('input', updateDiscussion);
+    $('compose').hidden = window.parent === window;
+    $('compose').addEventListener('click', () => {
+      window.parent.postMessage({ type: 'artifact:compose', text: $('discussion-summary').value }, '*');
+    });
+    $('copy-summary').addEventListener('click', async () => {
+      const summary = $('discussion-summary');
+      summary.focus(); summary.select();
+      try {
+        if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(summary.value);
+        else if (!document.execCommand('copy')) throw new Error('Clipboard unavailable');
+        $('copy-status').textContent = 'Summary copied.';
+      } catch {
+        $('copy-status').textContent = 'Clipboard unavailable. Summary selected.';
+      }
+    });
+  }
+  function reset() { $('from').value = originalX[0]; $('to').value = originalX[1]; draw(); }
+  data.columns.slice(1).forEach((name, index) => {
+    const label = document.createElement('label'), input = document.createElement('input');
+    input.type = 'checkbox'; input.checked = true;
+    input.addEventListener('change', () => { enabled[index] = input.checked; draw(); });
+    const swatch = document.createElement('span'); swatch.className = 'swatch'; swatch.textContent = '●'; swatch.style.color = colors[index % colors.length]; swatch.setAttribute('aria-hidden','true');
+    const caption = document.createElement('span'); caption.className = 'series-name'; caption.textContent = name;
+    label.append(input,swatch,caption); $('series').append(label);
+  });
+  function node(tag, attrs = {}, text) {
+    const result = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [name,value] of Object.entries(attrs)) result.setAttribute(name,value);
+    if (text !== undefined) result.textContent = text;
+    return result;
+  }
+  function draw() {
+    const lo = $('from').valueAsNumber, hi = $('to').valueAsNumber, plot = $('plot');
+    plot.replaceChildren();
+    const selected = Number.isFinite(lo) && Number.isFinite(hi) && lo <= hi
+      ? data.rows.filter(row => row.values[0] >= lo && row.values[0] <= hi) : [];
+    shownRows = selected.length;
+    updateDiscussion();
+    $('status').textContent = selected.length ? `${selected.length} of ${data.rows.length} rows shown` : 'No rows in this range.';
+    const table = $('table'); table.replaceChildren();
+    const header = table.createTHead().insertRow();
+    data.columns.forEach(name => { const th = document.createElement('th'); th.scope = 'col'; th.textContent = name; header.append(th); });
+    const body = table.createTBody();
+    selected.slice(0,200).forEach(row => { const tr = body.insertRow(); row.cells.forEach(cell => { tr.insertCell().textContent = cell; }); });
+    $('table-note').textContent = selected.length > 200 ? `First 200 of ${selected.length} selected rows; the complete source remains embedded in this file.` : `${selected.length} selected rows`;
+    if (!selected.length) return;
+    const values = selected.flatMap(row => row.values.slice(1).filter((value,index) => enabled[index] && value !== null));
+    if (!values.length) { $('status').textContent += ' · No selected series values.'; return; }
+    let [xmin,xmax] = extent(selected.map(row => row.values[0]));
+    let [ymin,ymax] = extent(values);
+    if (xmin === xmax) { xmin -= .5; xmax += .5; }
+    const pad = ymin === ymax ? Math.max(1,Math.abs(ymin)*.05) : (ymax-ymin)*.06;
+    ymin -= pad; ymax += pad;
+    const width=Math.max(300,plot.clientWidth), height=width < 560 ? 320 : 440;
+    const left=64, right=width-12, bottom=height-48, top=32, ticks=width < 560 ? 3 : 5;
+    plot.setAttribute('viewBox',`0 0 ${width} ${height}`);
+    const sx = x => left+(x-xmin)/(xmax-xmin)*(right-left), sy = y => bottom-(y-ymin)/(ymax-ymin)*(bottom-top);
+    const format = n => Number(n.toPrecision(5)).toLocaleString(undefined,{maximumSignificantDigits:5});
+    for (let i=0;i<=ticks;i++) {
+      const x=xmin+(xmax-xmin)*i/ticks, y=ymin+(ymax-ymin)*i/ticks;
+      plot.append(node('line',{x1:left,y1:sy(y),x2:right,y2:sy(y),class:'grid'}));
+      plot.append(node('text',{x:left-8,y:sy(y)+4,'text-anchor':'end'},format(y)));
+      plot.append(node('text',{x:sx(x),y:bottom+22,'text-anchor':i===0?'start':i===ticks?'end':'middle'},format(x)));
+    }
+    plot.append(node('text',{x:(left+right)/2,y:height-5,'text-anchor':'middle'},data.xLabel));
+    plot.append(node('text',{x:left,y:18},data.yLabel));
+    enabled.forEach((visible,index) => {
+      if (!visible) return;
+      let path='', start=true;
+      selected.forEach(row => {
+        const y=row.values[index+1];
+        if (y === null) { start=true; return; }
+        path += `${start?'M':'L'}${sx(row.values[0])},${sy(y)} `; start=false;
+      });
+      plot.append(node('path',{d:path,stroke:colors[index%colors.length],class:'plot-line'}));
+      // Keep point inspection bounded for large series; the source table retains exact cells.
+      if (selected.length <= 300) selected.forEach(row => {
+        const y=row.values[index+1]; if (y === null) return;
+        const point=node('circle',{cx:sx(row.values[0]),cy:sy(y),r:3,fill:colors[index%colors.length]});
+        point.append(node('title',{},`${data.columns[index+1]}: ${row.cells[index+1]} · ${data.columns[0]}: ${row.cells[0]}`)); plot.append(point);
+      });
+    });
+  }
+  $('from').addEventListener('input',draw); $('to').addEventListener('input',draw); $('reset').addEventListener('click',reset); reset();
+  new ResizeObserver(draw).observe($('plot'));
+</script>
+</html>

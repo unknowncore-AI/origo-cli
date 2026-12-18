@@ -1,0 +1,44 @@
+[package]
+name = "aros-host"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+aros-state-layout = { path = "../state-layout" }
+aros-protocol = { path = "../protocol" }
+aros-execution = { path = "../execution" }
+aros-harness = { path = "../harness" }
+aros-control = { path = "../control" }
+aros-universe = { path = "../../universe" }
+aros-storage = { path = "../storage" }
+base64 = "0.22"
+tempfile = "3"
+sha2 = "0.10"
+getrandom = "0.3"
+futures-util = "0.3"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+axum = { version = "0.8", features = ["ws"] }
+async-stream = "0.3"
+clap = { version = "4", features = ["derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time", "fs", "io-util", "sync", "process"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tokio-tungstenite = "0.29"
+mime_guess = "2"
+percent-encoding = "2"
+tower = { version = "0.5", features = ["util"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+fs2 = "0.4"
+ring = "0.17"
+time = { version = "0.3", features = ["parsing"] }
+tempfile = "3"
+futures-util = "0.3"
+

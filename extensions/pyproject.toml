@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aros-extensions"
+version = "0.1.0"
+description = "Built-in research tools and extensions for Origo CLI"
+requires-python = ">=3.11"
+dependencies = ["PyYAML>=6.0"]
+
+[tool.setuptools.packages.find]
+include = ["aros_extensions", "aros_extensions.*"]
+
+[tool.setuptools.package-data]
+aros_extensions = ["bundled/**/*", "bundled/**/.gitignore"]
+
+[tool.setuptools.exclude-package-data]
+aros_extensions = ["**/__pycache__/*", "**/*.pyc", "**/*.pyo"]

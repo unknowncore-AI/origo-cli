@@ -1,0 +1,24 @@
+[package]
+name = "aros-universe"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+aros-protocol = { path = "../crates/protocol" }
+aros-storage = { path = "../crates/storage" }
+base64 = "0.22"
+hayagriva = { path = "vendor/hayagriva", version = "=0.10.1", default-features = false, features = ["archive", "csl-json"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
+tempfile = "3"
+tar = { version = "0.4", default-features = false }
+unicode-normalization = "0.1"
+
+[features]
+# Opt-in SQL measurement for the scope-cost fixture; normal builds and tests
+# retain the workspace's existing dependency features.
+test-scope-cost = ["rusqlite/functions"]

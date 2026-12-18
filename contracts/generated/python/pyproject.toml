@@ -1,0 +1,12 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aros-protocol"
+version = "0.1.0"
+description = "Protocol types for Origo CLI"
+requires-python = ">=3.11"
+
+[tool.setuptools]
+py-modules = ["aros_protocol"]

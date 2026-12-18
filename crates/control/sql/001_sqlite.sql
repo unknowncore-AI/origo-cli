@@ -1,0 +1,11 @@
+PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS control_owner(id INTEGER PRIMARY KEY CHECK(id=1),scope TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS control_commands(command_id TEXT PRIMARY KEY,request TEXT NOT NULL,result TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS schedules(id TEXT PRIMARY KEY,snapshot TEXT NOT NULL,next_due_ms INTEGER,enabled INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS schedules_due ON schedules(next_due_ms) WHERE enabled=1;
+CREATE TABLE IF NOT EXISTS schedule_firings(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,schedule_id TEXT NOT NULL REFERENCES schedules(id),snapshot TEXT NOT NULL,state TEXT NOT NULL,retry_at_ms INTEGER NOT NULL,lease_until_ms INTEGER);
+CREATE INDEX IF NOT EXISTS firing_pending ON schedule_firings(state,retry_at_ms,lease_until_ms);
+CREATE TABLE IF NOT EXISTS agent_loops(id TEXT PRIMARY KEY,record TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS loop_inputs(sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,loop_id TEXT NOT NULL REFERENCES agent_loops(id),state TEXT NOT NULL,record TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS loop_inputs_pending ON loop_inputs(loop_id,state,sequence);
+CREATE TABLE IF NOT EXISTS control_storage_migration(id INTEGER PRIMARY KEY CHECK(id=1),target_namespace TEXT NOT NULL,source_sha256 TEXT NOT NULL,receipt TEXT NOT NULL);

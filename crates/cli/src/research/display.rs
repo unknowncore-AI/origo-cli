@@ -1,0 +1,439 @@
+use super::{field, Value};
+
+pub(super) fn record(value: &Value, fields: &[&str]) -> String {
+    fields
+        .iter()
+        .filter_map(|key| {
+            let v = &value[*key];
+            if v.is_null() {
+                return None;
+            }
+            Some(format!(
+                "{}: {}",
+                key,
+                plain(
+                    &v.as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| v.to_string())
+                )
+            ))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+pub(super) fn page(value: &Value, fields: &[&str]) -> String {
+    let items = value.as_array().or_else(|| value["items"].as_array());
+    let mut output = items
+        .into_iter()
+        .flatten()
+        .map(|item| record(item, fields))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if output.is_empty() {
+        output = "No matching records.".into();
+    }
+    for key in ["next_after", "next_before", "next_cursor", "next_offset"] {
+        if !value[key].is_null() {
+            output.push_str(&format!("\n{key}: {}", value[key]));
+        }
+    }
+    if let Some(coverage) = value["coverage"].as_str() {
+        output.push_str(&format!("\n{}", plain(coverage)));
+    }
+    output
+}
+
+/// Human text is rendered as text, including when a provider supplied terminal controls.
+pub(super) fn plain(text: &str) -> String {
+    text.chars()
+        .filter(|ch| !ch.is_control() || *ch == '\n' || *ch == '\t')
+        .collect()
+}
+
+pub(super) fn actor(name: &str) -> &str {
+    match name {
+        "Agent1" => "Orchestrator",
+        "Agent2" => "Constructor",
+        "Agent3" => "Actuator",
+        "Agent4" => "Preceptor",
+        "SessionSpirit" => "Spirit",
+        "human" => "You",
+        actor => actor,
+    }
+}
+
+pub(super) fn message(message: &Value) -> String {
+    let mut actor = actor(field(message, "actor")).to_owned();
+    if field(message, "actor") == "human" {
+        if let Some(human) = message["human_user_id"].as_str() {
+            actor = format!("Human · {human}");
+        }
+    }
+    let mut content: Vec<_> = message["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|block| match field(block, "type") {
+            "text" => Some(plain(field(block, "text"))),
+            "image" | "audio" | "file" => Some(format!(
+                "[{}] {}{}",
+                field(block, "type"),
+                if field(&block["source"], "uri").starts_with("data:") {
+                    format!("inline {}", plain(field(&block["source"], "media_type")))
+                } else {
+                    plain(field(&block["source"], "uri"))
+                },
+                block["transcript"]
+                    .as_str()
+                    .map(|text| format!("\n{}", plain(text)))
+                    .unwrap_or_default()
+            )),
+            "native" => None,
+            kind => Some(format!("[{}]", plain(kind))),
+        })
+        .collect();
+    for source in message["sources"].as_array().into_iter().flatten() {
+        content.push(format!(
+            "Source: {} · {} / {} / {}",
+            plain(field(source, "title")),
+            plain(field(&source["ref"], "origin")),
+            plain(field(&source["ref"], "object_id")),
+            plain(field(&source["ref"], "version_id"))
+        ));
+    }
+    format!("{}\n{}", plain(&actor), content.join("\n"))
+}
+
+pub(super) fn status(session: &Value) -> String {
+    let mut text = format!("{} · {}", field(session, "id"), status_label(session));
+    let control = &session["control"];
+    if field(control, "status") == "rejected" {
+        text.push_str("\nControl request failed");
+        if let Some(error) = control["error"].as_str().filter(|error| !error.is_empty()) {
+            text.push_str(": ");
+            text.push_str(&plain(error));
+        }
+    }
+    text
+}
+
+fn status_label(session: &Value) -> &str {
+    let control = &session["control"];
+    if field(control, "status") == "pending" {
+        return match field(control, "action") {
+            "pause" => "Pausing research",
+            "cancel" => "Stopping research",
+            _ => "Continuation requested",
+        };
+    }
+    let execution = &session["execution_control"];
+    if session.get("execution_control").is_some_and(Value::is_null) {
+        return "Execution status unavailable";
+    }
+    match field(execution, "state") {
+        "paused" => return "Research is paused",
+        "cancelled" => return "Research stopped",
+        _ => (),
+    }
+    if !execution["interruption"].is_null() {
+        return match field(&execution["interruption"], "code") {
+            "continuation_contract_error" | "continuation_internal_error" => {
+                "Research continuation blocked"
+            }
+            _ => "Research interrupted",
+        };
+    }
+    let lifecycle = field(session, "status");
+    let main = &session["main_run"];
+    let reason = field(main, "waiting_reason");
+    if !matches!(lifecycle, "paused" | "cancelled" | "cancelling")
+        && (reason == "human"
+            || session["decisions"].as_array().is_some_and(|decisions| {
+                decisions
+                    .iter()
+                    .any(|decision| field(decision, "status") == "pending")
+            }))
+    {
+        return "Waiting for your answer";
+    }
+    if !matches!(
+        lifecycle,
+        "paused"
+            | "cancelled"
+            | "cancelling"
+            | "waiting_for_human"
+            | "waiting_human"
+            | "awaiting_decision"
+            | "failed"
+            | "needs_attention"
+    ) {
+        if !main["delivery_error"].is_null() {
+            return "Research delivery needs attention";
+        }
+        let status = field(main, "status");
+        if matches!(reason, "context_limit" | "context_refresh")
+            && !matches!(status, "failed" | "cancelled")
+        {
+            return "Waiting for context organization";
+        }
+        if status == "paused" && reason == "human_pause" {
+            return "Main is paused";
+        }
+        if matches!(status, "waiting" | "running")
+            && matches!(
+                reason,
+                "model_recovery" | "provider_unavailable" | "model_unavailable"
+            )
+        {
+            return "Waiting for model recovery";
+        }
+        if status == "failed"
+            || (matches!(status, "waiting" | "paused") && !main["error"].is_null())
+        {
+            return "Research needs attention";
+        }
+        if status == "completed" {
+            return "Waiting for handoff";
+        }
+        if status == "cancelled" {
+            return "Main stopped";
+        }
+        if status == "paused" {
+            return "Main is paused";
+        }
+        if matches!(status, "running" | "waiting")
+            && matches!(reason, "external_tools" | "tool" | "tools" | "model_queue")
+        {
+            return if reason == "model_queue" {
+                "Model request queued"
+            } else {
+                "Waiting for tool result"
+            };
+        }
+        if !reason.is_empty() {
+            return match reason {
+                "context_limit" | "context_refresh" => "Waiting for context organization",
+                "budget" | "budget_group" => "Waiting for budget",
+                "human" => "Waiting for your answer",
+                "configuration" => "Waiting for configuration",
+                "model_error" => "Research needs attention",
+                "model_recovery" | "model_unavailable" | "provider_unavailable" => {
+                    "Waiting for model recovery"
+                }
+                "recovery_confirmation" | "host_shutdown" | "recovery" => "Waiting for recovery",
+                "mcp_reconnect" => "Waiting for tool connection",
+                _ => "Waiting to continue",
+            };
+        }
+        if matches!(status, "pending_create" | "ready") {
+            return "Preparing research";
+        }
+        if status == "running" {
+            return if session.get("current_loop").is_some_and(Value::is_null)
+                && field(main, "kind") != "core"
+            {
+                "Reply in progress"
+            } else {
+                "Research in progress"
+            };
+        }
+        if status == "waiting" {
+            return "Waiting to continue";
+        }
+        if session.get("main_run").is_some_and(Value::is_null)
+            && matches!(lifecycle, "running" | "active")
+        {
+            return "Preparing research";
+        }
+    }
+    match lifecycle {
+        "idle" => "Ready for your next message",
+        "active" | "running" => "Research in progress",
+        "paused" => "Research is paused",
+        "waiting_for_model" => "Waiting for the model",
+        "waiting_for_human" | "waiting_human" | "awaiting_decision" => "Waiting for your answer",
+        "waiting_for_condition" => "Waiting to continue",
+        "budget_exhausted" => "Research budget reached",
+        "completed" => "Research complete",
+        "cancelled" => "Research stopped",
+        "cancelling" => "Stopping research",
+        "failed" | "needs_attention" => "Research needs attention",
+        _ => "Unknown status",
+    }
+}
+
+pub(super) fn decisions(session: &Value) -> String {
+    session["decisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|decision| field(decision, "status") == "pending")
+        .map(|decision| {
+            let options = decision["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|option| {
+                    option
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| option.to_string())
+                })
+                .collect::<Vec<_>>();
+            let options = if options.is_empty() {
+                String::new()
+            } else {
+                format!("\n{}", options.join(" · "))
+            };
+            format!(
+                "{} asks: {}{}\nAnswer: origo session answer {} <text> (in chat: /answer)",
+                field(decision, "actor"),
+                plain(field(decision, "question")),
+                plain(&options),
+                field(decision, "id")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+pub(super) fn session(session: &Value) -> String {
+    session_with_status(session, &status(session))
+}
+
+pub(super) fn session_with_status(session: &Value, status: &str) -> String {
+    let goal = plain(field(session, "goal"));
+    let title = session["title"]
+        .as_str()
+        .filter(|title| !title.trim().is_empty());
+    let mut text = match title {
+        Some(title) if title != goal => {
+            format!("{}\n{}\n\n{}", plain(title), status, goal)
+        }
+        _ => format!("{}\n{}", goal, status),
+    };
+    if let Some(id) = session["id"].as_str() {
+        text = format!("{}  ·  {}", plain(id), text);
+    }
+    if session["archived"] == true {
+        text.push_str("\nArchived");
+    }
+    if !session["deleted_at"].is_null() {
+        text.push_str("\nIn research trash");
+    }
+    if let Some(directory) = session["working_directory"].as_str() {
+        text.push_str(&format!("\nWorking files: {}", plain(directory)));
+    }
+    if let Some(path) = session["session_directory"].as_str() {
+        text.push_str(&format!(
+            "\nResults: {}/deliverables",
+            plain(path.trim_end_matches('/'))
+        ));
+    }
+    for item in session["conversation"].as_array().into_iter().flatten() {
+        text.push_str("\n\n");
+        text.push_str(&message(item));
+    }
+    let pending = decisions(session);
+    if !pending.is_empty() {
+        text.push_str("\n\n");
+        text.push_str(&pending);
+    }
+    text
+}
+
+pub(super) fn sessions(sessions: &Value) -> String {
+    let items = sessions
+        .as_array()
+        .or_else(|| sessions["items"].as_array())
+        .into_iter()
+        .flatten()
+        .map(|session| {
+            let goal = plain(
+                session["title"]
+                    .as_str()
+                    .filter(|title| !title.trim().is_empty())
+                    .unwrap_or_else(|| field(session, "goal"))
+                    .lines()
+                    .find(|line| !line.trim().is_empty())
+                    .unwrap_or_default()
+                    .trim(),
+            );
+            let mut short: String = goal.chars().take(80).collect();
+            if goal.chars().count() > 80 {
+                short.push('…');
+            }
+            let visibility = if !session["deleted_at"].is_null() {
+                " · trash"
+            } else if session["archived"] == true {
+                " · archived"
+            } else {
+                ""
+            };
+            format!(
+                "{}\t{}{}\t{}",
+                field(session, "id"),
+                status_label(session),
+                visibility,
+                short
+            )
+        })
+        .collect::<Vec<_>>();
+    if items.is_empty() {
+        "No sessions yet. Run `origo` to start research.".into()
+    } else {
+        let mut text = items.join("\n");
+        if let Some(cursor) = sessions["next_cursor"].as_str() {
+            text.push_str(&format!("\nnext_cursor: {cursor}"));
+        }
+        text
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn session_list_and_detail_share_execution_facts_without_changing_lifecycle() {
+        let mut session = json!({"id":"research", "goal":"Study the model", "status":"running",
+            "execution_control":{"state":"running","revision":0,"interruption":null},
+            "main_run":{"status":"waiting","kind":"core","waiting_reason":"external_tools","error":null,"delivery_error":null}});
+        assert!(status(&session).contains("Waiting for tool result"));
+        assert!(sessions(&json!([session.clone()])).contains("Waiting for tool result"));
+        session["main_run"]["status"] = json!("running");
+        assert!(status(&session).contains("Waiting for tool result"));
+        assert!(sessions(&json!([session.clone()])).contains("Waiting for tool result"));
+        session["main_run"]["status"] = json!("waiting");
+        session["execution_control"]["interruption"] = json!({"code":"process_restart"});
+        assert!(status(&session).contains("Research interrupted"));
+        session["execution_control"]["interruption"] = Value::Null;
+        session["control"] =
+            json!({"action":"resume","status":"rejected","error":"Control changed"});
+        assert_eq!(status_label(&session), "Waiting for tool result");
+        assert!(status(&session).contains("Control request failed: Control changed"));
+        session["control"]["status"] = json!("pending");
+        assert!(status(&session).contains("Continuation requested"));
+        session["control"] = Value::Null;
+        session["main_run"]["status"] = json!("paused");
+        assert!(status(&session).contains("Main is paused"));
+        session["main_run"]["error"] = json!({"message":"Previous provider error"});
+        assert_eq!(status_label(&session), "Research needs attention");
+        session["main_run"]["status"] = json!("waiting");
+        session["main_run"]["waiting_reason"] = json!("model_recovery");
+        assert_eq!(status_label(&session), "Waiting for model recovery");
+        session["main_run"] = Value::Null;
+        assert!(status(&session).contains("Preparing research"));
+        session["execution_control"] = Value::Null;
+        assert!(status(&session).contains("Execution status unavailable"));
+        assert_eq!(session["status"], "running");
+        session["status"] = json!("paused");
+        assert_eq!(status_label(&session), "Execution status unavailable");
+        assert!(status(&json!({"status":"completed"})).contains("Research complete"));
+        assert_eq!(
+            status_label(&json!({"status":"unrecognized"})),
+            "Unknown status"
+        );
+    }
+}

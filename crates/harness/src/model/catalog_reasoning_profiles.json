@@ -1,0 +1,416 @@
+{
+  "reviewed_at": "2026-11-24",
+  "profiles": [
+    {
+      "namespace": "openai",
+      "hosts": [
+        "api.openai.com"
+      ],
+      "protocols": [
+        "openai",
+        "openai_compatible",
+        "openai-compatible",
+        "openai_responses"
+      ],
+      "models": [
+        "gpt-6.2-astra",
+        "gpt-6.2-sol"
+      ],
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "source": "https://developers.openai.com/api/docs/guides/latest-model"
+    },
+    {
+      "namespace": "openai",
+      "hosts": [
+        "api.openai.com"
+      ],
+      "protocols": [
+        "openai",
+        "openai_compatible",
+        "openai-compatible",
+        "openai_responses"
+      ],
+      "models": [
+        "gpt-6-astra"
+      ],
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "source": "https://developers.openai.com/api/docs/guides/reasoning"
+    },
+    {
+      "namespace": "openai",
+      "hosts": [
+        "api.openai.com"
+      ],
+      "protocols": [
+        "openai",
+        "openai_compatible",
+        "openai-compatible",
+        "openai_responses"
+      ],
+      "models": [
+        "gpt-6.1-sol"
+      ],
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "source": "https://developers.openai.com/api/docs/guides/reasoning",
+      "default_effort": "medium"
+    },
+    {
+      "namespace": "openai",
+      "hosts": [
+        "api.openai.com"
+      ],
+      "protocols": [
+        "openai",
+        "openai_compatible",
+        "openai-compatible",
+        "openai_responses"
+      ],
+      "models": [
+        "gpt-6.1-terra"
+      ],
+      "efforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "source": "https://developers.openai.com/api/docs/guides/latest-model"
+    },
+    {
+      "namespace": "openai",
+      "hosts": [
+        "api.openai.com"
+      ],
+      "protocols": [
+        "openai",
+        "openai_compatible",
+        "openai-compatible",
+        "openai_responses"
+      ],
+      "models": [
+        "gpt-6-sol",
+        "gpt-6-luna",
+        "gpt-5.6",
+        "gpt-5.6-sol",
+        "gpt-5.6-terra",
+        "gpt-5.6-luna"
+      ],
+      "efforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "source": "https://developers.openai.com/api/docs/guides/reasoning",
+      "default_effort": "medium"
+    },
+    {
+      "namespace": "openai",
+      "hosts": [
+        "api.openai.com"
+      ],
+      "protocols": [
+        "openai",
+        "openai_compatible",
+        "openai-compatible",
+        "openai_responses"
+      ],
+      "models": [
+        "gpt-5.5"
+      ],
+      "efforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "source": "https://developers.openai.com/api/docs/guides/reasoning",
+      "default_effort": "medium"
+    },
+    {
+      "namespace": "anthropic",
+      "hosts": [
+        "api.anthropic.com"
+      ],
+      "protocols": [
+        "anthropic"
+      ],
+      "models": [
+        "claude-fable-5-2",
+        "claude-mythos-5-2",
+        "claude-fable-5-1",
+        "claude-mythos-5-1",
+        "claude-fable-5",
+        "claude-mythos-5",
+        "claude-opus-5",
+        "claude-opus-4-8",
+        "claude-opus-4-7",
+        "claude-sonnet-5-5",
+        "claude-sonnet-5"
+      ],
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "source": "https://platform.claude.com/docs/en/build-with-claude/effort",
+      "default_effort": "high"
+    },
+    {
+      "namespace": "anthropic",
+      "hosts": [
+        "api.anthropic.com"
+      ],
+      "protocols": [
+        "anthropic"
+      ],
+      "models": [
+        "claude-opus-5-5",
+        "claude-haiku-5-5"
+      ],
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "source": "https://platform.claude.com/docs/en/build-with-claude/effort",
+      "default_effort": "medium"
+    },
+    {
+      "namespace": "anthropic",
+      "hosts": [
+        "api.anthropic.com"
+      ],
+      "protocols": [
+        "anthropic"
+      ],
+      "models": [
+        "claude-opus-4-6",
+        "claude-sonnet-4-6"
+      ],
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
+      "source": "https://platform.claude.com/docs/en/build-with-claude/effort",
+      "default_effort": "high"
+    },
+    {
+      "namespace": "deepseek",
+      "hosts": [
+        "api.deepseek.com"
+      ],
+      "protocols": [
+        "openai",
+        "openai_compatible",
+        "openai-compatible",
+        "openai_responses",
+        "anthropic"
+      ],
+      "models": [
+        "deepseek-flash",
+        "deepseek-v4-pro"
+      ],
+      "efforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "source": "https://api-docs.deepseek.com/guides/thinking_mode/",
+      "default_effort": "high",
+      "reference_aliases": [
+        "deepseek-v4.1-flash",
+        "deepseek-v4-flash",
+        "deepseek-v4-flash-vision-exp"
+      ]
+    },
+    {
+      "namespace": "google",
+      "hosts": [
+        "generativelanguage.googleapis.com"
+      ],
+      "protocols": [
+        "gemini"
+      ],
+      "models": [
+        "gemini-4-carbon",
+        "gemini-4-argon",
+        "gemini-3.8-flash"
+      ],
+      "efforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "source": "https://ai.google.dev/gemini-api/docs/generate-content/thinking",
+      "default_effort": "medium"
+    },
+    {
+      "namespace": "google",
+      "hosts": [
+        "generativelanguage.googleapis.com"
+      ],
+      "protocols": [
+        "gemini"
+      ],
+      "models": [
+        "gemini-4-neon",
+        "gemini-4-hydrogen"
+      ],
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "source": "https://ai.google.dev/gemini-api/docs/generate-content/thinking",
+      "default_effort": "high"
+    },
+    {
+      "namespace": "google",
+      "hosts": [
+        "generativelanguage.googleapis.com"
+      ],
+      "protocols": [
+        "gemini"
+      ],
+      "models": [
+        "gemini-3.6-flash"
+      ],
+      "efforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
+      "source": "https://ai.google.dev/gemini-api/docs/generate-content/thinking",
+      "default_effort": "medium"
+    },
+    {
+      "namespace": "google",
+      "hosts": [
+        "generativelanguage.googleapis.com"
+      ],
+      "protocols": [
+        "gemini"
+      ],
+      "models": [
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite"
+      ],
+      "efforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
+      "source": "https://ai.google.dev/gemini-api/docs/generate-content/thinking",
+      "default_effort": "minimal"
+    },
+    {
+      "namespace": "google",
+      "hosts": [
+        "generativelanguage.googleapis.com"
+      ],
+      "protocols": [
+        "gemini"
+      ],
+      "models": [
+        "gemini-3.1-pro-preview"
+      ],
+      "efforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "source": "https://ai.google.dev/gemini-api/docs/generate-content/thinking",
+      "default_effort": "high"
+    },
+    {
+      "namespace": "google",
+      "hosts": [
+        "generativelanguage.googleapis.com"
+      ],
+      "protocols": [
+        "gemini"
+      ],
+      "models": [
+        "gemini-3.1-flash-lite-image"
+      ],
+      "efforts": [
+        "minimal",
+        "high"
+      ],
+      "source": "https://ai.google.dev/gemini-api/docs/generate-content/thinking",
+      "default_effort": "minimal"
+    },
+    {
+      "namespace": "google",
+      "hosts": [
+        "generativelanguage.googleapis.com"
+      ],
+      "protocols": [
+        "gemini"
+      ],
+      "models": [
+        "gemini-3-flash-preview",
+        "gemini-robotics-er-2-preview"
+      ],
+      "efforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
+      "source": "https://ai.google.dev/gemini-api/docs/generate-content/thinking",
+      "default_effort": "high"
+    },
+    {
+      "namespace": "google",
+      "hosts": [
+        "generativelanguage.googleapis.com"
+      ],
+      "protocols": [
+        "gemini"
+      ],
+      "models": [
+        "gemini-3-pro-preview"
+      ],
+      "efforts": [
+        "low",
+        "high"
+      ],
+      "source": "https://ai.google.dev/gemini-api/docs/generate-content/thinking",
+      "default_effort": "high"
+    }
+  ]
+}

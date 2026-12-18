@@ -1,0 +1,41 @@
+[package]
+name = "origo-cli"
+version = "0.1.0-preview.1"
+edition = "2021"
+publish = false
+description = "Autonomous research from a Linux terminal"
+
+[[bin]]
+name = "origo"
+path = "src/main.rs"
+
+[dependencies]
+aros-state-layout = { path = "../state-layout" }
+aros-protocol = { path = "../protocol" }
+aros-execution = { path = "../execution" }
+clap = { version = "4", features = ["derive", "env"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+fs2 = "0.4"
+uuid = { version = "1", features = ["v4"] }
+futures-util = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
+crossterm = "0.29"
+unicode-width = "0.2"
+sha2 = "0.10"
+tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell"] }
+
+[dev-dependencies]
+aros-host = { path = "../host" }
+aros-harness = { path = "../harness" }
+axum = "0.8"
+aros-universe = { path = "../../universe" }
+

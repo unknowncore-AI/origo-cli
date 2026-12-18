@@ -1,0 +1,453 @@
+{
+  "schema_version": 1,
+  "verified_at": "2026-10-28",
+  "profiles": [
+    {
+      "id": "deepseek",
+      "label": "DeepSeek",
+      "protocol": "openai_compatible",
+      "base_url": "https://api.deepseek.com",
+      "documentation_url": "https://api-docs.deepseek.com/",
+      "pricing_url": "https://api-docs.deepseek.com/quick_start/pricing/",
+      "key_required": true,
+      "catalog_support": "native",
+      "catalog_url": null,
+      "required_fields": [],
+      "notes": "",
+      "source_urls": [
+        "https://api-docs.deepseek.com/",
+        "https://api-docs.deepseek.com/api/list-models/",
+        "https://api-docs.deepseek.com/quick_start/pricing/"
+      ]
+    },
+    {
+      "id": "openai",
+      "label": "OpenAI",
+      "protocol": "openai_responses",
+      "base_url": "https://api.openai.com/v1",
+      "documentation_url": "https://developers.openai.com/api/reference/resources/models/methods/list",
+      "pricing_url": "https://developers.openai.com/api/docs/pricing",
+      "key_required": true,
+      "catalog_support": "native",
+      "catalog_url": null,
+      "required_fields": [],
+      "notes": "",
+      "source_urls": [
+        "https://developers.openai.com/api/reference/resources/models/methods/list",
+        "https://developers.openai.com/api/docs/pricing"
+      ]
+    },
+    {
+      "id": "anthropic",
+      "label": "Anthropic",
+      "protocol": "anthropic",
+      "base_url": "https://api.anthropic.com",
+      "documentation_url": "https://platform.claude.com/docs/en/api/models/list",
+      "pricing_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "key_required": true,
+      "catalog_support": "native",
+      "catalog_url": null,
+      "required_fields": [],
+      "notes": "",
+      "source_urls": [
+        "https://platform.claude.com/docs/en/api/models/list",
+        "https://platform.claude.com/docs/en/about-claude/pricing"
+      ]
+    },
+    {
+      "id": "gemini",
+      "label": "Google Gemini",
+      "protocol": "gemini",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta",
+      "documentation_url": "https://ai.google.dev/api/models",
+      "pricing_url": "https://ai.google.dev/gemini-api/docs/pricing",
+      "key_required": true,
+      "catalog_support": "native",
+      "catalog_url": null,
+      "required_fields": [],
+      "notes": "Gemini Developer API; Google Cloud project-based access uses the separate Vertex profile.",
+      "source_urls": [
+        "https://ai.google.dev/api/models",
+        "https://ai.google.dev/gemini-api/docs/pricing"
+      ]
+    },
+    {
+      "id": "xai",
+      "label": "xAI",
+      "protocol": "openai_responses",
+      "base_url": "https://api.x.ai/v1",
+      "documentation_url": "https://docs.x.ai/developers/quickstart",
+      "pricing_url": "https://docs.x.ai/developers/pricing",
+      "key_required": true,
+      "catalog_support": "native",
+      "catalog_url": null,
+      "required_fields": [],
+      "notes": "",
+      "source_urls": [
+        "https://docs.x.ai/developers/quickstart",
+        "https://docs.x.ai/developers/rest-api-reference/inference/models",
+        "https://docs.x.ai/developers/pricing"
+      ]
+    },
+    {
+      "id": "mistral",
+      "label": "Mistral",
+      "protocol": "openai_compatible",
+      "base_url": "https://api.mistral.ai/v1",
+      "documentation_url": "https://docs.mistral.ai/api/endpoint/models",
+      "pricing_url": "https://docs.mistral.ai/inference/pricing",
+      "key_required": true,
+      "catalog_support": "native",
+      "catalog_url": null,
+      "required_fields": [],
+      "notes": "",
+      "source_urls": [
+        "https://docs.mistral.ai/api/endpoint/models",
+        "https://docs.mistral.ai/inference/pricing"
+      ]
+    },
+    {
+      "id": "cohere",
+      "label": "Cohere",
+      "protocol": "cohere",
+      "base_url": "https://api.cohere.com/v2",
+      "documentation_url": "https://docs.cohere.com/reference/chat",
+      "pricing_url": "https://cohere.com/pricing",
+      "key_required": true,
+      "catalog_support": "native",
+      "catalog_url": "/v1/models",
+      "required_fields": [],
+      "notes": "",
+      "source_urls": [
+        "https://docs.cohere.com/reference/chat",
+        "https://docs.cohere.com/reference/list-models",
+        "https://raw.githubusercontent.com/cohere-ai/cohere-python/main/src/cohere/environment.py",
+        "https://cohere.com/pricing"
+      ]
+    },
+    {
+      "id": "qwen",
+      "label": "Qwen / Alibaba Cloud (Beijing)",
+      "protocol": "openai_compatible",
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "documentation_url": "https://help.aliyun.com/zh/model-studio/base-url",
+      "pricing_url": "https://help.aliyun.com/zh/model-studio/model-pricing",
+      "key_required": true,
+      "catalog_support": "unknown",
+      "catalog_url": null,
+      "required_fields": [],
+      "notes": "Use a Beijing pay-as-you-go key. Automatic catalogue discovery may require the workspace-specific /api/v1/models URL; a model ID can also be entered directly. Other regions and subscription plans have separate endpoints.",
+      "source_urls": [
+        "https://help.aliyun.com/zh/model-studio/base-url",
+        "https://help.aliyun.com/zh/model-studio/list-models",
+        "https://help.aliyun.com/zh/model-studio/model-pricing"
+      ]
+    },
+    {
+      "id": "qwen-international",
+      "label": "Qwen / Alibaba Cloud (Singapore)",
+      "protocol": "openai_compatible",
+      "base_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+      "documentation_url": "https://help.aliyun.com/zh/model-studio/base-url",
+      "pricing_url": "https://help.aliyun.com/zh/model-studio/model-pricing",
+      "key_required": true,
+      "catalog_support": "native",
+      "catalog_url": "/api/v1/models",
+      "required_fields": [],
+      "notes": "Use a Singapore pay-as-you-go key. The native catalogue uses /api/v1/models, separate from the inference path.",
+      "source_urls": [
+        "https://help.aliyun.com/zh/model-studio/base-url",
+        "https://help.aliyun.com/zh/model-studio/list-models",
+        "https://help.aliyun.com/zh/model-studio/model-pricing"
+      ]
+    },
+    {
+      "id": "glm",
+      "label": "GLM / Zhipu BigModel",
+      "protocol": "openai_compatible",
+      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "documentation_url": "https://docs.bigmodel.cn/cn/guide/develop/openai/introduction",
+      "pricing_url": "https://docs.bigmodel.cn/cn/guide/start/pricing",
+      "key_required": true,
+      "catalog_support": "unknown",
+      "catalog_url": null,
+      "required_fields": [],
+      "notes": "A native model-list endpoint is not established by the linked documentation. Enter a model ID from the provider catalogue; Coding Plan may use a different endpoint.",
+      "source_urls": [
+        "https://docs.bigmodel.cn/cn/guide/develop/openai/introduction",
+        "https://docs.bigmodel.cn/cn/guide/start/pricing"
+      ]
+    },
+    {
+      "id": "kimi",
+      "label": "Kimi / Moonshot (China)",
+      "protocol": "openai_compatible",
+      "base_url": "https://api.moonshot.cn/v1",
+      "documentation_url": "https://platform.kimi.com/docs/api/list-models",
+      "pricing_url": "https://platform.kimi.com/docs/pricing/chat",
+      "key_required": true,
+      "catalog_support": "native",
+      "catalog_url": null,
+      "required_fields": [],
+      "notes": "Use a key from the China platform; international platform keys are not interchangeable.",
+      "source_urls": [
+        "https://platform.kimi.com/docs/api/list-models",
+        "https://platform.kimi.com/docs/pricing/chat"
+      ]
+    },
+    {
+      "id": "doubao",
+      "label": "Doubao / Volcengine Ark (Pay-as-you-go)",
+      "protocol": "openai_compatible",
+      "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+      "documentation_url": "https://docs.volcengine.com/docs/ark/base-url-and-authentication?lang=en",
+      "pricing_url": "https://docs.volcengine.com/docs/ark/model-pricing?lang=en",
+      "key_required": true,
+      "catalog_support": "unknown",
+      "catalog_url": null,
+      "required_fields": [],
+      "notes": "Pay-as-you-go API. Use an enabled model ID or inference endpoint ID from Ark. Agent Plan and Coding Plan use separate presets; obtain the key from the corresponding console.",
+      "source_urls": [
+        "https://docs.volcengine.com/docs/ark/base-url-and-authentication?lang=en",
+        "https://github.com/volcengine/ark-runtime-go",
+        "https://docs.volcengine.com/docs/ark/sdk-v1-v2?lang=en",
+        "https://docs.volcengine.com/docs/ark/model-pricing?lang=en",
+        "https://raw.githubusercontent.com/volcengine/ark-runtime-go/main/arkruntime/config.go"
+      ]
+    },
+    {
+      "id": "doubao-agent-plan",
+      "label": "Volcengine Ark Agent Plan",
+      "protocol": "openai_compatible",
+      "base_url": "https://ark.cn-beijing.volces.com/api/plan/v3",
+      "documentation_url": "https://docs.volcengine.com/docs/ark/agent-plan-personal-other-tools?lang=zh",
+      "pricing_url": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+      "key_required": true,
+      "catalog_support": "unavailable",
+      "catalog_url": null,
+      "required_fields": [],
+      "notes": "Use the dedicated Agent Plan API key and a model ID supported by your plan. This service does not provide a model catalogue. ark-code-latest follows the model selected in the Ark console; plan allowances are shared across calls.",
+      "source_urls": [
+        "https://docs.volcengine.com/docs/ark/agent-plan-personal-other-tools?lang=zh",
+        "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh"
+      ]
+    },
+    {
+      "id": "doubao-coding-plan",
+      "label": "Volcengine Ark Coding Plan",
+      "protocol": "openai_compatible",
+      "base_url": "https://ark.cn-beijing.volces.com/api/coding/v3",
+      "documentation_url": "https://docs.volcengine.com/docs/ark/coding-plan-personal-ai-other-tools?lang=zh",
+      "pricing_url": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+      "key_required": true,
+      "catalog_support": "unknown",
+      "catalog_url": null,
+      "required_fields": [],
+      "notes": "Use the API key from the Coding Plan console and a model ID supported by your plan. ark-code-latest follows the model selected in the Ark console. The pay-as-you-go /api/v3 endpoint does not use Coding Plan allowances.",
+      "source_urls": [
+        "https://docs.volcengine.com/docs/ark/coding-plan-personal-ai-other-tools?lang=zh",
+        "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh"
+      ]
+    },
+    {
+      "id": "minimax",
+      "label": "MiniMax (International)",
+      "protocol": "openai_compatible",
+      "base_url": "https://api.minimax.io/v1",
+      "documentation_url": "https://platform.minimax.io/docs/api-reference/text-openai-api",
+      "pricing_url": "https://platform.minimax.io/docs/pricing/overview",
+      "key_required": true,
+      "catalog_support": "native",
+      "catalog_url": null,
+      "required_fields": [],
+      "notes": "International pay-as-you-go API. Mainland and subscription accounts may require their corresponding endpoint.",
+      "source_urls": [
+        "https://platform.minimax.io/docs/api-reference/text-openai-api",
+        "https://platform.minimax.io/docs/api-reference/models/openai/list-models",
+        "https://platform.minimax.io/docs/pricing/overview"
+      ]
+    },
+    {
+      "id": "mimo",
+      "label": "Xiaomi MiMo",
+      "protocol": "openai_compatible",
+      "base_url": "https://api.xiaomimimo.com/v1",
+      "documentation_url": "https://mimo.mi.com/docs/en-US/quick-start/summary/first-api-call",
+      "pricing_url": "https://mimo.mi.com/docs/en-US/price/pay-as-you-go",
+      "key_required": true,
+      "catalog_support": "native",
+      "catalog_url": null,
+      "required_fields": [],
+      "notes": "Pay-as-you-go endpoint. Token Plan credentials use their dedicated endpoint.",
+      "source_urls": [
+        "https://mimo.mi.com/docs/en-US/quick-start/summary/first-api-call",
+        "https://mimo.mi.com/docs/en-US/api/model/list-models",
+        "https://mimo.mi.com/docs/en-US/price/pay-as-you-go"
+      ]
+    },
+    {
+      "id": "qianfan",
+      "label": "ERNIE / Baidu Qianfan",
+      "protocol": "openai_compatible",
+      "base_url": "https://qianfan.baidubce.com/v2",
+      "documentation_url": "https://cloud.baidu.com/doc/qianfan-api/s/Dmba8k71y",
+      "pricing_url": "https://cloud.baidu.com/doc/qianfan/s/wmh4sv6ya",
+      "key_required": true,
+      "catalog_support": "native",
+      "catalog_url": null,
+      "required_fields": [],
+      "notes": "Qianfan V2 API key authentication; legacy V1 access-token configuration is not used.",
+      "source_urls": [
+        "https://cloud.baidu.com/doc/qianfan-api/s/Dmba8k71y",
+        "https://cloud.baidu.com/doc/qianfan/s/wmh4sv6ya"
+      ]
+    },
+    {
+      "id": "hunyuan",
+      "label": "Tencent Hunyuan / TokenHub",
+      "protocol": "openai_compatible",
+      "base_url": "https://tokenhub.tencentmaas.com/v1",
+      "documentation_url": "https://cloud.tencent.com/document/product/1823/130079",
+      "pricing_url": "https://cloud.tencent.com/document/product/1823/130055",
+      "key_required": true,
+      "catalog_support": "native",
+      "catalog_url": null,
+      "required_fields": [],
+      "notes": "Guangzhou TokenHub endpoint. Singapore uses tokenhub-intl.tencentmaas.com and a separate key. The old Hunyuan platform has been retired.",
+      "source_urls": [
+        "https://cloud.tencent.com/document/product/1823/130079",
+        "https://cloud.tencent.com/document/product/1729/131925",
+        "https://cloud.tencent.com/document/product/1823/130055"
+      ]
+    },
+    {
+      "id": "siliconflow",
+      "label": "SiliconFlow (China)",
+      "protocol": "openai_compatible",
+      "base_url": "https://api.siliconflow.cn/v1",
+      "documentation_url": "https://docs.siliconflow.cn/docs/userguide/quickstart",
+      "pricing_url": "https://www.siliconflow.cn/pricing",
+      "key_required": true,
+      "catalog_support": "native",
+      "catalog_url": "/v1/models?sub_type=chat",
+      "required_fields": [],
+      "notes": "",
+      "source_urls": [
+        "https://docs.siliconflow.cn/docs/userguide/quickstart",
+        "https://docs.siliconflow.cn/docs/api/models-get",
+        "https://www.siliconflow.cn/pricing"
+      ]
+    },
+    {
+      "id": "openrouter",
+      "label": "OpenRouter",
+      "protocol": "openai_compatible",
+      "base_url": "https://openrouter.ai/api/v1",
+      "documentation_url": "https://openrouter.ai/docs/api/api-reference/models/list-all-models-and-their-properties",
+      "pricing_url": "https://openrouter.ai/docs/api/api-reference/models/list-all-models-and-their-properties",
+      "key_required": true,
+      "catalog_support": "native",
+      "catalog_url": null,
+      "required_fields": [],
+      "notes": "The native catalogue includes model pricing and capabilities. Availability may depend on the selected provider route.",
+      "source_urls": [
+        "https://openrouter.ai/docs/api/api-reference/models/list-all-models-and-their-properties"
+      ]
+    },
+    {
+      "id": "ollama",
+      "label": "Ollama",
+      "protocol": "ollama",
+      "base_url": "http://localhost:11434",
+      "documentation_url": "https://docs.ollama.com/api/tags",
+      "pricing_url": null,
+      "key_required": false,
+      "catalog_support": "native",
+      "catalog_url": null,
+      "required_fields": [],
+      "notes": "Lists models installed on the configured Ollama server. A local server does not require an API key; hosted routes may require authentication.",
+      "source_urls": [
+        "https://docs.ollama.com/api/tags"
+      ]
+    },
+    {
+      "id": "vllm",
+      "label": "vLLM",
+      "protocol": "openai_compatible",
+      "base_url": "http://localhost:8000/v1",
+      "documentation_url": "https://docs.vllm.ai/en/latest/serving/online_serving/openai_compatible_server/",
+      "pricing_url": null,
+      "key_required": false,
+      "catalog_support": "native",
+      "catalog_url": null,
+      "required_fields": [],
+      "notes": "Lists models served by this instance. Set an API key when the server was started with authentication.",
+      "source_urls": [
+        "https://docs.vllm.ai/en/latest/serving/online_serving/openai_compatible_server/",
+        "https://docs.vllm.ai/en/latest/features/lora/"
+      ]
+    },
+    {
+      "id": "azure",
+      "label": "Microsoft Foundry / Azure OpenAI",
+      "protocol": "azure_responses",
+      "base_url": null,
+      "documentation_url": "https://learn.microsoft.com/en-us/azure/foundry/openai/api-version-lifecycle?tabs=key",
+      "pricing_url": null,
+      "key_required": true,
+      "catalog_support": "manual_deployment",
+      "catalog_url": null,
+      "required_fields": [
+        "base_url",
+        "model"
+      ],
+      "notes": "Provide the resource endpoint ending /openai/v1 and a deployed model name. Supports an API key or a configured Microsoft Entra token; a catalogue model ID is not necessarily a deployment name.",
+      "source_urls": [
+        "https://learn.microsoft.com/en-us/azure/foundry/openai/api-version-lifecycle?tabs=key"
+      ]
+    },
+    {
+      "id": "vertex",
+      "label": "Google Cloud Vertex AI",
+      "protocol": "vertex_gemini",
+      "base_url": null,
+      "documentation_url": "https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/models/inference",
+      "pricing_url": "https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing",
+      "key_required": false,
+      "catalog_support": "unknown",
+      "catalog_url": null,
+      "required_fields": [
+        "base_url",
+        "project",
+        "location"
+      ],
+      "notes": "Configure a project, location and authenticated cloud endpoint. This profile uses a bearer token or token command rather than a Gemini Developer API key.",
+      "source_urls": [
+        "https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/models/inference",
+        "https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing"
+      ]
+    },
+    {
+      "id": "bedrock",
+      "label": "Amazon Bedrock",
+      "protocol": "bedrock_converse",
+      "base_url": null,
+      "documentation_url": "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html",
+      "pricing_url": "https://aws.amazon.com/bedrock/pricing/",
+      "key_required": false,
+      "catalog_support": "native",
+      "catalog_url": null,
+      "required_fields": [
+        "base_url",
+        "region"
+      ],
+      "notes": "Configure a regional runtime endpoint and AWS credentials or a supported bearer token. Catalogue requests use the separate regional control-plane /foundation-models endpoint.",
+      "source_urls": [
+        "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html",
+        "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_ListFoundationModels.html",
+        "https://docs.aws.amazon.com/general/latest/gr/bedrock.html",
+        "https://aws.amazon.com/bedrock/pricing/"
+      ]
+    }
+  ]
+}

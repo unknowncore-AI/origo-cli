@@ -1,0 +1,15 @@
+{
+  "name": "research-data",
+  "version": "1.0.0",
+  "description": "Read delimited research data and query SQLite datasets, with methods for interpreting observations and comparisons.",
+  "descriptions": { "zh-CN": "读取分隔符表格数据并查询 SQLite 数据集，附解读观测与比较的方法。" },
+  "skills": ["skills/data-analysis"],
+  "mcpServers": {
+    "local": {
+      "transport": "stdio",
+      "command": "${RESEARCH_PYTHON}",
+      "args": ["-B", "${PACKAGE_ROOT}/server.py", "--workspace", "${WORKSPACE_ROOT}"],
+      "protocol_version": "2025-11-25"
+    }
+  }
+}

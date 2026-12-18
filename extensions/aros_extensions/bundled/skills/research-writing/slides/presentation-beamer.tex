@@ -1,0 +1,164 @@
+% Compile with: latexmk -xelatex -interaction=nonstopmode -halt-on-error presentation-beamer.tex
+\documentclass[aspectratio=169,professionalfonts,10pt]{beamer}
+\usepackage{fontspec}
+\usepackage{xeCJK}
+\usepackage{unicode-math}
+\usepackage{tikz}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{hyperref}
+
+% Deterministic TeX-distribution fonts keep the starter portable and reproducible.
+% Project or brand templates may override them after target-machine verification.
+\setsansfont[
+  BoldFont=lmsans10-bold.otf,
+  ItalicFont=lmsans10-oblique.otf,
+  BoldItalicFont=lmsans10-boldoblique.otf
+]{lmsans10-regular.otf}
+\setCJKsansfont[BoldFont=FandolHei-Bold.otf]{FandolHei-Regular.otf}
+\setCJKmainfont[BoldFont=FandolSong-Bold.otf]{FandolSong-Regular.otf}
+\setmathfont{latinmodern-math.otf}
+\renewcommand{\familydefault}{\sfdefault}
+
+\definecolor{PresentationBg}{HTML}{F5F3EE}
+\definecolor{PresentationSurface}{HTML}{FFFFFF}
+\definecolor{PresentationInk}{HTML}{17212B}
+\definecolor{PresentationMuted}{HTML}{5F6A75}
+\definecolor{PresentationLine}{HTML}{D8D3C8}
+\definecolor{PresentationAccent}{HTML}{1F5D78}
+\definecolor{PresentationAccentBright}{HTML}{4A9FC0}
+\definecolor{PresentationGood}{HTML}{2E6B4F}
+\definecolor{PresentationRisk}{HTML}{A13E35}
+\definecolor{PresentationDark}{HTML}{17212B}
+\definecolor{PresentationLight}{HTML}{F8F6F1}
+\definecolor{PresentationDarkMuted}{HTML}{A7BAC2}
+
+\setbeamercolor{normal text}{fg=PresentationInk,bg=PresentationBg}
+\setbeamercolor{frametitle}{fg=PresentationInk,bg=PresentationBg}
+\setbeamercolor{structure}{fg=PresentationAccent}
+\setbeamercolor{alerted text}{fg=PresentationRisk}
+\setbeamercolor{footline}{fg=PresentationMuted,bg=PresentationBg}
+\setbeamerfont{frametitle}{size=\Large,series=\bfseries}
+\setbeamerfont{normal text}{size=\normalsize}
+\setbeamerfont{footline}{size=\footnotesize}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{items}[circle]
+\setbeamersize{text margin left=8mm,text margin right=8mm}
+
+\setbeamertemplate{frametitle}{%
+  \vspace{5mm}%
+  \begin{beamercolorbox}[wd=\paperwidth,leftskip=8mm,rightskip=8mm,sep=0pt]{frametitle}
+    \usebeamerfont{frametitle}\insertframetitle
+  \end{beamercolorbox}%
+  \vspace{1mm}\hspace{8mm}\color{PresentationAccent}\rule{10mm}{1.2pt}%
+}
+
+\setbeamertemplate{footline}{%
+  \leavevmode%
+  \hbox{%
+    \begin{beamercolorbox}[wd=.82\paperwidth,ht=3.4ex,dp=1.4ex,leftskip=8mm]{footline}%
+      Research presentation
+    \end{beamercolorbox}%
+    \begin{beamercolorbox}[wd=.18\paperwidth,ht=3.4ex,dp=1.4ex,rightskip=8mm plus1fil]{footline}%
+      \insertframenumber\,/\,\inserttotalframenumber
+    \end{beamercolorbox}%
+  }%
+}
+
+\newcommand{\eyebrow}[1]{%
+  {\color{PresentationAccentBright}\bfseries\small\MakeUppercase{#1}}\par\vspace{4mm}%
+}
+\newcommand{\claim}[1]{%
+  {\color{PresentationAccent}\bfseries\Large #1}\par\vspace{5mm}%
+}
+\newcommand{\formatbox}[3]{%
+  \begin{beamercolorbox}[wd=\linewidth,sep=4mm,rounded=false]{normal text}
+    {\color{#1}\bfseries\Large #2}\par\vspace{3mm}
+    {\color{PresentationInk}\large #3}
+  \end{beamercolorbox}%
+}
+
+\title{Research Presentation}
+\author{Author Name}
+\date{}
+
+\begin{document}
+
+{
+\setbeamercolor{background canvas}{bg=PresentationDark}
+\setbeamercolor{normal text}{fg=PresentationLight,bg=PresentationDark}
+\setbeamertemplate{footline}{}
+\begin{frame}[plain]
+  \begin{tikzpicture}[remember picture,overlay]
+    \fill[PresentationAccentBright] (current page.south west) rectangle ([xshift=3mm]current page.north west);
+  \end{tikzpicture}
+  \vspace{12mm}
+  \eyebrow{Group meeting · 2026}
+  {\color{PresentationLight}\fontsize{30}{34}\selectfont\bfseries 涂层使抛光基材的脱层面积减半\par}
+  \vspace{5mm}
+  {\color{PresentationAccentBright}\Large A coating halves delamination on polished substrates\par}
+  \vfill
+  {\color{PresentationLight}\large Speaker name \quad·\quad Affiliation\par}
+  \vspace{8mm}
+  {\color{PresentationDarkMuted}\small Sample text: replace every line}
+\end{frame}
+}
+
+\begin{frame}{50 次冷热循环后，脱层面积从 31\% 降到 16\%}
+  \eyebrow{Main result}
+  \claim{涂层与不涂的样品，同批、同条件对比。}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.59\textwidth}
+      \large
+      每组 12 片，误差为组内最大最小值。\par\vspace{3mm}
+      在这里放图，标题说图说明了什么。
+    \end{column}
+    \begin{column}{0.34\textwidth}
+      \begin{enumerate}
+        \item 抛光基材：减半
+        \item 粗糙基材：无变化
+        \item 下一步：底层填平
+      \end{enumerate}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{涂层只在抛光表面起作用}
+  \eyebrow{Comparison}
+  {\color{PresentationMuted}\large The coating helps only on polished surfaces.}\par\vspace{6mm}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.31\textwidth}
+      \formatbox{PresentationAccent}{16\%}{抛光基材\\涂层后的脱层面积\\原为 31\%}
+    \end{column}
+    \begin{column}{0.31\textwidth}
+      \formatbox{PresentationGood}{29\%}{粗糙基材\\涂层后的脱层面积\\原为 30\%}
+    \end{column}
+    \begin{column}{0.31\textwidth}
+      \formatbox{PresentationRisk}{2 天}{加一层底层\\填平粗糙表面\\再比一次}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+{
+\setbeamercolor{background canvas}{bg=PresentationDark}
+\setbeamercolor{normal text}{fg=PresentationLight,bg=PresentationDark}
+\setbeamertemplate{footline}{}
+\begin{frame}[plain]
+  \begin{tikzpicture}[remember picture,overlay]
+    \fill[PresentationAccentBright] (current page.south west) rectangle ([xshift=3mm]current page.north west);
+  \end{tikzpicture}
+  \vspace{14mm}
+  \eyebrow{To remember}
+  {\color{PresentationLight}\fontsize{28}{32}\selectfont\bfseries 抛光表面可以用，粗糙表面还不行\par}
+  \vspace{5mm}
+  {\color{PresentationAccentBright}\Large Usable on polished parts; not yet on rough ones.\par}
+  \vfill
+  {\color{PresentationLight}\large 下一步：底层填平后重新比较\par}
+  \vspace{8mm}
+  {\color{PresentationDarkMuted}\small Contact · link to the report}
+\end{frame}
+}
+
+\end{document}

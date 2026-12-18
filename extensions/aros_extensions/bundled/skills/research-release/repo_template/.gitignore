@@ -1,0 +1,41 @@
+# Secrets and credentials
+.env
+*.env
+*.key
+*.pem
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+*credential*
+*secret*
+*token*
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+env/
+
+# Build and generated caches
+build/
+dist/
+*.egg-info/
+.ipynb_checkpoints/
+.DS_Store
+
+# Qiushi internal or temporary outputs
+trace/
+workspace/briefing/
+workspace/tmp/
+*.log
+*.tmp
+
+# Large local-only data by default
+data/raw/
+data/private/
+results/cache/

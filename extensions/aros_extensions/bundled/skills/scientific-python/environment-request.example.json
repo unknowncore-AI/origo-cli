@@ -1,0 +1,9 @@
+{
+  "action": "environment_prepare",
+  "preparation": {
+    "id": "research-science",
+    "version": "1",
+    "destination": "workspace:///System/env/research-science-v1",
+    "preset": "scientific-python"
+  }
+}

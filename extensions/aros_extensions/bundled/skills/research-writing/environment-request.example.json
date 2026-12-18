@@ -1,0 +1,9 @@
+{
+  "action": "environment_prepare",
+  "preparation": {
+    "id": "research-tex",
+    "version": "1",
+    "destination": "workspace:///System/env/research-tex-v1",
+    "preset": "research-tex"
+  }
+}

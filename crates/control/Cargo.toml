@@ -1,0 +1,23 @@
+[package]
+name = "aros-control"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+aros-protocol = { path = "../protocol" }
+aros-execution = { path = "../execution" }
+aros-storage = { path = "../storage" }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono-tz = "0.10"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["sync"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+ring = "0.17"
+base64 = "0.22"

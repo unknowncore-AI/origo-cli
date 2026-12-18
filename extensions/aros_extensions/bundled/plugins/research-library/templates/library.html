@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Research library</title>
+<style>
+:root{font:15px/1.6 ui-sans-serif,system-ui,sans-serif;color:#253333;background:#fafbf9;color-scheme:light}
+*{box-sizing:border-box}body{margin:0}main{max-width:960px;margin:auto;padding:32px 24px 48px}
+h1{font:600 clamp(25px,4vw,36px)/1.2 ui-serif,Georgia,serif;margin:0 0 8px;overflow-wrap:anywhere}
+p{margin:0}.muted{color:#667373}.toolbar{display:flex;gap:12px;align-items:end;flex-wrap:wrap;margin:24px 0 16px}
+label{display:grid;gap:4px;font-size:12px;color:#52605e}.search{flex:1;min-width:180px}
+input,select,button{font:inherit;color:inherit}input,select{width:100%;border:1px solid #cdd5cf;border-radius:7px;background:white;padding:8px 10px}
+button{border:1px solid #cdd5cf;border-radius:7px;background:white;padding:8px 14px;cursor:pointer}button:hover{background:#edf1eb}
+:focus-visible{outline:2px solid #416f5e;outline-offset:3px}#count{font-size:13px;margin-bottom:8px}
+article{border-top:1px solid #dfe5df;padding:20px 0;overflow-wrap:anywhere}h2{font-size:17px;line-height:1.45;font-weight:600;margin:0 0 6px}
+.authors{font-size:14px}.metadata{font-size:12px;color:#667373;display:flex;gap:7px 14px;flex-wrap:wrap;margin:5px 0 8px}
+a{color:#275f50;text-underline-offset:3px}.links{display:flex;gap:14px;flex-wrap:wrap;font-size:13px}
+details{font-size:13px;margin-top:10px}summary{cursor:pointer;color:#51635d;width:fit-content}
+details p{margin-top:8px;white-space:pre-wrap}pre{font:12px/1.55 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0;padding:12px;background:#eef1ec;border-radius:7px}
+#empty{padding:24px 0}#more{margin-top:12px}footer{font-size:12px;color:#6a7771;margin-top:24px}
+@media(max-width:480px){main{padding:22px 16px}.search{flex-basis:100%}.toolbar>label:not(.search){flex:1}h2{font-size:16px}}
+@media(prefers-color-scheme:dark){:root{background:#17201d;color:#e3e9e2;color-scheme:dark}.muted,label,.metadata,summary,footer{color:#a8b6ac}input,select,button{background:#202c26;border-color:#425249}button:hover,pre{background:#25352c}article{border-color:#35463b}a{color:#a5d7b7}}
+</style>
+</head>
+<body><main>
+<header><h1 id="title"></h1><p class="muted">Source records and references</p></header>
+<div class="toolbar">
+<label class="search">Search sources<input id="search" type="search" placeholder="Title, author, identifier or abstract"></label>
+<label><span id="source-label">Source</span><select id="source" aria-labelledby="source-label"><option value="">All sources</option></select></label>
+<label><span id="order-label">Order</span><select id="order" aria-labelledby="order-label"><option value="original">Original order</option><option value="newest">Newest first</option><option value="title">Title A–Z</option></select></label>
+</div>
+<p id="count" class="muted" aria-live="polite"></p><section id="records" aria-label="Sources"></section>
+<p id="empty" class="muted" hidden>No matching sources.</p><button id="more" hidden>Show more</button>
+<footer>Publication details are retained as supplied. Open a source or expand its original record for context.</footer>
+</main>
+<script type="application/json" id="library-data">__LIBRARY_DATA__</script>
+<script>
+const data=JSON.parse(document.getElementById('library-data').textContent);
+const el=id=>document.getElementById(id);
+const names=r=>(r.authors||[]).map(a=>typeof a==='string'?a:a.name).join('; ');
+const date=r=>/^\d{4}(?:$|[-/])/.test(r.published||'')?r.published.replaceAll('/','-'):'';
+const items=data.records.map((record,index)=>({record,index,text:[record.title,names(record),record.published,record.source,record.id,record.doi,record.arxiv_id,record.abstract].filter(Boolean).join(' ').toLocaleLowerCase()}));
+el('title').textContent=data.title;document.title=data.title;
+for(const source of [...new Set(data.records.map(r=>r.source).filter(Boolean))].sort()){
+ const option=document.createElement('option');option.value=source;option.textContent=source;el('source').append(option);
+}
+function node(tag,text,className){const value=document.createElement(tag);if(text!==undefined)value.textContent=text;if(className)value.className=className;return value;}
+function link(parent,label,url){
+ try{const parsed=new URL(url);if(!['http:','https:'].includes(parsed.protocol)||[...parent.children].some(a=>a.href===parsed.href))return;const a=node('a',label);a.href=parsed.href;a.target='_blank';a.rel='noopener noreferrer';parent.append(a);}catch{}
+}
+function article(item){
+ const r=item.record,box=node('article');box.dataset.index=item.index;
+ box.append(node('h2',r.title),node('p',names(r),'authors'));
+ const metadata=node('div',undefined,'metadata');
+ for(const text of [r.published,r.source,r.doi?'DOI '+r.doi:null,r.arxiv_id?'arXiv '+r.arxiv_id:null])if(text)metadata.append(node('span',text));
+ box.append(metadata);const links=node('div',undefined,'links');
+ if(r.url)link(links,'Open source',r.url);
+ if(r.doi)link(links,'DOI','https://doi.org/'+encodeURI(r.doi));
+ if(r.arxiv_id)link(links,'arXiv','https://arxiv.org/abs/'+encodeURI(r.arxiv_id));
+ if(links.childElementCount)box.append(links);
+ if(r.abstract){const d=node('details');d.append(node('summary','Abstract'),node('p',r.abstract));box.append(d);}
+ const original=node('details');original.append(node('summary','Original record'),node('pre',JSON.stringify(r,null,2)));box.append(original);
+ return box;
+}
+let limit=100;
+function render(reset=true){
+ if(reset)limit=100;
+ const query=el('search').value.trim().toLocaleLowerCase(),source=el('source').value;
+ const shown=items.filter(i=>(!query||i.text.includes(query))&&(!source||i.record.source===source));
+ if(el('order').value==='title')shown.sort((a,b)=>a.record.title.localeCompare(b.record.title)||a.index-b.index);
+ if(el('order').value==='newest')shown.sort((a,b)=>date(b.record).localeCompare(date(a.record))||a.index-b.index);
+ el('records').replaceChildren(...shown.slice(0,limit).map(article));
+ el('count').textContent=shown.length+' of '+items.length+' sources'+(shown.length>limit?' · showing '+limit:'');
+ el('empty').hidden=shown.length>0;el('more').hidden=shown.length<=limit;
+}
+for(const id of ['search','source','order'])el(id).addEventListener(id==='search'?'input':'change',()=>render());
+el('more').addEventListener('click',()=>{limit+=100;render(false);});render();
+</script></body></html>

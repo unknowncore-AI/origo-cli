@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import sys
+
+from lean_tool import main
+
+
+raise SystemExit(main(["check", *sys.argv[1:]]))

@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>采样与混叠 · Sampling and aliasing</title>
+<style>
+:root{color-scheme:light;--ink:#17252b;--muted:#58696c;--line:#d4dedc;--real:#087f80;--alias:#b65224}
+*{box-sizing:border-box}body{margin:0;background:#fafbf8;color:var(--ink);font:17px/1.7 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1000px;margin:auto;padding:36px 28px 48px}header{display:flex;align-items:start;gap:20px;justify-content:space-between}
+h1{font-size:clamp(25px,4vw,40px);line-height:1.25;font-weight:650;letter-spacing:-.03em;margin:12px 0 18px}
+p{margin:12px 0}small,.muted{color:var(--muted)}button{font:inherit;cursor:pointer;border:1px solid var(--line);border-radius:6px;background:white;color:var(--ink);padding:7px 13px}
+button:hover{border-color:var(--real)}button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #1e969c;outline-offset:3px}
+.language{flex-shrink:0;font-size:14px;margin-top:13px}.controls{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin:26px 0 14px}
+label{display:block;font-weight:550}input[type=range]{width:100%;accent-color:var(--real);margin:12px 0}output{font-variant-numeric:tabular-nums}
+figure{margin:20px 0 0;border-top:1px solid var(--line);padding-top:18px}svg{display:block;width:100%;height:auto;background:white}
+.legend{display:flex;flex-wrap:wrap;gap:10px 24px;font-size:14px;margin:12px 0}.swatch{display:inline-block;width:24px;margin-right:8px;border-top:3px solid var(--real);vertical-align:middle}.swatch.alias{border-top:3px dashed var(--alias)}.dot{display:inline-block;width:8px;height:8px;background:var(--ink);border-radius:50%;margin:0 15px 0 8px}
+.insight{font-size:20px;line-height:1.6;margin:20px 0}.actions{display:flex;gap:10px;flex-wrap:wrap;margin:20px 0}details{border-top:1px solid var(--line);margin-top:28px;padding-top:16px}summary{cursor:pointer;font-weight:600}
+code{font: .92em ui-monospace,monospace;overflow-wrap:anywhere}.formula{overflow-wrap:anywhere;padding:10px 0}textarea{display:block;width:100%;min-height:120px;font:15px/1.6 system-ui;border:1px solid var(--line);padding:12px;color:var(--ink);background:white}
+[hidden]{display:none!important}@media(max-width:600px){main{padding:20px 16px}.controls{grid-template-columns:1fr;gap:8px}header{gap:10px}.insight{font-size:18px}}
+</style>
+</head>
+<body>
+<main>
+<header><div><small data-i18n="eyebrow">一个可操作的解释 · 理想余弦模型</small><h1 data-i18n="title">同样的采样点，为什么可以来自不同的曲线？</h1></div><button class="language" id="language">English</button></header>
+<p data-i18n="intro">黑点是计算机实际收到的数据。先只看这些点，再展开连续曲线。改变采样率，观察两种解释何时重合。</p>
+<div class="controls">
+<div><label for="frequency"><span data-i18n="frequency">信号频率</span>：<output id="frequency-value">9</output> Hz</label><input id="frequency" type="range" min="1" max="20" step="0.5" value="9"></div>
+<div><label for="rate"><span data-i18n="rate">采样率</span>：<output id="rate-value">10</output> Hz</label><input id="rate" type="range" min="4" max="40" step="1" value="10"></div>
+</div>
+<figure>
+<svg id="plot" viewBox="0 0 900 330" role="img" aria-labelledby="chart-title chart-desc"><title id="chart-title"></title><desc id="chart-desc"></desc><g id="axes"></g><path id="signal" fill="none" stroke="#087f80" stroke-width="2.4"></path><path id="alias" fill="none" stroke="#b65224" stroke-width="2.4" stroke-dasharray="7 5"></path><g id="samples"></g></svg>
+<figcaption class="legend"><span><i class="dot"></i><span data-i18n="samples">实际采样点</span></span><span class="curve-key" hidden><i class="swatch"></i><span data-i18n="signal">连续信号</span></span><span class="curve-key" hidden><i class="swatch alias"></i><span data-i18n="alias">低频解释</span></span></figcaption>
+</figure>
+<p class="insight" id="insight" aria-live="polite"></p>
+<div class="actions"><button id="reveal" data-i18n="show">显示连续曲线</button><button id="reset" data-i18n="reset">恢复 9 Hz / 10 Hz</button><button id="discuss" data-i18n="discuss">带着当前参数继续讨论</button><button id="download" data-i18n="download">保存当前参数</button></div>
+<div id="draft-area" hidden><label for="draft" data-i18n="draft">讨论内容，可复制或编辑</label><textarea id="draft"></textarea></div>
+<details><summary data-i18n="why">为什么会这样？</summary><p data-i18n="mechanism">每个采样时刻都是 t = n / fₛ。连续信号在这些时刻之间如何变化，没有被直接记录。相差整数倍采样率的余弦信号，在采样点上给出相同的数值。</p><p class="formula"><code>cos(2π(f + kfₛ)n/fₛ) = cos(2πfn/fₛ), k ∈ ℤ</code></p><p id="equation"></p><p data-i18n="boundary">这个例子使用振幅为 1、初相位为 0、无噪声的余弦。提高采样率不能排除所有更高频率的解释；唯一恢复还需要信号带限等条件。若已知最高频率为 B，一般需要 fₛ &gt; 2B，实际采集还要考虑滤波与噪声。</p></details>
+<p class="muted"><small data-i18n="note">这是按公式实时计算的教学示例，不是实验测量。页面离线运行；调整参数不会调用模型。</small></p>
+</main>
+<script>
+(() => {
+ 'use strict';
+ const $ = id => document.getElementById(id);
+ const labels = {
+  zh:{eyebrow:'一个可操作的解释 · 理想余弦模型',title:'同样的采样点，为什么可以来自不同的曲线？',intro:'黑点是计算机实际收到的数据。先只看这些点，再展开连续曲线。改变采样率，观察两种解释何时重合。',frequency:'信号频率',rate:'采样率',samples:'实际采样点',signal:'连续信号',alias:'低频解释',show:'显示连续曲线',hide:'只看采样点',reset:'恢复 9 Hz / 10 Hz',discuss:'带着当前参数继续讨论',download:'保存当前参数',draft:'讨论内容，可复制或编辑',why:'为什么会这样？',mechanism:'每个采样时刻都是 t = n / fₛ。连续信号在这些时刻之间如何变化，没有被直接记录。相差整数倍采样率的余弦信号，在采样点上给出相同的数值。',boundary:'这个例子使用振幅为 1、初相位为 0、无噪声的余弦。提高采样率不能排除所有更高频率的解释；唯一恢复还需要信号带限等条件。若已知最高频率为 B，一般需要 fₛ > 2B，实际采集还要考虑滤波与噪声。',note:'这是按公式实时计算的教学示例，不是实验测量。页面离线运行；调整参数不会调用模型。',time:'时间 (s)',amplitude:'振幅',chart:'连续余弦信号及其采样点'},
+  en:{eyebrow:'An explorable explanation · Ideal cosine model',title:'How can different curves produce the same samples?',intro:'The dots are the data the computer receives. Inspect them first, then reveal the continuous curves. Change the sample rate to see when the two interpretations coincide.',frequency:'Signal frequency',rate:'Sample rate',samples:'Observed sample points',signal:'Continuous signal',alias:'Low-frequency interpretation',show:'Reveal continuous curves',hide:'Show samples only',reset:'Reset to 9 Hz / 10 Hz',discuss:'Discuss these parameters',download:'Save parameters',draft:'Discussion text — copy or edit',why:'Why does this happen?',mechanism:'Each sample is taken at t = n / fₛ. What happens between those instants is not directly recorded. Cosines separated by an integer multiple of the sample rate have the same values at those instants.',boundary:'This example uses a noiseless cosine with amplitude 1 and phase 0. A higher sample rate alone cannot exclude every higher-frequency interpretation; unique recovery also requires assumptions such as a known bandwidth. For a highest frequency B, the general condition is fₛ > 2B. Real acquisition also involves filtering and noise.',note:'An educational model calculated from equations, not experimental measurements. This page works offline; changing parameters makes no model calls.',time:'Time (s)',amplitude:'Amplitude',chart:'Continuous cosine signals and their samples'}
+ };
+ let language='zh',show=false,plotWidth=0;
+ const ns='http://www.w3.org/2000/svg',bounds={left:58,right:880,top:30,bottom:275};
+ const point=(t,y)=>[bounds.left+t*(bounds.right-bounds.left),bounds.bottom-(y+1.2)/2.4*(bounds.bottom-bounds.top)];
+ const el=(tag,attrs,text)=>{const node=document.createElementNS(ns,tag);Object.entries(attrs).forEach(([k,v])=>node.setAttribute(k,v));if(text!==undefined)node.textContent=text;return node;};
+ function state(){const f=Number($('frequency').value),fs=Number($('rate').value);return {frequency_hz:f,sample_rate_hz:fs,alias_hz:Math.abs(f-Math.round(f/fs)*fs),amplitude:1,phase_rad:0,duration_s:1,model:'cos(2*pi*f*t)',kind:'illustrative_model'};}
+ function curve(f){let d='';for(let i=0;i<=1200;i++){const [x,y]=point(i/1200,Math.cos(2*Math.PI*f*i/1200));d+=(i?'L':'M')+x.toFixed(2)+','+y.toFixed(2);}return d;}
+ function render(){
+  const s=state(),l=labels[language],f=s.frequency_hz,fs=s.sample_rate_hz,a=s.alias_hz;
+  plotWidth=Math.round($('plot').clientWidth);bounds.right=plotWidth-20;
+  $('plot').setAttribute('viewBox',`0 0 ${plotWidth} 330`);
+  document.documentElement.lang=language==='zh'?'zh-CN':'en';
+  document.querySelectorAll('[data-i18n]').forEach(n=>n.textContent=l[n.dataset.i18n]);
+  $('language').textContent=language==='zh'?'English':'中文';$('frequency-value').value=String(f);$('rate-value').value=String(fs);
+  $('reveal').textContent=show?l.hide:l.show;document.querySelectorAll('.curve-key').forEach(n=>n.hidden=!show);
+  $('signal').style.display=show?'':'none';$('alias').style.display=show?'':'none';
+  $('signal').setAttribute('d',curve(f));$('alias').setAttribute('d',curve(a));
+  const axes=$('axes');axes.replaceChildren();
+  for(let i=0;i<=4;i++){const t=i/4,[x]=point(t,0);axes.append(el('line',{x1:x,x2:x,y1:bounds.top,y2:bounds.bottom,stroke:'#e7eceb'}),el('text',{x,y:298,'text-anchor':'middle','font-size':14,fill:'#58696c'},t.toFixed(2)));}
+  [-1,0,1].forEach(v=>{const [,y]=point(0,v);axes.append(el('line',{x1:bounds.left,x2:bounds.right,y1:y,y2:y,stroke:'#d4dedc'}),el('text',{x:44,y:y+5,'text-anchor':'end','font-size':14,fill:'#58696c'},v));});
+  axes.append(el('text',{x:bounds.right,y:322,'text-anchor':'end','font-size':15,fill:'#58696c'},l.time),el('text',{x:8,y:18,'font-size':15,fill:'#58696c'},l.amplitude));
+  const samples=$('samples');samples.replaceChildren();for(let n=0;n<=fs;n++){const t=n/fs,[x,y]=point(t,Math.cos(2*Math.PI*f*t));samples.append(el('circle',{cx:x,cy:y,r:4.2,fill:'#17252b'}));}
+  const same=Math.abs(f-a)<1e-9;
+  $('insight').textContent=language==='zh'?(same?`当前低频解释也是 ${a} Hz，两条曲线重合。让信号频率超过采样率的一半，可以看到不同曲线留下相同采样点。`:`${f} Hz 与 ${a} Hz 的曲线，在每秒 ${fs} 次采样时留下完全相同的点。只看这些数据，无法判定原信号是哪一个。`):(same?`The low-frequency interpretation is also ${a} Hz, so the curves coincide. Set the signal frequency above half the sample rate to reveal different curves with identical samples.`:`At ${fs} samples per second, the ${f} Hz and ${a} Hz curves produce identical samples. These data alone cannot tell which signal generated them.`);
+  $('equation').textContent=`f = ${f} Hz; fₛ = ${fs} Hz; f_alias = |f − round(f/fₛ) fₛ| = ${a} Hz.`;
+  $('chart-title').textContent=l.chart;$('chart-desc').textContent=$('insight').textContent;
+ }
+ $('frequency').addEventListener('input',render);$('rate').addEventListener('input',render);
+ $('reveal').addEventListener('click',()=>{show=!show;render();});
+ $('language').addEventListener('click',()=>{language=language==='zh'?'en':'zh';render();});
+ $('reset').addEventListener('click',()=>{$('frequency').value=9;$('rate').value=10;show=false;render();});
+ $('discuss').addEventListener('click',()=>{
+  const s=state();const text=language==='zh'?`请结合当前采样示例解释混叠：信号 ${s.frequency_hz} Hz，采样率 ${s.sample_rate_hz} Hz，低频解释 ${s.alias_hz} Hz。模型为 y=cos(2πft)，振幅1、初相位0、无噪声，时间窗1秒。它是教学模型而非实测数据。什么额外信息能区分这些信号？`:`Explain aliasing for this selection: signal ${s.frequency_hz} Hz, sample rate ${s.sample_rate_hz} Hz, low-frequency interpretation ${s.alias_hz} Hz. Model y=cos(2πft), amplitude 1, phase 0, no noise, one-second window. This is an illustrative model, not measured data. What additional information could distinguish the signals?`;
+  $('draft').value=text;$('draft-area').hidden=false;if(window.parent!==window)window.parent.postMessage({type:'artifact:compose',text},'*');
+ });
+ $('download').addEventListener('click',()=>{const data={...state(),show_curves:show,language};const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)+'\n'],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='sampling-parameters.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
+ new ResizeObserver(([entry])=>{if(Math.round(entry.contentRect.width)!==plotWidth)render();}).observe($('plot'));
+ render();
+})();
+</script>
+</body>
+</html>

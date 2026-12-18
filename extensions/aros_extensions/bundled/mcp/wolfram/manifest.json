@@ -1,0 +1,12 @@
+{
+  "name": "wolfram",
+  "version": "1.0.1",
+  "mcpServers": {
+    "local": {
+      "transport": "stdio",
+      "command": "${RESEARCH_PYTHON}",
+      "args": ["-B", "${PACKAGE_ROOT}/server.py", "--workspace", "${WORKSPACE_ROOT}"],
+      "protocol_version": "2025-11-25"
+    }
+  }
+}

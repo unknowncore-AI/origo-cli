@@ -1,0 +1,142 @@
+% Research Article Template
+% Compile with LuaLaTeX.
+% If the LuaLaTeX font cache is unavailable, prefix the compile command with TEXMFVAR=/tmp/research_texmf_var.
+% Keep figure files under figures/ or ../../workspace/figures/.
+% Use refs.bib with \cite{...} when references are used.
+% LaTeX supplies section numbers; section titles contain title text only.
+% ctexart two-column mode: figure is one-column and figure* is full-width.
+% Use TeX-distributed fonts on every OS, without proprietary system fonts.
+\documentclass[UTF8,a4paper,10pt,twocolumn,fontset=fandol]{ctexart}
+
+\usepackage[
+  a4paper,
+  top=16mm,
+  bottom=18mm,
+  left=15mm,
+  right=15mm,
+  columnsep=7.2mm
+]{geometry}
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb,mathtools,bm}
+\usepackage{amsthm}
+\usepackage{siunitx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{xurl}
+\usepackage{xcolor}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!55!black,citecolor=blue!55!black,urlcolor=blue!55!black]{hyperref}
+
+\graphicspath{{figures/}{../figures/}{./}{../../workspace/figures/}}
+\sisetup{detect-all=true,per-mode=symbol}
+\Urlmuskip=0mu plus 2mu
+\emergencystretch=1.8em
+\raggedbottom
+
+\setlength{\parindent}{2em}
+\setlength{\parskip}{0pt}
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\floatsep}{7pt plus 2pt minus 2pt}
+\setlength{\intextsep}{7pt plus 2pt minus 2pt}
+\setlength{\bibsep}{2pt plus 0.2ex}
+
+\ctexset{
+  section = {
+    format = {\raggedright\bfseries\large},
+    beforeskip = 10pt plus 2pt minus 1pt,
+    afterskip = 4pt
+  },
+  subsection = {
+    format = {\raggedright\bfseries\normalsize},
+    beforeskip = 8pt plus 1pt minus 1pt,
+    afterskip = 3pt
+  }
+}
+
+\newcolumntype{Y}{>{\raggedright\arraybackslash\hspace{0pt}}X}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash\hspace{0pt}}p{#1}}
+
+\providecommand{\dd}{\mathop{}\!\mathrm{d}}
+\providecommand{\dv}[2]{\frac{\dd #1}{\dd #2}}
+\providecommand{\pdv}[2]{\frac{\partial #1}{\partial #2}}
+\providecommand{\vect}[1]{\boldsymbol{#1}}
+\providecommand{\mat}[1]{\mathbf{#1}}
+\providecommand{\E}{\mathbb{E}}
+\providecommand{\Var}{\operatorname{Var}}
+\providecommand{\argmin}{\operatorname*{arg\,min}}
+
+\newtheorem{theorem}{定理}
+\newtheorem{proposition}{命题}
+\newtheorem{lemma}{引理}
+\newtheorem{corollary}{推论}
+\theoremstyle{definition}
+\newtheorem{definition}{定义}
+\theoremstyle{remark}
+\newtheorem{remark}{注}
+
+\title{概括主结果的中文题名}
+\author{Author Name}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+摘要正文。
+\end{abstract}
+
+\section{引言}
+
+正文。
+
+\section{方法}
+
+正文。
+
+\begin{equation}
+  \mathcal{L}u = f .
+  \label{eq:example-zh}
+\end{equation}
+
+\begin{figure}[t]
+  \centering
+  \fbox{\rule{0pt}{1.35in}\rule{0.90\columnwidth}{0pt}}
+  \caption{图注。\label{fig:example-zh}}
+\end{figure}
+
+\section{结果}
+
+正文。
+
+\begin{equation}
+  \int_{\Omega} A(x)\,B(x)\,\dd x
+  =
+  \int_{\Omega} C(x)\,\dd x .
+  \label{eq:wide-example-zh}
+\end{equation}
+
+\begin{table}[b]
+  \caption{表注。\label{tab:example-zh}}
+  \begin{tabular}{lcc}
+  \toprule
+  行 & 列 A & 列 B \\
+  \midrule
+  A & -- & -- \\
+  B & -- & -- \\
+  \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{讨论}
+
+正文。
+
+\section{结论}
+
+正文。
+
+\IfFileExists{refs.bib}{\bibliographystyle{unsrt}\bibliography{refs}}{}
+
+\end{document}

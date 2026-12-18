@@ -1,0 +1,17 @@
+{
+  "name": "github",
+  "version": "1.0.0",
+  "description": "GitHub-hosted repository, issue, pull-request and workflow tools.",
+  "mcpServers": {
+    "remote": {
+      "transport": "streamable_http",
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers": {
+        "Authorization": {
+          "reference": "env:GITHUB_TOKEN",
+          "prefix": "Bearer "
+        }
+      }
+    }
+  }
+}

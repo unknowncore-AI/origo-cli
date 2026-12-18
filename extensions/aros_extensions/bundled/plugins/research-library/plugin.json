@@ -1,0 +1,15 @@
+{
+  "name": "research-library",
+  "version": "1.0.1",
+  "description": "Turn structured research sources into material tables, BibTeX citations and an interactive HTML source view.",
+  "descriptions": { "zh-CN": "把结构化的研究来源整理为资料表、BibTeX 引用和可交互的 HTML 来源视图。" },
+  "skills": ["skills/library"],
+  "mcpServers": {
+    "library": {
+      "transport": "stdio",
+      "command": "${RESEARCH_PYTHON}",
+      "args": ["-B", "${PACKAGE_ROOT}/server.py"],
+      "protocol_version": "2025-11-25"
+    }
+  }
+}

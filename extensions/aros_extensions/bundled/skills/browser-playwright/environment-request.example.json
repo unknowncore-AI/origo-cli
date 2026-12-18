@@ -1,0 +1,12 @@
+{
+  "execution_id": "prepare-research-browser-1",
+  "id": "research-browser",
+  "version": "1",
+  "destination": "Environments/research-browser-v1",
+  "requirements": [
+    "playwright==1.56.0"
+  ],
+  "requirements_files": [],
+  "no_index": false,
+  "find_links": []
+}

@@ -1,0 +1,44 @@
+{
+  "schema": "presentation-theme/1.0",
+  "name": "Editorial Neutral",
+  "intent": {
+    "zh": "面向科研、政策、工程、教学与专业沟通的克制版式：内容为主，装饰很少。",
+    "en": "A restrained layout for research, policy, engineering, teaching and professional talks: content first, little decoration."
+  },
+  "canvas": {"ratio": "16:9", "width_pt": 960, "height_pt": 540, "safe_margin_pt": 48},
+  "fonts": {
+    "latin_sans": ["Aptos", "Arial", "Liberation Sans"],
+    "cjk_sans": ["Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "FandolHei"],
+    "mono": ["Cascadia Mono", "Consolas", "Noto Sans Mono CJK SC", "DejaVu Sans Mono"],
+    "math": ["STIX Two Math", "Latin Modern Math"]
+  },
+  "colors": {
+    "background": "F5F3EE", "surface": "FFFFFF", "text": "17212B", "muted": "5F6A75", "line": "D8D3C8",
+    "accent": "1F5D78", "accent_bright": "4A9FC0", "positive": "2E6B4F", "risk": "A13E35", "warning": "A66A18",
+    "dark_background": "17212B", "dark_text": "F8F6F1"
+  },
+  "type_scale_pt": {"cover": 48, "section": 42, "title": 30, "body": 19, "label": 14, "caption": 11, "footer": 9},
+  "spacing_pt": {"xs": 6, "sm": 10, "md": 16, "lg": 24, "xl": 36, "xxl": 54},
+  "surface": {"radius_pt": 5, "line_pt": 1, "shadow": "none-by-default"},
+  "charts": {
+    "series": ["1F5D78", "A66A18", "2E6B4F", "775C8C", "8B5A4A", "56717D"],
+    "grid": "D8D3C8", "annotation": "17212B", "emphasis": "A13E35"
+  },
+  "format_defaults": {
+    "pptx": {
+      "canvas_pt": [960, 540], "safe_margin_pt": 48,
+      "font_floors_pt": {
+        "large-venue": {"title": 30, "body": 20, "label": 16, "footer": 10},
+        "live": {"title": 28, "body": 18, "label": 14, "footer": 9},
+        "reading": {"title": 24, "body": 14, "label": 11, "footer": 8}
+      }
+    },
+    "html": {"desktop_viewport_px": [1600, 900], "self_contained": true, "page_scroll": false, "print_ratio": "16:9"},
+    "latex": {"class": "beamer", "aspect_ratio": "16:9", "bilingual_engine": "xelatex", "pure_english_engines": ["xelatex", "lualatex"]}
+  },
+  "profile_library": "design-systems.json",
+  "rules": {
+    "zh": ["图和数据是页面的主角，装饰不是。", "每页只有一个主焦点。", "卡片和容器是可选手段，不是默认构图。", "项目可以覆盖这些取值，但不能损害可读性。"],
+    "en": ["The figure or the data is what the slide shows; decoration is not.", "Use one dominant focal point per slide.", "Cards and containers are optional, not the default composition.", "A project may override these values, but not readability."]
+  }
+}

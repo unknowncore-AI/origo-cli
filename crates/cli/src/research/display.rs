@@ -1,5 +1,13 @@
 use super::{field, Value};
 
+pub(super) fn terminal_size() -> (u16, u16) {
+    let (width, height) = crossterm::terminal::size().unwrap_or_default();
+    (
+        if width == 0 { 80 } else { width },
+        if height == 0 { 24 } else { height },
+    )
+}
+
 pub(super) fn record(value: &Value, fields: &[&str]) -> String {
     fields
         .iter()

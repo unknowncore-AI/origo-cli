@@ -34,6 +34,30 @@ struct Study {
     search: String,
 }
 
+fn phrase(text: &str) -> String {
+    text.split(|ch: char| ch.is_whitespace() || ch.is_control())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn filter_line(query: &str, width: u16) -> String {
+    let label = if width >= 13 { "Filter: " } else { "/" };
+    let mut remaining = usize::from(width.saturating_sub(1)).saturating_sub(label.len());
+    let mut start = query.len();
+    for (offset, ch) in query.char_indices().rev() {
+        let cells = ch.width().unwrap_or(0);
+        if cells + usize::from(offset > 0) > remaining {
+            return format!("{label}…{}", &query[start..]);
+        }
+        remaining -= cells;
+        if cells != 0 {
+            start = offset;
+        }
+    }
+    format!("{label}{query}")
+}
+
 fn page(
     api: &ResearchApi,
     cursor: Option<String>,
@@ -62,9 +86,9 @@ fn page(
             subject: display::subject(row),
             status: display::status(row),
             search: if title == goal {
-                format!("{id}\n{goal}")
+                format!("{id}\n{}", phrase(goal))
             } else {
-                format!("{id}\n{title}\n{goal}")
+                format!("{id}\n{}\n{}", phrase(title), phrase(goal))
             }
             .to_lowercase(),
         });
@@ -105,13 +129,13 @@ pub(super) fn select(api: &ResearchApi) -> Result<Option<String>> {
     let mut query = String::new();
     let mut selected = 0usize;
     loop {
-        let needle = query.to_lowercase();
+        let needle = phrase(&query).to_lowercase();
         let matches: Vec<_> = studies
             .iter()
             .filter(|study| study.search.contains(&needle))
             .collect();
         let last = matches.len().saturating_sub(1);
-        let (width, height) = terminal::size()?;
+        let (width, height) = display::terminal_size();
         let count = usize::from(height.saturating_sub(4)).max(1);
         let first = selected
             .saturating_sub(count / 2)
@@ -132,7 +156,7 @@ pub(super) fn select(api: &ResearchApi) -> Result<Option<String>> {
                 studies.len()
             ),
         )?;
-        line(&mut out, 1, width, &format!("Filter: {query}"))?;
+        line(&mut out, 1, width, &filter_line(&query, width))?;
         for (i, study) in matches.iter().skip(first).take(count).enumerate() {
             let active = i + first == selected;
             let marker = if active { "›" } else { " " };
@@ -194,10 +218,18 @@ pub(super) fn select(api: &ResearchApi) -> Result<Option<String>> {
                 }
             }
             Event::Paste(text) => {
-                query.push_str(text.trim());
+                query.push_str(&phrase(&text));
                 selected = 0;
             }
             _ => (),
         }
     }
+}
+
+#[test]
+fn pasted_filters_match_wrapped_goals_and_show_the_edited_end() {
+    let query = phrase("观点\r\n  分析\tαβ");
+    assert_eq!(query, "观点 分析 αβ");
+    assert_eq!(filter_line(&query, 17), "Filter: …分析 αβ");
+    assert_eq!(filter_line(&query, 21), "Filter: 观点 分析 αβ");
 }

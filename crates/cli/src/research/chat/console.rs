@@ -33,15 +33,25 @@ fn width(chars: &[char]) -> usize {
     chars.iter().copied().map(cells).sum()
 }
 
-// A soft wrap shares a text offset with the next row. The caret at that
-// offset belongs to the next row. An explicit newline owns its own offset.
+fn advance(column: &mut usize, ch: char, cols: usize) -> bool {
+    let size = cells(ch);
+    let wraps = *column > 0 && *column + size > cols;
+    *column = if wraps { size } else { *column + size };
+    wraps
+}
+
+struct Frame {
+    indent: usize,
+    above: usize,
+}
+
 #[derive(Default)]
 struct View {
     rows: Vec<std::ops::Range<usize>>,
     top: usize,
     row: usize,
     column: Option<usize>,
-    drawn: usize,
+    drawn: Option<Frame>,
 }
 
 impl View {
@@ -53,14 +63,9 @@ impl View {
                 self.rows.push(start..i);
                 start = i + 1;
                 used = 0;
-            } else {
-                let size = cells(ch);
-                if used > 0 && used + size > cols {
-                    self.rows.push(start..i);
-                    start = i;
-                    used = 0;
-                }
-                used += size;
+            } else if advance(&mut used, ch, cols) {
+                self.rows.push(start..i);
+                start = i;
             }
         }
         self.rows.push(start..text.len());
@@ -95,24 +100,31 @@ impl View {
         Some(next)
     }
 
-    // Streaming output always starts above the entire editor, even when
-    // the caret sits several lines into an unfinished message.
-    fn erase(&mut self, out: &mut impl Write) -> io::Result<()> {
-        if self.drawn == 0 {
-            return queue!(out, MoveToColumn(0));
-        }
-        let above = self.row - self.top;
-        if above > 0 {
-            queue!(out, MoveUp(above as u16))?;
-        }
-        let clear = if self.drawn > 1 {
-            ClearType::FromCursorDown
-        } else {
-            ClearType::CurrentLine
+    fn resize(&mut self, text: &[char], cursor: usize, cols: usize) {
+        self.column = None;
+        let Some(frame) = &mut self.drawn else {
+            return;
         };
-        queue!(out, MoveToColumn(0), Clear(clear))?;
-        self.drawn = 0;
-        Ok(())
+        frame.above = self.row - self.top;
+        for row in &self.rows[self.top..=self.row] {
+            let wraps = frame.indent.saturating_sub(1) / cols;
+            let mut column = frame.indent - wraps * cols;
+            frame.above += wraps;
+            for &ch in &text[row.start..row.end.min(cursor + 1)] {
+                frame.above += usize::from(advance(&mut column, ch, cols));
+            }
+        }
+    }
+
+    fn erase(&mut self, out: &mut impl Write) -> io::Result<()> {
+        if let Some(frame) = self.drawn.take() {
+            if frame.above > 0 {
+                queue!(out, MoveUp(frame.above.min(u16::MAX as usize) as u16))?;
+            }
+            queue!(out, MoveToColumn(0), Clear(ClearType::FromCursorDown))
+        } else {
+            queue!(out, MoveToColumn(0))
+        }
     }
 }
 
@@ -130,6 +142,37 @@ fn following(text: &[char], cursor: usize) -> usize {
         i += 1;
     }
     i
+}
+
+fn write_chunk(
+    out: &mut impl Write,
+    actor: &str,
+    text: &str,
+    previous: Option<usize>,
+    cols: usize,
+) -> io::Result<usize> {
+    let (mut column, text) = match previous {
+        None => {
+            write!(out, "{}\r\n", display::plain(actor))?;
+            (0, text)
+        }
+        Some(column) if column < cols => {
+            queue!(out, MoveUp(1), MoveToColumn(column as u16))?;
+            (column, text)
+        }
+        Some(_) => (0, text.strip_prefix('\n').unwrap_or(text)),
+    };
+    write!(out, "{}\r\n", text.replace('\n', "\r\n"))?;
+    for ch in text.chars() {
+        match ch {
+            '\n' => column = 0,
+            '\t' => column = (column + 8 - column % 8).min(cols - 1),
+            _ => {
+                advance(&mut column, ch, cols);
+            }
+        }
+    }
+    Ok(column)
 }
 
 pub(super) struct Console {
@@ -205,55 +248,31 @@ impl Console {
         if text.is_empty() {
             return Ok(());
         }
-        let same = self.live.as_ref().is_some_and(|(run, _)| run == id);
-        let mut column = if same {
-            self.live.as_ref().unwrap().1
-        } else {
-            0
-        };
+        let previous = self
+            .live
+            .as_ref()
+            .filter(|(run, _)| run == id)
+            .map(|(_, column)| *column);
         let mut output = io::stdout().lock();
-        let cols = terminal::size()
-            .map(|size| usize::from(size.0))
-            .unwrap_or(80)
-            .max(1);
-        if self.interactive {
+        let column = if self.interactive {
             self.view.erase(&mut output)?;
-            if same {
-                // The input line lives below the last stream line. A full-width
-                // line continues on the input row, without overwriting its tail.
-                if column < cols {
-                    queue!(output, MoveUp(1), MoveToColumn(column as u16))?;
-                } else {
-                    column = 0;
-                }
-            } else {
-                write!(output, "{}\r\n", display::plain(actor))?;
-            }
-            write!(output, "{}\r\n", text.replace('\n', "\r\n"))?;
+            write_chunk(
+                &mut output,
+                actor,
+                &text,
+                previous,
+                usize::from(display::terminal_size().0),
+            )?
         } else {
-            if !same {
+            if previous.is_none() {
                 if self.live.is_some() {
                     writeln!(output)?;
                 }
                 writeln!(output, "{}", display::plain(actor))?;
             }
             write!(output, "{text}")?;
-        }
-        for ch in text.chars() {
-            if ch == '\n' {
-                column = 0;
-                continue;
-            }
-            let width = if ch == '\t' {
-                8 - column % 8
-            } else {
-                ch.width().unwrap_or(0)
-            };
-            if column + width > cols {
-                column = 0;
-            }
-            column += width;
-        }
+            0
+        };
         output.flush()?;
         self.live = Some((id.into(), column));
         self.dirty = true;
@@ -280,7 +299,7 @@ impl Console {
         if !self.interactive || !self.dirty {
             return Ok(());
         }
-        let (cols, lines) = terminal::size().unwrap_or((80, 24));
+        let (cols, lines) = display::terminal_size();
         let cols = usize::from(cols);
         let height = usize::from(lines.saturating_sub(2)).clamp(1, 8);
         let prompt = if self.prompt.chars().map(cells).sum::<usize>() + 3 < cols {
@@ -301,8 +320,9 @@ impl Console {
             height,
         );
         let indent = " ".repeat(prefix);
-        for row in view.rows.iter().skip(view.top).take(height) {
-            if view.drawn == 0 {
+        let end = (view.top + height).min(view.rows.len());
+        for (i, row) in view.rows[view.top..end].iter().enumerate() {
+            if i == 0 {
                 write!(frame, "{prompt}")?;
             } else {
                 write!(frame, "\r\n{indent}")?;
@@ -310,9 +330,8 @@ impl Console {
             for &ch in &self.text[row.clone()] {
                 write!(frame, "{}", if ch == '\t' { '⇥' } else { ch })?;
             }
-            view.drawn += 1;
         }
-        let below = view.top + view.drawn - 1 - view.row;
+        let below = end - 1 - view.row;
         if below > 0 {
             queue!(frame, MoveUp(below as u16))?;
         }
@@ -324,6 +343,10 @@ impl Console {
         let mut output = io::stdout().lock();
         output.write_all(&frame)?;
         output.flush()?;
+        view.drawn = Some(Frame {
+            indent: prefix,
+            above: view.row - view.top,
+        });
         self.dirty = false;
         Ok(())
     }
@@ -427,7 +450,11 @@ impl Console {
         }
         match event::read()? {
             Event::Resize(_, _) => {
-                self.view.column = None;
+                self.view.resize(
+                    &self.text,
+                    self.cursor,
+                    usize::from(display::terminal_size().0),
+                );
                 self.live = None;
                 self.dirty = true;
             }
@@ -556,5 +583,41 @@ impl Drop for Console {
             let _ = execute!(output, DisableBracketedPaste);
             let _ = terminal::disable_raw_mode();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_newline_after_a_full_row_renders_the_same_across_chunks() {
+        for tail in ["\n下一行", "\n\nnext"] {
+            let mut whole = Vec::new();
+            let end = write_chunk(&mut whole, "Spirit", &format!("回答ab{tail}"), None, 6).unwrap();
+            let mut split = Vec::new();
+            let col = write_chunk(&mut split, "Spirit", "回答ab", None, 6).unwrap();
+            assert_eq!(
+                write_chunk(&mut split, "Spirit", tail, Some(col), 6).unwrap(),
+                end
+            );
+            assert_eq!(split, whole);
+        }
+    }
+
+    #[test]
+    fn shrinking_counts_only_reflow_above_the_caret() {
+        let text: Vec<_> = "abc中文\n甲乙丙 more text\nlast".chars().collect();
+        let cursor = text.iter().position(|&ch| ch == '丙').unwrap();
+        let mut view = View::default();
+        view.layout(&text, cursor, 30, 8);
+        view.drawn = Some(Frame {
+            indent: 2,
+            above: 1,
+        });
+        view.resize(&text, cursor, 6);
+        assert_eq!(view.drawn.as_ref().unwrap().above, 3);
+        view.resize(&text, cursor, 40);
+        assert_eq!(view.drawn.as_ref().unwrap().above, 1);
     }
 }

@@ -137,6 +137,22 @@ fn line(value: &Value) -> Result<()> {
     Ok(())
 }
 
+fn command_prefix(api: &ResearchApi) -> String {
+    use super::routing::shell_arg;
+    let command = api
+        .shared
+        .as_ref()
+        .map(|route| route.command_prefix())
+        .unwrap_or_else(|| "origo".into());
+    // Session IDs are local to a host. Keep the service path, without URL credentials.
+    let host = format!(
+        "{}{}",
+        api.base.origin().ascii_serialization(),
+        api.base.path().trim_end_matches('/')
+    );
+    format!("{command} --host {}", shell_arg(&host))
+}
+
 pub(super) fn finish(
     api: &ResearchApi,
     id: &str,
@@ -152,12 +168,9 @@ pub(super) fn finish(
     if output.jsonl {
         line(&json!({"type":"session","id":id,"after":after}))?;
     }
-    let command = api
-        .shared
-        .as_ref()
-        .map(|route| route.command_prefix())
-        .unwrap_or_else(|| "origo".into());
     let followed = follow(api, id, json, &output, &mut cursor, initial);
+    let command = command_prefix(api);
+    let id = super::routing::shell_arg(id);
     // Reading an older page for the closing answer can fail after the last event.
     let resume = |error: Box<dyn std::error::Error>| {
         if error.is::<io::Error>() {
@@ -172,7 +185,7 @@ pub(super) fn finish(
         } else {
             String::new()
         };
-        format!("{error}\nOn the same host, resume with {command} session wait {id}{mode}").into()
+        format!("{error}\nResume with {command} session wait {id}{mode}").into()
     };
     let (session, result) = followed.map_err(resume)?;
     if output.jsonl {
@@ -290,4 +303,30 @@ pub(super) fn report(
             .join("\n")
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resume_targets_the_original_service_path_and_project() {
+        let base = "https://user:password@example.test:8800/team/?key=secret"
+            .parse()
+            .unwrap();
+        let api = ResearchApi::scoped(
+            &reqwest::blocking::Client::new(),
+            &base,
+            Some(&super::super::SharedProjectRoute {
+                owner: "alice".into(),
+                project: "lab".into(),
+                session: None,
+                area: None,
+            }),
+        );
+        assert_eq!(
+            command_prefix(&api),
+            "origo --project-owner=alice --shared-project=lab --host https://example.test:8800/team"
+        );
+    }
 }

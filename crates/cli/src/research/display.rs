@@ -316,34 +316,94 @@ fn status_label(session: &Value) -> &str {
     }
 }
 
-pub(super) fn decisions(session: &Value) -> String {
+fn choice(option: &Value) -> String {
+    if let Some(text) = option.as_str() {
+        return text.to_owned();
+    }
+    let mut label = field(option, "label").to_owned();
+    if option["recommended"] == true {
+        label.push_str(" (recommended)");
+    }
+    let description = field(option, "description").trim();
+    if !description.is_empty() {
+        label.push_str(" — ");
+        label.push_str(description);
+    }
+    label
+}
+
+pub(super) fn decision_prompt(decision: &Value) -> String {
+    let mut text = field(decision, "question").to_owned();
+    let questions = decision["questions"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    for (index, item) in std::iter::once(decision).chain(questions).enumerate() {
+        let question = field(item, "question");
+        if index > 0 && (questions.len() > 1 || question != field(decision, "question")) {
+            text.push_str(&format!("\n{index}. {question}"));
+        }
+        if item["multiple"] == true {
+            text.push_str(" (select any)");
+        }
+        if let Some(options) = item["options"].as_array().filter(|o| !o.is_empty()) {
+            text.push('\n');
+            text.push_str(&options.iter().map(choice).collect::<Vec<_>>().join(" · "));
+        }
+    }
+    plain(&text)
+}
+
+pub(super) fn pending_decisions(session: &Value) -> impl Iterator<Item = &Value> {
     session["decisions"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|decision| field(decision, "status") == "pending")
-        .map(|decision| {
-            let options = decision["options"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|option| {
-                    option
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| option.to_string())
-                })
-                .collect::<Vec<_>>();
-            let options = if options.is_empty() {
-                String::new()
+}
+
+// The same request can arrive as both a conversation message and a pending decision.
+// Keep the message if it has a separate identity or adds any visible content.
+pub(super) fn covered_request(session: &Value, request: &Value) -> bool {
+    let Some(id) = request["id"].as_str() else {
+        return false;
+    };
+    request["kind"] == "decision_request"
+        && pending_decisions(session).any(|d| {
+            d["message_id"] == id
+                && request["actor"] == d["actor"]
+                && message(request)
+                    == format!("{}\n{}", actor(field(d, "actor")), field(d, "question"))
+        })
+}
+
+pub(super) fn panel_questions(session: &Value) -> String {
+    let pending: Vec<_> = pending_decisions(session).collect();
+    pending
+        .iter()
+        .map(|d| {
+            let action = if pending.len() == 1 {
+                "/answer + Tab".into()
             } else {
-                format!("\n{}", options.join(" · "))
+                format!("/answer {} <text>", field(d, "id"))
             };
             format!(
-                "{} asks: {}{}\nAnswer: origo session answer {} <text> (in chat: /answer)",
+                "{}\n{}\n{}",
+                actor(field(d, "actor")),
+                decision_prompt(d),
+                action
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+pub(super) fn decisions(session: &Value) -> String {
+    pending_decisions(session)
+        .map(|decision| {
+            format!(
+                "{} asks: {}\nAnswer: origo session answer {} <text> (in chat: /answer)",
                 field(decision, "actor"),
-                plain(field(decision, "question")),
-                plain(&options),
+                decision_prompt(decision),
                 field(decision, "id")
             )
         })
@@ -556,6 +616,38 @@ pub(super) fn sessions(sessions: &Value) -> String {
 mod status_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn pending_decision_shows_each_question_with_its_choices_and_one_answer_command() {
+        let snapshot = json!({"decisions": [
+            {"status":"resolved","question":"Earlier question"},
+            {"status":"pending","actor":"Agent1","id":"d1","question":"Report scope",
+             "questions":[
+                {"question":"Language?", "options":["English","French"]},
+                {"question":"Figures?", "multiple":true, "options":[
+                    {"label":"Trend", "value":"plot_1","recommended":true,"description":"By year"},
+                    {"label":"Map"}
+                ]},
+                {"question":"Notes?", "options":[]}
+             ]}
+        ]});
+        let text = decisions(&snapshot);
+        assert!(text.contains("1. Language?\nEnglish · French"));
+        assert!(text.contains("2. Figures? (select any)\nTrend (recommended) — By year · Map"));
+        assert!(text.contains("3. Notes?"));
+        assert!(text.contains("origo session answer d1"));
+        assert_eq!(text.matches("origo session answer").count(), 1);
+        assert!(!text.contains("Earlier question"));
+        assert!(!text.contains("plot_1"));
+    }
+
+    #[test]
+    fn flat_and_single_grouped_decisions_show_the_question_once() {
+        let flat = json!({"question":"Plot?", "options":["Yes","No"]});
+        let grouped = json!({"question":"Plot?", "questions":[flat]});
+        assert_eq!(decision_prompt(&flat), "Plot?\nYes · No");
+        assert_eq!(decision_prompt(&grouped), decision_prompt(&flat));
+    }
 
     #[test]
     fn session_list_and_detail_share_execution_facts_without_changing_lifecycle() {

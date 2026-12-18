@@ -4,13 +4,17 @@ set -euo pipefail
 release=0.1.0-preview.1
 archive=origo-cli-linux-x64-terminal.tgz
 url="https://github.com/unknowncore-AI/origo-cli/releases/download/v$release/$archive"
-prefix=${PREFIX:-"$HOME/.local"}
+bundle=${BASH_SOURCE[0]:-}
+if [[ -n $bundle ]]; then bundle=$(dirname "$(readlink -f "$bundle")"); fi
+if [[ ${BASH_SOURCE[0]:-} == "$0" && ${1:-} == --update ]]; then
+    prefix=$(dirname "$(dirname "$bundle")")
+else
+    prefix=${PREFIX:-"$HOME/.local"}
+fi
 [[ $prefix = /* ]] || prefix="$PWD/$prefix"
 root="$prefix/share/origo-cli"
 entry="$prefix/bin/origo"
 native="$root/bin/origo"
-bundle=${BASH_SOURCE[0]:-}
-if [[ -n $bundle ]]; then bundle=$(dirname "$(readlink -f "$bundle")"); fi
 
 install_origo() (
     mode=${1:-download}
@@ -102,9 +106,8 @@ if [[ -z ${BASH_SOURCE[0]:-} ]]; then
     install_origo "${1:-download}"
 elif [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     if [[ ${1:-} == --update ]]; then
-        prefix=$(dirname "$(dirname "$bundle")")
         mode=--npm
-        if [[ $prefix/bin/origo -ef $bundle/bin/origo ]]; then mode=download; fi
+        if [[ $entry -ef $native ]]; then mode=download; fi
         latest=$(curl -fsSL https://api.github.com/repos/unknowncore-AI/origo-cli/releases |
             "$bundle/venv/bin/python" -c '
 import datetime, json, os, sys
@@ -127,9 +130,6 @@ else:
         if [[ -z $latest ]]; then
             echo "Origo CLI $release is up to date."
         else
-            root="$bundle"
-            entry="$prefix/bin/origo"
-            native="$root/bin/origo"
             install_origo "$mode" "$latest"
             echo "Origo CLI updated."
         fi

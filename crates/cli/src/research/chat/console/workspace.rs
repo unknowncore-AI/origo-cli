@@ -76,6 +76,9 @@ impl Workspace {
         self.title = display::subject(session);
         self.study.update(session);
     }
+    pub(super) fn answer_id(&self) -> Option<&str> {
+        self.study.answer_id.as_deref()
+    }
     fn browser(&mut self) -> Option<&mut Browser> {
         match self.tab {
             Pane::Study => None,

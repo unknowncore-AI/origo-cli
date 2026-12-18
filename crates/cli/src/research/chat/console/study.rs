@@ -5,6 +5,7 @@ use std::cell::{Ref, RefCell};
 /// Keep only the parts of a workspace snapshot visible in the study panel.
 #[derive(Default)]
 pub(super) struct Study {
+    pub(super) answer_id: Option<String>,
     lines: Vec<(Tone, String, usize)>,
     rendered: RefCell<(usize, Vec<String>)>,
 }
@@ -39,21 +40,26 @@ impl Study {
         self.lines.clear();
         self.rendered.get_mut().1.clear();
 
-        let mut pending = items(&snapshot["decisions"])
-            .iter()
-            .filter(|d| d["status"] == "pending")
-            .peekable();
-        if pending.peek().is_some() {
+        let pending: Vec<_> = display::pending_decisions(snapshot).collect();
+        self.answer_id = match pending.as_slice() {
+            [only] => only["id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned),
+            _ => None,
+        };
+        if !pending.is_empty() {
             self.section("Awaiting your answer");
             for decision in pending {
-                self.excerpt(field(decision, "question"), 3);
-                for q in items(&decision["questions"]) {
-                    if q["question"] != decision["question"] {
-                        self.excerpt(field(q, "question"), 3);
-                    }
-                }
+                self.lines
+                    .push((Tone::Normal, display::decision_prompt(decision), usize::MAX));
             }
-            self.lines.push((Tone::Star, "/decisions".into(), 1));
+            let hint = if self.answer_id.is_some() {
+                "/answer + Tab"
+            } else {
+                "/decisions"
+            };
+            self.lines.push((Tone::Star, hint.into(), 1));
         }
 
         let goal = field(snapshot, "goal").trim();
@@ -230,4 +236,38 @@ fn step_text<'a>(step: &'a Value, messages: &'a [Value]) -> Option<&'a str> {
                 .as_str()
                 .filter(|s| block["type"] == "text" && !s.trim().is_empty())
         })
+}
+
+#[test]
+fn study_wraps_pending_decision_choices_without_losing_the_last_choice() {
+    let snapshot = serde_json::json!({"decisions":[
+        {"status":"pending","question":"Scope","questions":[
+            {"question":"Language?", "options":["English","French"]},
+            {"question":"Plots?", "options":["Temperature","Pressure","Volume","Time","Other"]}
+        ]}
+    ]});
+    let study = Study::new(&snapshot);
+    for width in [14, 36] {
+        let rows = study.rows(width, study.height(width), 0).join("\n");
+        for part in ["Language?", "French", "Plots?", "Other", "/decisions"] {
+            assert!(rows.contains(part), "{rows}");
+        }
+    }
+}
+
+#[test]
+fn answer_completion_tracks_only_a_single_pending_decision() {
+    use serde_json::json;
+    let mut snapshot = json!({"decisions":[
+        {"id":"first", "status":"pending"},
+        {"id":"second", "status":"pending"}
+    ]});
+    let mut study = Study::new(&snapshot);
+    assert!(study.answer_id.is_none());
+    snapshot["decisions"][0]["status"] = json!("resolved");
+    study.update(&snapshot);
+    assert_eq!(study.answer_id.as_deref(), Some("second"));
+    snapshot["decisions"][1]["status"] = json!("resolved");
+    study.update(&snapshot);
+    assert!(study.answer_id.is_none());
 }

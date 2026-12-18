@@ -6,6 +6,8 @@ use unicode_width::UnicodeWidthStr;
 
 pub(in crate::research) struct Home(Console);
 
+type RecentStudies = std::result::Result<Vec<Recent>, String>;
+
 struct Recent {
     id: String,
     title: String,
@@ -35,8 +37,8 @@ pub(super) struct Welcome {
     directory: String,
     pub materials: Vec<Attachment>,
     pub note: String,
-    recent: mpsc::Receiver<Vec<Recent>>,
-    studies: Vec<Recent>,
+    recent: mpsc::Receiver<RecentStudies>,
+    studies: RecentStudies,
 }
 
 impl Home {
@@ -64,20 +66,25 @@ impl Home {
                 ("page", "1".into()),
                 ("limit", "3".into()),
             ];
-            if let Ok(page) = client.request(&["sessions"], &query, None) {
-                let items = page.as_array().or_else(|| page["items"].as_array());
-                let rows = items
-                    .into_iter()
-                    .flatten()
-                    .take(3)
-                    .map(|s| Recent {
-                        id: field(s, "id").into(),
-                        title: display::subject(s),
-                        state: summary(&display::progress(s)).to_owned(),
-                    })
-                    .collect();
-                let _ = send.send(rows);
-            }
+            let rows = client
+                .request(&["sessions"], &query, None)
+                .map_err(|error| error.to_string())
+                .and_then(|page| {
+                    let items = page
+                        .as_array()
+                        .or_else(|| page["items"].as_array())
+                        .ok_or("Invalid session list")?;
+                    Ok(items
+                        .iter()
+                        .take(3)
+                        .map(|s| Recent {
+                            id: field(s, "id").into(),
+                            title: display::subject(s),
+                            state: summary(&display::progress(s)).to_owned(),
+                        })
+                        .collect())
+                });
+            let _ = send.send(rows);
         });
         console.home = Some(Welcome {
             host,
@@ -85,7 +92,7 @@ impl Home {
             materials: Vec::new(),
             note: String::new(),
             recent,
-            studies: Vec::new(),
+            studies: Ok(Vec::new()),
         });
         execute!(io::stdout(), EnterAlternateScreen)?;
         Ok(Self(console))
@@ -200,7 +207,18 @@ impl Welcome {
             rows.extend(self.attachments(input, width, room, menu));
         } else if input.is_empty() && !menu && self.note.is_empty() {
             rows.push(String::new());
-            if self.studies.is_empty() {
+            let studies = match &self.studies {
+                Ok(studies) => studies,
+                Err(reason) => {
+                    let message = format!("Recent studies: {reason}");
+                    rows.push(format!("  {}", clip(&message, width - 2)));
+                    if room >= 3 {
+                        rows.push(format!("  {}", faint("Ctrl+R to retry")));
+                    }
+                    return rows;
+                }
+            };
+            if studies.is_empty() {
                 for (key, hint) in [
                     ("/goal-file", "Edit a research brief"),
                     ("/reference", "Link shared data in place"),
@@ -221,21 +239,19 @@ impl Welcome {
                 }
             } else if room >= 3 {
                 rows.push(format!("  {}", paint(Tone::Title, "Recent studies")));
-                let id_col = self
-                    .studies
+                let id_col = studies
                     .iter()
                     .map(|s| s.id.width())
                     .max()
                     .unwrap_or(0)
                     .min(14);
-                let col = self
-                    .studies
+                let col = studies
                     .iter()
                     .map(|s| s.state.width())
                     .max()
                     .unwrap_or(0)
                     .min(width / 3);
-                for study in self.studies.iter().take(room - 2) {
+                for study in studies.iter().take(room - 2) {
                     let mut left = width - col - 4;
                     let mut title = study.title.as_str();
                     let mut id = String::new();

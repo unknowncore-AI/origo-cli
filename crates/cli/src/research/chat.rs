@@ -146,9 +146,13 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
                 let mut next = cursor.clone();
                 match poll_api.poll_update(&session_id, &mut next, false) {
                     Ok(update) => {
+                        let questions = update.snapshot.as_ref().filter(|_| {
+                            full && !next.decisions.is_empty() && next.decisions != cursor.decisions
+                        });
                         let mut lines: Vec<String> = update
                             .messages
                             .iter()
+                            .filter(|m| !questions.is_some_and(|s| display::covered_request(s, m)))
                             .filter_map(|message| streams.message(message))
                             .collect();
                         for line in update.lines {
@@ -156,6 +160,10 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
                                 if let Some((_, detail)) = line.split_once('\n') {
                                     lines.push(detail.to_owned());
                                 }
+                            } else if let Some(session) =
+                                questions.filter(|_| line == next.decisions)
+                            {
+                                lines.push(display::panel_questions(session));
                             } else {
                                 lines.push(line);
                             }

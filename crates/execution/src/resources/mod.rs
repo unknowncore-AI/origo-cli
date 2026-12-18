@@ -701,30 +701,37 @@ pub(crate) struct ResourceLease {
     backend: BackendConfig,
 }
 impl ResourceLease {
-    pub(crate) fn acquire<T>(
-        &self,
-        receipt: &mut ExecutionReceipt,
-        mut acquire_slot: impl FnMut() -> Result<Option<T>>,
-    ) -> Result<Option<T>> {
+    fn set_ready(&self, ready: bool) -> Result<()> {
         self.pool
             .db
             .lock()
             .unwrap()
             .execute(
-                "UPDATE leases SET ready=1 WHERE id=?1 AND ready=0",
-                [&self.id],
+                "UPDATE leases SET ready=?2 WHERE id=?1 AND ready<>?2",
+                params![self.id, ready],
             )
             .map_err(sql)?;
         self.pool.notify();
+        Ok(())
+    }
+
+    pub(crate) fn while_blocked(&self, wait: impl FnOnce() -> Result<()>) -> Result<()> {
+        self.set_ready(false)?;
+        wait()?;
+        self.set_ready(true)
+    }
+
+    pub(crate) fn acquire<T>(
+        &self,
+        receipt: &mut ExecutionReceipt,
+        mut acquire_slot: impl FnMut() -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
+        self.set_ready(true)?;
         let mut seen_revision = None;
         loop {
             if crate::job_control::pause_requested(&self.directory)? {
-                self.pool.db.lock().unwrap().execute("UPDATE leases SET ready=0 WHERE id=?1", [&self.id]).map_err(sql)?;
-                self.pool.notify();
-                crate::job_control::await_admission(&self.directory, receipt)?;
-                self.pool.db.lock().unwrap().execute("UPDATE leases SET ready=1 WHERE id=?1", [&self.id]).map_err(sql)?;
+                self.while_blocked(|| crate::job_control::await_admission(&self.directory, receipt))?;
                 seen_revision = None;
-                self.pool.notify();
             }
             let epoch = *self.pool.signal.0.lock().unwrap();
             if self.directory.join("cancel").exists() {

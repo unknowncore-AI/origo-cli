@@ -594,8 +594,6 @@ impl LocalExecutor {
             .collect()
     }
 
-    // Serialize cold starts for this environment before taking capacity.
-    // The first local caller keeps its slot from activation through execution.
     pub(crate) fn prepare_python(
         &self,
         backend: &BackendConfig,
@@ -617,14 +615,16 @@ impl LocalExecutor {
             return Ok(None);
         }
         let mut reserved = None;
-        let cancel = directory.join("cancel");
         let checked = validation::installed(
-            &self.state_root, &definition, self.workspace.root(), false, true, Some(&cancel),
+            &self.state_root, &definition, self.workspace.root(), false, true,
+            |path| {
+                reserved = self.reserve_capacity(backend, request, directory, receipt, Some(path))?;
+                reserved
+                    .as_mut()
+                    .and_then(|slot| slot.activation_lock.take())
+                    .ok_or_else(|| backends::invalid("Python activation cancelled"))
+            },
             |materials| {
-                reserved = self.reserve_capacity(backend, request, directory, receipt)?;
-                if reserved.is_none() {
-                    return Err(backends::invalid("Python activation cancelled"));
-                }
                 let installed = python::verify_materials(&definition, self, false, materials)?;
                 let probe = ExecutionRequest {
                     execution_id: request.execution_id.clone(),
@@ -641,7 +641,7 @@ impl LocalExecutor {
         if receipt.status == aros_protocol::ExecutionStatus::Cancelled {
             return Ok(None);
         }
-        if cancel.exists() {
+        if directory.join("cancel").exists() {
             crate::job_control::cancel_before_start(directory, receipt)?;
             return Ok(None);
         }

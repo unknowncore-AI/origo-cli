@@ -1,0 +1,233 @@
+use super::super::{display, field, Value};
+use super::{clip, paint, Tone, View};
+use std::cell::{Ref, RefCell};
+
+/// Keep only the parts of a workspace snapshot visible in the study panel.
+#[derive(Default)]
+pub(super) struct Study {
+    lines: Vec<(Tone, String, usize)>,
+    rendered: RefCell<(usize, Vec<String>)>,
+}
+
+impl Study {
+    pub(super) fn new(snapshot: &Value) -> Self {
+        let mut study = Self::default();
+        study.update(snapshot);
+        study
+    }
+
+    fn section(&mut self, title: impl Into<String>) {
+        if !self.lines.is_empty() {
+            self.lines.push((Tone::Normal, String::new(), 1));
+        }
+        self.lines.push((Tone::Title, title.into(), 1));
+    }
+
+    fn excerpt(&mut self, text: &str, lines: usize) {
+        let first = text
+            .lines()
+            .map(str::trim)
+            .find(|s| !s.is_empty() && !s.starts_with('#'))
+            .unwrap_or_else(|| text.trim().trim_start_matches('#').trim());
+        let first = first.trim_start_matches("- ").trim_matches('*');
+        if !first.is_empty() {
+            self.lines.push((Tone::Normal, clip(first, 512), lines));
+        }
+    }
+
+    pub(super) fn update(&mut self, snapshot: &Value) {
+        self.lines.clear();
+        self.rendered.get_mut().1.clear();
+
+        let mut pending = items(&snapshot["decisions"])
+            .iter()
+            .filter(|d| d["status"] == "pending")
+            .peekable();
+        if pending.peek().is_some() {
+            self.section("Awaiting your answer");
+            for decision in pending {
+                self.excerpt(field(decision, "question"), 3);
+                for q in items(&decision["questions"]) {
+                    if q["question"] != decision["question"] {
+                        self.excerpt(field(q, "question"), 3);
+                    }
+                }
+            }
+            self.lines.push((Tone::Star, "/decisions".into(), 1));
+        }
+
+        let goal = field(snapshot, "goal").trim();
+        if !goal.is_empty() {
+            self.section("Objective");
+            self.excerpt(goal, 3);
+        }
+
+        self.activity(snapshot);
+        self.steps(snapshot);
+        let budget = &snapshot["budget"];
+        let model = field(&snapshot["model"], "model");
+        let tokens = budget["known_tokens_used"]
+            .as_u64()
+            .filter(|n| *n != 0 || budget["max_total_tokens"].is_number());
+        if !model.is_empty() || tokens.is_some() {
+            self.section(if model.is_empty() { "Usage" } else { "Model" });
+            if !model.is_empty() {
+                self.lines.push((Tone::Normal, model.to_owned(), 1));
+            }
+            if let Some(n) = tokens {
+                let limit = budget["max_total_tokens"]
+                    .as_u64()
+                    .map_or(String::new(), |m| format!(" / {m}"));
+                self.lines
+                    .push((Tone::Muted, format!("{n}{limit} known tokens"), 1));
+            }
+        }
+    }
+
+    fn activity(&mut self, snapshot: &Value) {
+        let main = &snapshot["main_run"];
+        let runs = items(&snapshot["runs"]);
+        let active = runs
+            .iter()
+            .chain(
+                std::iter::once(main)
+                    .filter(|_| main.is_object() && !runs.iter().any(|r| r["id"] == main["id"])),
+            )
+            .filter(|r| {
+                matches!(
+                    field(r, "status"),
+                    "running" | "ready" | "pending_create" | "waiting" | "paused" | "cancelling"
+                )
+            });
+        for (i, run) in active.enumerate() {
+            if i == 0 {
+                self.section("Active work");
+            }
+            let actor = display::actor(field(run, "actor"));
+            let status = match (field(run, "status"), field(run, "waiting_reason")) {
+                ("waiting", "model_queue") => "model queued".into(),
+                ("waiting", "human") => "waiting for you".into(),
+                ("waiting", "external_tools" | "tools" | "tool") => "waiting for tools".into(),
+                ("waiting", reason) if !reason.is_empty() => {
+                    format!("waiting · {}", reason.replace('_', " "))
+                }
+                ("pending_create", _) => "starting".into(),
+                (state, _) => state.to_owned(),
+            };
+            self.lines
+                .push((Tone::Accent, format!("{actor} · {status}"), 1));
+            self.excerpt(field(run, "title"), 2);
+        }
+    }
+
+    fn steps(&mut self, snapshot: &Value) {
+        let budget = &snapshot["budget"];
+        let steps = items(&snapshot["steps"]);
+        let limit = budget["max_steps"]
+            .as_u64()
+            .or_else(|| snapshot["max_steps"].as_u64());
+        if steps.is_empty() && !budget["steps_used"].is_number() {
+            if let Some(now) = snapshot["main_run"]["step_number"].as_u64() {
+                self.section(match limit {
+                    Some(max) => format!("Step {now} / {max}"),
+                    None => format!("Step {now}"),
+                });
+            }
+            return;
+        }
+        let used = budget["steps_used"].as_u64().unwrap_or(steps.len() as u64);
+        self.section(match limit {
+            Some(max) => format!("Steps   {used} / {max} used"),
+            None => format!("Steps   {used} used"),
+        });
+        let messages = items(&snapshot["conversation"]);
+        for step in steps.iter().rev().take(8) {
+            let (tone, mark) = match field(step, "status") {
+                "committed" => (Tone::Accent, "✓"),
+                "needs_attention" | "failed" => (Tone::Star, "!"),
+                "cancelled" => (Tone::Muted, "×"),
+                _ => (Tone::Muted, "·"),
+            };
+            let actor = display::actor(field(step, "role"));
+            let mut label = format!("{mark} {}  {actor}", step["ordinal"]);
+            if let Some(phase) = step["phase"].as_str().filter(|s| !s.is_empty()) {
+                label.push_str(&format!(" · {phase}"));
+            }
+            self.lines.push((tone, label, 1));
+            if let Some(text) = step_text(step, messages) {
+                self.excerpt(text, 2);
+            }
+        }
+    }
+
+    fn layout(&self, width: usize) -> Ref<'_, Vec<String>> {
+        let mut cache = self.rendered.borrow_mut();
+        if cache.0 != width || cache.1.is_empty() {
+            let rows = &mut cache.1;
+            rows.clear();
+            for (tone, text, count) in &self.lines {
+                if *count == 1 || width < 2 {
+                    rows.push(paint(*tone, clip(text, width)));
+                    continue;
+                }
+                let indent = if *count == 2 && width > 12 { "  " } else { "" };
+                let cols = width - indent.len();
+                let chars: Vec<_> = text.chars().collect();
+                let mut view = View::default();
+                view.layout(&chars, 0, cols, *count);
+                for (i, range) in view.rows.iter().take(*count).enumerate() {
+                    let end = if i + 1 == *count {
+                        chars.len()
+                    } else {
+                        range.end
+                    };
+                    let line: String = chars[range.start..end].iter().collect();
+                    rows.push(format!("{indent}{}", clip(line.trim(), cols)));
+                }
+            }
+            cache.0 = width;
+        }
+        drop(cache);
+        Ref::map(self.rendered.borrow(), |cache| &cache.1)
+    }
+
+    pub(super) fn height(&self, width: usize) -> usize {
+        self.layout(width).len()
+    }
+
+    pub(super) fn rows(&self, width: usize, height: usize, offset: usize) -> Vec<String> {
+        self.layout(width)
+            .iter()
+            .skip(offset)
+            .take(height)
+            .cloned()
+            .collect()
+    }
+}
+
+fn items(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
+}
+
+fn step_text<'a>(step: &'a Value, messages: &'a [Value]) -> Option<&'a str> {
+    if let Some(title) = step["title"].as_str().filter(|s| !s.is_empty()) {
+        return Some(title);
+    }
+    // Spirit can publish another message for the same step. Prefer the author's own text.
+    messages
+        .iter()
+        .rev()
+        .filter(|m| m["kind"] != "decision_request")
+        .filter(|m| {
+            (step["run_id"].is_string() && m["source_run_id"] == step["run_id"])
+                || (step["id"].is_string()
+                    && m["step_id"] == step["id"]
+                    && m["actor"] == step["role"])
+        })
+        .flat_map(|m| items(&m["content"]))
+        .find_map(|block| {
+            block["text"]
+                .as_str()
+                .filter(|s| block["type"] == "text" && !s.trim().is_empty())
+        })
+}

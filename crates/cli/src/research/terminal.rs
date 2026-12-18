@@ -1,6 +1,7 @@
 use crossterm::style::{style, Stylize};
 use unicode_width::UnicodeWidthChar;
 
+#[derive(Clone, Copy)]
 pub(super) enum Tone {
     Normal,
     Accent,

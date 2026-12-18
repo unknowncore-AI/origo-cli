@@ -1,5 +1,5 @@
 use super::{briefing, chat::Home, display, picker, GoalInput, ResearchApi, Result};
-use std::{fs, path::Path};
+use std::{fs, path::PathBuf};
 
 const HELP: &str = "Write the objective, constraints and expected results, or load a draft.
   /goal-file goal.md
@@ -7,6 +7,7 @@ const HELP: &str = "Write the objective, constraints and expected results, or lo
   /reference /srv/optics/measurements
   /sources-file selections.json
   /briefing ./templates
+Use /remove N to detach one numbered material or /clear to detach all added here.
 Use /resume to reopen a study. Start with // for a literal slash.";
 
 pub(super) enum Choice {
@@ -31,46 +32,60 @@ fn latest(api: &ResearchApi) -> Result<String> {
     .join("\n"))
 }
 
-fn attach(input: &mut GoalInput, command: &str, arg: &str) -> Result<String> {
-    if command == "/reference" {
-        if input.reference.iter().any(|item| item == arg) {
-            return Ok(format!("Already referenced  {arg}"));
-        }
-        input.reference.push(arg.into());
-        return Ok(format!("Reference  {arg}"));
+#[derive(PartialEq)]
+enum Material {
+    Link(String),
+    Copy(PathBuf),
+    Selection(PathBuf),
+}
+
+impl Material {
+    fn read(command: &str, arg: &str) -> Result<Self> {
+        let path = PathBuf::from(arg);
+        Ok(match command {
+            "/reference" => Self::Link(arg.into()),
+            "/sources-file" => {
+                if arg == "-" {
+                    return Err("Use a JSON file here. Standard input is editing the goal.".into());
+                }
+                briefing::sources(vec![path.clone()], false)?;
+                Self::Selection(path)
+            }
+            _ => {
+                let kind = path
+                    .symlink_metadata()
+                    .map_err(|err| format!("{arg}: {err}"))?;
+                if !kind.is_file() && !kind.is_dir() {
+                    return Err(format!("Expected a regular file or directory at {arg}.").into());
+                }
+                Self::Copy(path)
+            }
+        })
     }
-    let path = Path::new(arg);
-    let (paths, label) = if command == "/sources-file" {
-        if arg == "-" {
-            return Err("Use a JSON file here. Standard input is editing the goal.".into());
+
+    fn label(&self) -> (&'static str, String) {
+        match self {
+            Self::Link(uri) => ("Link", uri.clone()),
+            Self::Copy(path) => ("Copy", path.display().to_string()),
+            Self::Selection(path) => ("Sources", path.display().to_string()),
         }
-        briefing::sources(vec![path.into()], false)?;
-        (&mut input.sources_file, "Source selection")
-    } else {
-        let kind = path
-            .symlink_metadata()
-            .map_err(|err| format!("{arg}: {err}"))?;
-        if !kind.is_file() && !kind.is_dir() {
-            return Err(format!("Expected a regular file or directory at {arg}.").into());
-        }
-        (&mut input.briefing, "Copy into briefing/")
-    };
-    if paths.iter().any(|p| p == path) {
-        return Ok(format!("Already attached  {arg}"));
     }
-    paths.push(path.into());
-    Ok(format!("{label}  {arg}"))
 }
 
 pub(super) fn read(api: &ResearchApi, input: &mut GoalInput) -> Result<Choice> {
-    let supplied = (
-        input.reference.len(),
-        input.briefing.len(),
-        input.sources_file.len(),
-    );
+    let mut materials: Vec<_> = input
+        .reference
+        .iter()
+        .cloned()
+        .map(Material::Link)
+        .chain(input.briefing.iter().cloned().map(Material::Copy))
+        .chain(input.sources_file.iter().cloned().map(Material::Selection))
+        .map(|m| (None, m))
+        .collect();
+    let mut next = 1;
     let mut home = Home::open(api)?;
     loop {
-        home.materials(input.reference.len() + input.briefing.len() + input.sources_file.len());
+        home.materials(materials.iter().map(|(id, item)| (*id, item.label())));
         let Some(line) = home.read()? else {
             return Ok(Choice::Exit);
         };
@@ -82,11 +97,19 @@ pub(super) fn read(api: &ResearchApi, input: &mut GoalInput) -> Result<Choice> {
             home.note("Enter the objective here or use /goal-file PATH.");
             continue;
         }
-        if let Some(text) = line.strip_prefix("//") {
-            return Ok(Choice::Start(format!("/{text}")));
-        }
-        if !line.starts_with('/') {
-            return Ok(Choice::Start(line));
+        if !line.starts_with('/') || line.starts_with("//") {
+            for (_, material) in materials.into_iter().filter(|(id, _)| id.is_some()) {
+                match material {
+                    Material::Link(uri) => input.reference.push(uri),
+                    Material::Copy(path) => input.briefing.push(path),
+                    Material::Selection(path) => input.sources_file.push(path),
+                }
+            }
+            let goal = line
+                .strip_prefix("//")
+                .map(|text| format!("/{text}"))
+                .unwrap_or(line);
+            return Ok(Choice::Start(goal));
         }
         let (name, arg) = trimmed
             .split_once(char::is_whitespace)
@@ -111,10 +134,20 @@ pub(super) fn read(api: &ResearchApi, input: &mut GoalInput) -> Result<Choice> {
                 continue;
             }
             "/clear" if arg.is_empty() => {
-                input.reference.truncate(supplied.0);
-                input.briefing.truncate(supplied.1);
-                input.sources_file.truncate(supplied.2);
+                materials.retain(|(id, _)| id.is_none());
                 "Cleared materials added here.".into()
+            }
+            "/remove" => {
+                if let Some(index) = arg
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|n| materials.iter().position(|(id, _)| *id == Some(n)))
+                {
+                    let (_, item) = materials.remove(index);
+                    format!("Detached  {}", item.label().1)
+                } else {
+                    "Use /remove N with a numbered material.".into()
+                }
             }
             "/reference" if arg.is_empty() => "Use /reference PATH, URI or URL.".into(),
             "/goal-file" | "/briefing" | "/sources-file" if arg.is_empty() => {
@@ -134,9 +167,17 @@ pub(super) fn read(api: &ResearchApi, input: &mut GoalInput) -> Result<Choice> {
                 }
                 Err(err) => format!("Cannot read goal {arg}: {err}"),
             },
-            "/reference" | "/briefing" | "/sources-file" => {
-                attach(input, name, arg).unwrap_or_else(|err| err.to_string())
-            }
+            "/reference" | "/briefing" | "/sources-file" => match Material::read(name, arg) {
+                Ok(item) if materials.iter().any(|(_, old)| *old == item) => {
+                    format!("Already attached  {arg}")
+                }
+                Ok(item) => {
+                    materials.push((Some(next), item));
+                    next += 1;
+                    String::new()
+                }
+                Err(err) => err.to_string(),
+            },
             _ => format!("Unknown command {name}. Use /help or start with // for a literal slash."),
         };
         home.note(&message);

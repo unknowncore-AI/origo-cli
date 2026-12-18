@@ -9,6 +9,7 @@ const HOME: &[Entry] = &[
     ("/briefing ", "Copy a local file or directory"),
     ("/sources-file ", "Attach Knowledge or Universe selections"),
     ("/status", "Check the latest study"),
+    ("/remove ", "Remove an attached item by number"),
     ("/clear", "Remove materials added here"),
     ("/help", "Show examples"),
     ("/exit", "Return to the shell"),
@@ -16,11 +17,12 @@ const HOME: &[Entry] = &[
 
 const CHAT: &[Entry] = &[
     ("/status", "See progress and active tasks"),
+    ("/study", "Open the live research overview"),
     ("/goal", "Read the full research objective"),
     ("/steps", "Review recent steps"),
     ("/decisions", "See questions awaiting your answer"),
-    ("/results", "Browse deliverables"),
-    ("/files", "Browse working files"),
+    ("/results", "Open the results browser"),
+    ("/files", "Open the workspace browser"),
     ("/budget", "Check steps and token use"),
     ("/history", "Read earlier messages"),
     ("/answer ", "Reply to a decision by ID"),

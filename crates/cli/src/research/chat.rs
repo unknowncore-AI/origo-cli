@@ -20,19 +20,20 @@ use std::{
 };
 use uuid::Uuid;
 
-const HELP: &str = "Study      /goal  /status  /budget  /steps [count]  /decisions
+const HELP: &str = "Study      /study  /goal  /status  /budget  /steps [count]  /decisions
 Files      /files [directory]  /results [directory]
 Chat       /history [before]  /answer <id> <text>  /to <recipient>
 Research   /start [steps]  /pause  /resume  /cancel  /retry-step
 Delivery   /retry (reply)  /pending  /retry-send [id]  /discard-send <id>
 Recipients Agent1, Agent2, Agent3, Agent4, SessionSpirit or all
 
-Type / for commands. Use ↑↓ to select, Tab to complete or Esc to close.\nEnter sends. Alt+Enter adds a line.
+Panel      Tab focus   F2 study   F3 files   F4 results   Esc return\nReading    PgUp / PgDn scroll   End follow   Ctrl+B sidebar\nType / for commands. Use ↑↓ to select, Tab to complete or Esc to close.\nEnter sends. Alt+Enter adds a line.
 Use // to send a leading slash. /exit or Ctrl+C detaches.";
 
 pub(super) use console::Home;
 
 enum Observation {
+    Workspace(Value),
     Status(String),
     Text(Vec<String>),
     Error(String),
@@ -103,9 +104,36 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
     let signal = stop.clone();
     let poll_api = api.clone();
     let session_id = args.session.clone();
-    let opening = display::opening(&snapshot, &status);
     let status_line = views::status_line(&snapshot, &status);
     let mut last_status = status_line.clone();
+    let mut console = Console::open()?;
+    let prefix = api
+        .shared
+        .as_ref()
+        .map(|route| route.command_prefix())
+        .unwrap_or_else(|| "origo".into());
+    let resume = format!(
+        "{prefix} resume --session {}",
+        display::plain(&args.session)
+    );
+    let full = !args.inline && console.workspace(&api, &snapshot, &resume)?;
+    console.status(status_line);
+    if !full {
+        console.opening(&display::opening(&snapshot, &status))?;
+        console.write(&format!(
+            "Type / for commands  ·  /exit to detach\nReturn with {resume}"
+        ))?;
+    } else {
+        if let Some((_, details)) = status.split_once('\n') {
+            console.write(details)?;
+        }
+        if snapshot["archived"] == true {
+            console.write("Archived")?;
+        }
+        if !snapshot["deleted_at"].is_null() {
+            console.write("In research trash")?;
+        }
+    }
     let initial = snapshot;
     let poller = Poller {
         stop,
@@ -123,13 +151,28 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
                             .iter()
                             .filter_map(|message| streams.message(message))
                             .collect();
-                        lines.extend(update.lines);
+                        for line in update.lines {
+                            if full && line == next.status {
+                                if let Some((_, detail)) = line.split_once('\n') {
+                                    lines.push(detail.to_owned());
+                                }
+                            } else {
+                                lines.push(line);
+                            }
+                        }
                         let mut refresh = !last_error.is_empty();
                         if let Some(snapshot) = &update.snapshot {
                             streams.observe(snapshot);
                             let status = views::status_line(snapshot, &next.status);
                             refresh |= last_status != status;
                             last_status = status;
+                        }
+                        if full {
+                            if let Some(snapshot) = update.snapshot {
+                                if updates.send(Observation::Workspace(snapshot)).is_err() {
+                                    break;
+                                }
+                            }
                         }
                         if refresh
                             && updates
@@ -172,18 +215,6 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
             }
         }),
     };
-    let mut console = Console::open()?;
-    console.status(status_line);
-    console.opening(&opening)?;
-    let prefix = api
-        .shared
-        .as_ref()
-        .map(|route| route.command_prefix())
-        .unwrap_or_else(|| "origo".into());
-    console.write(&format!(
-        "Type / for commands  ·  /exit to detach\nReturn with {prefix} resume --session {}",
-        display::plain(&args.session)
-    ))?;
     let mut recipient = args.to;
     let mut actions = Actions::start(api.clone(), args.session.clone(), outbox.clone());
     let mut pending = outbox.pending()?;
@@ -192,8 +223,9 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
     }
     let mut closing = false;
     loop {
-        for update in receiver.try_iter() {
+        for update in receiver.try_iter().take(64) {
             match update {
+                Observation::Workspace(snapshot) => console.update(&snapshot),
                 Observation::Status(text) => console.status(text),
                 Observation::Text(lines) => {
                     for text in lines {
@@ -208,7 +240,7 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
         for completed in actions.receiver.try_iter().collect::<Vec<_>>() {
             actions.outstanding -= 1;
             match completed {
-                Completion::Text(text) => console.write(&text)?,
+                Completion::Text(text) => console.inspect(&text)?,
                 Completion::Sent(request, value) => {
                     pending.retain(|old| old.body["command_id"] != request.body["command_id"]);
                     if request.reply.is_some() {
@@ -277,7 +309,7 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
             continue;
         }
         if line == "/help" {
-            console.write(HELP)?;
+            console.inspect(HELP)?;
             continue;
         }
         if let Some(to) = line.strip_prefix("/to ") {
@@ -290,6 +322,9 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
                     console.write("Choose Agent1, Agent2, Agent3, Agent4, SessionSpirit or all.")?
                 }
             }
+            continue;
+        }
+        if console.panel(line) {
             continue;
         }
         match views::View::parse(line) {
@@ -374,12 +409,15 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
         };
         actions.submit(Action::Send(request))?;
     }
+    console.detach()?;
     let retained = outbox.pending()?;
     if !retained.is_empty() {
         console.write(&format!("{} unconfirmed commands saved locally. Reopen this conversation and use /pending or /retry-send.", retained.len()))?;
     }
     drop(poller);
-    console.write("Detached. Research remains in its current state.")?;
+    if !full {
+        console.write("Detached. Research remains in its current state.")?;
+    }
     Ok(())
 }
 

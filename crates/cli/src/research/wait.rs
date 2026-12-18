@@ -77,7 +77,8 @@ fn answer(api: &ResearchApi, session: &Value, step: &Value) -> Result<Option<Str
     let mut text = closing_message(&session["conversation"], step);
     // A study can have an arbitrarily long discussion after it finished.
     let mut before = session["conversation_before"].as_u64();
-    while text.is_none() && step["id"].is_string() {
+    let mut more = session["conversation_has_more"] != false;
+    while more && text.is_none() && step["id"].is_string() {
         let Some(seq) = before else { break };
         let page = api.request(
             &["sessions", field(session, "id"), "messages"],
@@ -85,6 +86,7 @@ fn answer(api: &ResearchApi, session: &Value, step: &Value) -> Result<Option<Str
             None,
         )?;
         text = closing_message(&page["items"], step);
+        more = page["has_more"] != false;
         before = page["next_before"].as_u64().filter(|n| *n < seq);
     }
     Ok(text)
@@ -155,37 +157,38 @@ pub(super) fn finish(
         .as_ref()
         .map(|route| route.command_prefix())
         .unwrap_or_else(|| "origo".into());
-    let (session, result) =
-        follow(api, id, json, &output, &mut cursor, initial).map_err(|error| {
-            if error.is::<io::Error>() {
-                return error;
-            }
-            let mode = if output.jsonl {
-                format!(" --jsonl --after {}", cursor.events)
-            } else if output.print {
-                " --print".into()
-            } else if json {
-                " --json".into()
-            } else {
-                String::new()
-            };
-            format!("{error}\nOn the same host, resume with {command} session wait {id}{mode}")
-                .into()
-        })?;
+    let followed = follow(api, id, json, &output, &mut cursor, initial);
+    // Reading an older page for the closing answer can fail after the last event.
+    let resume = |error: Box<dyn std::error::Error>| {
+        if error.is::<io::Error>() {
+            return error;
+        }
+        let mode = if output.jsonl {
+            format!(" --jsonl --after {}", cursor.events)
+        } else if output.print {
+            " --print".into()
+        } else if json {
+            " --json".into()
+        } else {
+            String::new()
+        };
+        format!("{error}\nOn the same host, resume with {command} session wait {id}{mode}").into()
+    };
+    let (session, result) = followed.map_err(resume)?;
     if output.jsonl {
-        let mut data = summary(api, &session)?;
+        let mut data = summary(api, &session).map_err(resume)?;
         data["type"] = json!("result");
         line(&data)?;
     } else if output.print {
         if result == "completed" {
-            let data = summary(api, &session)?;
+            let data = summary(api, &session).map_err(resume)?;
             let text = data["answer"].as_str().ok_or_else(|| {
                 format!("No closing text was recorded. Inspect {command} session history {id}.")
             })?;
             writeln!(io::stdout().lock(), "{}", display::plain(text))?;
         }
     } else {
-        report(api, &session, json, true)?;
+        report(api, &session, json, true).map_err(resume)?;
     }
     if result != "completed" {
         let action = match result {

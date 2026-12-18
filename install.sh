@@ -2,7 +2,7 @@
 set -euo pipefail
 
 release=0.1.0-preview.1
-archive=origo-cli-linux-x64-preview.tgz
+archive=origo-cli-linux-x64-terminal.tgz
 url="https://github.com/unknowncore-AI/origo-cli/releases/download/v$release/$archive"
 prefix=${PREFIX:-"$HOME/.local"}
 [[ $prefix = /* ]] || prefix="$PWD/$prefix"

@@ -7,14 +7,14 @@ Give Origo a research question in your terminal. It can search papers, run code,
 ## Install
 
 ```bash
-npm install -g https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-preview.tgz
+npm install -g https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-terminal.tgz
 ```
 
 Run `origo -h` for a short guide or `origo --help` for every command. The npm package can show help and connect with `origo --host URL` immediately. It sets up Python on the first local run. To install without Node.js, extract the same archive and run its installer.
 
 ```bash
 dir=$(mktemp -d)
-curl -fsSL https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-preview.tgz | tar -xz -C "$dir"
+curl -fsSL https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-terminal.tgz | tar -xz -C "$dir"
 "$dir/package/install.sh"
 ```
 
@@ -24,7 +24,7 @@ The prebuilt package runs on Linux x86-64 with glibc 2.35 or later and OpenSSL 3
 
 Run `origo` to open the terminal. Paste the objective, constraints and deliverables, or type `/goal-file goal.md` to edit a file before submitting. Use Alt+Enter for a new line and Enter to start. On first use, choose a model when prompted.
 
-Type `/` to see commands. Use ↑↓ to choose, Tab to complete and Esc to close. While drafting, press Ctrl+O to add a reference, copy a local file or attach a source selection. Ctrl+R opens recent studies. Esc returns to the draft.
+Type `/` to see commands. Use ↑↓ to choose, Tab to complete and Esc to close. While drafting, press Ctrl+O to add a reference, copy a local file or attach a source selection. Use `/remove N` to drop a numbered attachment. Ctrl+R opens recent studies. Esc returns to the draft.
 
 To start directly from a file, run
 
@@ -79,12 +79,24 @@ origo resume --pick
 
 `status` and `resume` use the newest unarchived session. In the picker, type part of the title, objective or ID, move with ↑ and ↓, and press Enter to open a study. Tab loads older sessions. To select a known study directly, use `origo resume --session ID`. A paused study stays paused when you reconnect.
 
-The line below your draft shows the current activity and participant. Use `/status` to see individual tasks and what they are waiting for. Tab completes commands. Ctrl+P and Ctrl+N recall earlier inputs and return to your draft.
+The header follows the current step and speaker. The study panel keeps the objective, active work, open questions and recent steps in view. At 100 columns or more it sits beside the conversation. On smaller screens it opens over the conversation.
+
+| Key | Action |
+| --- | --- |
+| F2 · F3 · F4 | Open Study, Files or Results |
+| Tab · Esc | Focus the panel or return to the draft |
+| Ctrl+B | Hide or reopen the panel |
+| ↑ ↓ · Enter | Select and open a directory or preview the first 64 KiB of a text file |
+| Backspace · r | Go up a directory or reload the current view |
+| PgUp · PgDn · End | Scroll the conversation or return to live updates |
+| Ctrl+O | Open commands without clearing the draft |
+
+Type `/` and use Tab to complete a command. Ctrl+P and Ctrl+N recall earlier inputs. For terminal scrollback, use `origo chat --session ID --inline`.
 
 | To inspect | Commands |
 | --- | --- |
 | Original and current objectives | `/goal` |
-| Current activity, steps and limits | `/status`, `/steps 5`, `/budget` |
+| Current activity, steps and limits | `/study`, `/status`, `/steps 5`, `/budget` |
 | Questions awaiting your input | `/decisions`, `/answer ID text` |
 | Working files and deliverables | `/files`, `/results` |
 | Earlier messages | `/history` |

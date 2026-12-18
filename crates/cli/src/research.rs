@@ -341,6 +341,9 @@ pub enum SessionCommand {
 
 #[derive(Args)]
 pub struct ChatArgs {
+    /// Use the terminal's own scrollback with no side pane.
+    #[arg(long)]
+    inline: bool,
     #[arg(long)]
     session: String,
     #[arg(long, value_parser = ["Agent1", "Agent2", "Agent3", "Agent4", "SessionSpirit"])]
@@ -990,6 +993,7 @@ fn join(api: ResearchApi, id: &str, data_dir: Option<&std::path::Path>) -> Resul
     chat::run(
         api,
         ChatArgs {
+            inline: false,
             session: id.into(),
             to: None,
             poll_ms: 1000,

@@ -1,6 +1,6 @@
 //! Read-only views run on the action thread while the console continues to accept input.
 use super::{display, field, ResearchApi, Result, Value};
-use aros_protocol::{DirectoryListing, EntryKind};
+use aros_protocol::{DirectoryListing, EntryKind, FileChunk};
 use std::time::Duration;
 
 pub(super) fn status_line(session: &Value, status: &str) -> String {
@@ -62,7 +62,7 @@ impl View {
         let (name, arg) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
         let arg = arg.trim();
         Ok(Some(match name {
-            "/status" if arg.is_empty() => Self::Status,
+            "/status" | "/study" if arg.is_empty() => Self::Status,
             "/goal" if arg.is_empty() => Self::Goal,
             "/budget" if arg.is_empty() => Self::Budget,
             "/decisions" if arg.is_empty() => Self::Decisions,
@@ -199,38 +199,87 @@ impl View {
     }
 }
 
-fn files(api: &ResearchApi, session: &Value, area: &str, subdir: &str) -> Result<String> {
-    let root = if area == "deliverables" {
-        display::results_directory(session).ok_or("No separate results directory. Use /files.")?
-    } else {
-        session["working_directory"]
-            .as_str()
-            .ok_or("Missing working directory.")?
-            .to_owned()
-    };
-    let (url, base) = if let Some(mut route) = api.shared.clone() {
-        route.session = Some(field(session, "id").to_owned());
-        route.area = Some(area.to_owned());
-        (route.files(&api.base, &["files"])?, ".")
-    } else {
-        (crate::endpoint(&api.base, &["v1", "files"])?, root.as_str())
-    };
-    let join = |base: &str| {
-        if subdir.is_empty() {
-            base.to_owned()
+#[derive(Clone)]
+pub(super) struct SessionFiles {
+    api: ResearchApi,
+    root: String,
+}
+
+impl SessionFiles {
+    pub fn new(mut api: ResearchApi, session: &Value, area: &str) -> Result<Self> {
+        let root = if area == "deliverables" {
+            display::results_directory(session)
         } else {
-            format!("{}/{subdir}", base.trim_end_matches('/'))
+            session["working_directory"].as_str().map(str::to_owned)
+        };
+        if let Some(route) = &mut api.shared {
+            route.session = Some(field(session, "id").to_owned());
+            route.area = Some(area.to_owned());
         }
-    };
-    let listing: DirectoryListing = crate::checked(
-        api.client
+        let root = match root {
+            Some(root) => root,
+            None if api.shared.is_some() => area.to_owned(),
+            None if area == "deliverables" => {
+                return Err("No separate results directory. Use /files.".into())
+            }
+            None => return Err("Missing working directory.".into()),
+        };
+        Ok(Self { api, root })
+    }
+
+    fn path(&self, relative: &str) -> String {
+        if relative.is_empty() {
+            self.root.clone()
+        } else {
+            format!("{}/{relative}", self.root.trim_end_matches('/'))
+        }
+    }
+
+    fn get(&self, path: &str, read: bool) -> Result<reqwest::blocking::RequestBuilder> {
+        // The shared project service already scopes paths to the selected session area.
+        let parts: &[&str] = if read {
+            &["v1", "files", "read"]
+        } else {
+            &["v1", "files"]
+        };
+        let (url, path) = if let Some(route) = &self.api.shared {
+            let relative = if path.is_empty() { "." } else { path };
+            (
+                route.files(&self.api.base, &parts[1..])?,
+                relative.to_owned(),
+            )
+        } else {
+            (crate::endpoint(&self.api.base, parts)?, self.path(path))
+        };
+        Ok(self
+            .api
+            .client
             .get(url)
-            .query(&[("path", join(base)), ("max_entries", "100".to_owned())])
-            .timeout(Duration::from_secs(30))
-            .send()?,
-    )?
-    .json()?;
-    let mut lines = vec![join(&root)];
+            .query(&[("path", path)])
+            .timeout(Duration::from_secs(30)))
+    }
+
+    pub fn list(&self, path: &str, limit: usize) -> Result<DirectoryListing> {
+        let response = self
+            .get(path, false)?
+            .query(&[("max_entries", limit)])
+            .send()?;
+        Ok(crate::checked(response)?.json()?)
+    }
+
+    pub fn read(&self, path: &str) -> Result<FileChunk> {
+        let response = self
+            .get(path, true)?
+            .query(&[("max_bytes", 65536)])
+            .send()?;
+        Ok(crate::checked(response)?.json()?)
+    }
+}
+
+fn files(api: &ResearchApi, session: &Value, area: &str, subdir: &str) -> Result<String> {
+    let files = SessionFiles::new(api.clone(), session, area)?;
+    let listing = files.list(subdir, 100)?;
+    let mut lines = vec![files.path(subdir)];
     if listing.entries.is_empty() {
         lines.push("  No files yet.".into());
     }

@@ -1,4 +1,10 @@
+mod browser;
 mod menu;
+mod study;
+mod transcript;
+mod workspace;
+use super::{ResearchApi, Value};
+use workspace::Workspace;
 mod welcome;
 use super::super::{display, Result};
 use crossterm::{
@@ -213,6 +219,7 @@ pub(super) struct Console {
     view: View,
     live: Option<(String, usize)>,
     home: Option<welcome::Welcome>,
+    workspace: Option<Workspace>,
     last_header: Vec<u8>,
     anchor: usize,
     menu: menu::Menu,
@@ -254,11 +261,54 @@ impl Console {
             view: View::default(),
             live: None,
             home: None,
+            workspace: None,
             last_header: Vec::new(),
             anchor: usize::MAX,
             menu: menu::Menu::default(),
             saved: None,
         })
+    }
+
+    pub(super) fn workspace(
+        &mut self,
+        api: &ResearchApi,
+        session: &Value,
+        resume: &str,
+    ) -> Result<bool> {
+        if !self.interactive || std::env::var("TERM").as_deref() == Ok("dumb") {
+            return Ok(false);
+        }
+        self.workspace = Some(Workspace::new(api, session, resume.to_owned()));
+        execute!(io::stdout(), terminal::EnterAlternateScreen)?;
+        Ok(true)
+    }
+
+    pub(super) fn detach(&mut self) -> Result<()> {
+        if let Some(workspace) = self.workspace.take() {
+            execute!(io::stdout(), crossterm::cursor::Show, LeaveAlternateScreen)?;
+            self.write(&format!("Detached. Return with {}", workspace.resume))?;
+        }
+        Ok(())
+    }
+    pub(super) fn update(&mut self, session: &Value) {
+        if let Some(workspace) = &mut self.workspace {
+            workspace.update(session);
+            self.dirty = true;
+        }
+    }
+    pub(super) fn panel(&mut self, line: &str) -> bool {
+        let handled = self.workspace.as_mut().is_some_and(|w| w.command(line));
+        self.dirty |= handled;
+        handled
+    }
+    pub(super) fn inspect(&mut self, text: &str) -> Result<()> {
+        if let Some(workspace) = &mut self.workspace {
+            workspace.transcript.inspect(&display::plain(text));
+            self.dirty = true;
+            Ok(())
+        } else {
+            self.write(text)
+        }
     }
 
     pub(super) fn status(&mut self, text: String) {
@@ -301,6 +351,11 @@ impl Console {
     pub(super) fn write(&mut self, text: &str) -> Result<()> {
         let text = display::plain(text);
         let mut output = io::stdout().lock();
+        if let Some(workspace) = &mut self.workspace {
+            workspace.transcript.push(&text);
+            self.dirty = true;
+            return Ok(());
+        }
         let live = self.live.take().is_some();
         if self.interactive {
             self.view.erase(&mut output)?;
@@ -336,6 +391,13 @@ impl Console {
         if text.is_empty() {
             return Ok(());
         }
+        if let Some(workspace) = &mut self.workspace {
+            workspace
+                .transcript
+                .stream(id, &display::plain(actor), &text);
+            self.dirty = true;
+            return Ok(());
+        }
         let previous = self
             .live
             .as_ref()
@@ -368,6 +430,11 @@ impl Console {
     }
 
     pub(super) fn finish_stream(&mut self, id: &str) -> Result<()> {
+        if let Some(workspace) = &mut self.workspace {
+            workspace.transcript.finish(id);
+            self.dirty = true;
+            return Ok(());
+        }
         if self.live.as_ref().is_some_and(|(run, _)| run == id) {
             self.live = None;
             if self.interactive {
@@ -384,6 +451,9 @@ impl Console {
     }
 
     fn redraw(&mut self) -> Result<()> {
+        if let Some(w) = &mut self.workspace {
+            self.dirty |= w.poll();
+        }
         if !self.interactive || !self.dirty {
             return Ok(());
         }
@@ -397,6 +467,12 @@ impl Console {
         let footer = usize::from(lines >= 3 && width >= 10);
         let rules = usize::from(lines >= 6 && width >= 18);
         let available = lines - footer - (if home { 2 } else { 1 }) * rules;
+        let body = if self.workspace.is_some() {
+            (lines / 3).min(4).min(available.saturating_sub(1))
+        } else {
+            0
+        };
+        let available = available - body;
         let menu = self
             .menu
             .rows(&options, width, available.saturating_sub(1).min(7));
@@ -426,10 +502,89 @@ impl Console {
         let end = (view.top + height).min(view.rows.len());
         let visible = end - view.top;
         let rule = paint(Tone::Muted, "─".repeat(width));
+        if let Some(workspace) = &mut self.workspace {
+            let scrolled = workspace.transcript.scrolled();
+            let mut bottom = menu;
+            let hint = if !bottom.is_empty() {
+                let keys = if width >= 58 {
+                    "↑↓ select   Enter choose   Tab complete   Esc close"
+                } else {
+                    "↑↓  Enter  Tab  Esc"
+                };
+                format!("{}/{}  {keys}", self.menu.index + 1, options.len())
+            } else if self.saved.is_some() {
+                "Esc back to draft".to_owned()
+            } else {
+                workspace.hint(width).to_owned()
+            };
+            if rules != 0 {
+                bottom.push(rule);
+            }
+            let caret = bottom.len() + view.row - view.top;
+            let column = prefix + width_of(&self.text[view.rows[view.row].start..self.cursor]);
+            for (i, row) in view.rows[view.top..end].iter().enumerate() {
+                let label = if i == 0 {
+                    paint(
+                        if workspace.focused {
+                            Tone::Muted
+                        } else {
+                            Tone::Accent
+                        },
+                        prompt,
+                    )
+                } else {
+                    " ".repeat(prefix)
+                };
+                let input = if self.text.is_empty() {
+                    paint(
+                        Tone::Muted,
+                        clip(
+                            "Send a message or type / for commands",
+                            width.saturating_sub(prefix),
+                        ),
+                    )
+                } else {
+                    clip(
+                        &self.text[row.clone()]
+                            .iter()
+                            .collect::<String>()
+                            .replace('\t', "⇥"),
+                        width.saturating_sub(prefix),
+                    )
+                };
+                bottom.push(format!("{label}{input}"));
+            }
+            if footer != 0 {
+                let count = if view.rows.len() > visible {
+                    format!("{}/{}  ", view.row + 1, view.rows.len())
+                } else {
+                    String::new()
+                };
+                bottom.push(paint(Tone::Muted, clip(&format!("  {count}{hint}"), width)));
+            }
+            workspace.draw(
+                usize::from(cols),
+                lines,
+                &self.status,
+                bottom,
+                (column.min(width), caret),
+            )?;
+            self.dirty = scrolled != workspace.transcript.scrolled();
+            return Ok(());
+        }
         if let Some(welcome) = &self.home {
             let start = available - menu.len() - visible;
-            let notes = welcome.notes(width, start.saturating_sub(1));
-            let heading = welcome.header(width, start.saturating_sub(notes.len() + 1));
+            let notes = if menu.is_empty() {
+                welcome.notes(width, start.saturating_sub(1))
+            } else {
+                Vec::new()
+            };
+            let heading = welcome.header(
+                width,
+                start.saturating_sub(notes.len() + 1),
+                &self.text,
+                !menu.is_empty(),
+            );
             let offset = usize::from(start > heading.len() + notes.len() + 1);
             let mut top = Vec::new();
             for (i, row) in heading.iter().enumerate() {
@@ -485,7 +640,11 @@ impl Console {
         }
         if self.text.is_empty() {
             let hint = if home {
-                "Research goal: describe the objective or paste a brief"
+                if width < 58 {
+                    "Research goal"
+                } else {
+                    "Research goal: paste a brief or describe your objective"
+                }
             } else {
                 "Send a message or type / for commands"
             };
@@ -516,8 +675,8 @@ impl Console {
                 format!("{}/{}  {keys}", self.menu.index + 1, options.len())
             } else if let Some(welcome) = &self.home {
                 let mut hints = vec![];
-                if welcome.materials > 0 {
-                    hints.push(format!("{} attached", welcome.materials));
+                if !welcome.materials.is_empty() {
+                    hints.push(format!("{} attached", welcome.materials.len()));
                 }
                 if self.saved.is_some() {
                     hints.push("Esc back to draft".into());
@@ -647,11 +806,18 @@ impl Console {
             self.dirty = true;
         }
         self.redraw()?;
-        if !event::poll(Duration::from_millis(50))? {
+        if !event::poll(Duration::from_millis(if self.workspace.is_some() {
+            24
+        } else {
+            50
+        }))? {
             return Ok(Input::Waiting);
         }
         match event::read()? {
             Event::Resize(_, _) => {
+                if let Some(w) = &mut self.workspace {
+                    w.resize();
+                }
                 self.anchor = usize::MAX;
                 self.view.resize(
                     &self.text,
@@ -662,6 +828,9 @@ impl Console {
                 self.dirty = true;
             }
             Event::Paste(text) => {
+                if let Some(w) = &mut self.workspace {
+                    w.focused = false;
+                }
                 self.view.column = None;
                 self.menu = menu::Menu::default();
                 let chars: Vec<_> = text
@@ -683,9 +852,17 @@ impl Console {
                 }
                 self.dirty = true;
                 let options = self.menu.options(self.home.is_some(), &self.text);
+                if let Some(w) = &mut self.workspace {
+                    if w.key(key, !options.is_empty()) {
+                        return Ok(Input::Waiting);
+                    }
+                }
                 match key.code {
                     KeyCode::Char('o' | 'r')
-                        if control && self.home.is_some() && self.saved.is_none() =>
+                        if control
+                            && (self.home.is_some()
+                                || self.workspace.is_some() && key.code == KeyCode::Char('o'))
+                            && self.saved.is_none() =>
                     {
                         if key.code == KeyCode::Char('r') {
                             return Ok(Input::Line("/resume".into()));
@@ -763,7 +940,7 @@ impl Console {
                         self.history_index = None;
                         self.draft = Default::default();
                         self.dirty = true;
-                        if self.home.is_some() {
+                        if self.home.is_some() || self.workspace.is_some() {
                             return Ok(Input::Line(line));
                         }
                         let mut output = io::stdout().lock();
@@ -843,8 +1020,8 @@ impl Drop for Console {
     fn drop(&mut self) {
         if self.interactive {
             let mut output = io::stdout().lock();
-            if self.home.is_some() {
-                let _ = execute!(output, LeaveAlternateScreen);
+            if self.home.is_some() || self.workspace.is_some() {
+                let _ = execute!(output, crossterm::cursor::Show, LeaveAlternateScreen);
             } else {
                 let _ = self.view.erase(&mut output);
             }

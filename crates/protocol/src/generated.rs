@@ -12010,6 +12010,8 @@ pub struct CreateResearchSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sources: Option<Vec<ResearchMessageSourceInput>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub briefing_references: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub briefing_files: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_policy: Option<SessionContextPolicy>,
@@ -12039,6 +12041,7 @@ impl Default for CreateResearchSession {
             instructions: Default::default(),
             tools: Default::default(),
             sources: Default::default(),
+            briefing_references: Default::default(),
             briefing_files: Default::default(),
             context_policy: Default::default(),
             session_id: Default::default(),

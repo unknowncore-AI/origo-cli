@@ -33,7 +33,7 @@ impl GoalInput {
 
     pub(super) fn read(self) -> Result<(String, Materials, Vec<ResearchMessageSourceInput>)> {
         let selected = sources(self.sources_file, self.goal.as_deref() == Some("-"))?;
-        let mut goal = match (self.goal_file, self.goal) {
+        let goal = match (self.goal_file, self.goal) {
             (Some(path), _) => {
                 let text = fs::read_to_string(&path)
                     .map_err(|e| format!("Cannot read goal {}: {e}", path.display()))?;
@@ -45,11 +45,14 @@ impl GoalInput {
             (_, Some(text)) => input_text(text)?,
             _ => return Err("Supply a research goal, --goal-file FILE or '-' for stdin.".into()),
         };
-        if !self.reference.is_empty() {
-            goal.push_str("\n\n## Research materials\n");
-            for location in self.reference {
-                goal.push_str("\n- ");
-                goal.push_str(&location);
+        let mut seen = HashSet::new();
+        let mut references = Vec::new();
+        for location in self.reference {
+            if location.trim().is_empty() || location.contains(['\0', '\r', '\n']) {
+                return Err("Each --reference must be a single non-empty location.".into());
+            }
+            if seen.insert(location.clone()) {
+                references.push(location);
             }
         }
         let mut files = BTreeMap::new();
@@ -76,7 +79,7 @@ impl GoalInput {
                 );
             }
         }
-        Ok((goal, Materials(files), selected))
+        Ok((goal, Materials { files, references }, selected))
     }
 }
 
@@ -177,18 +180,41 @@ fn collect(path: &Path, base: &Path, files: &mut BTreeMap<String, PathBuf>) -> R
     Ok(())
 }
 
-pub(super) struct Materials(BTreeMap<String, PathBuf>);
+pub(super) struct Materials {
+    files: BTreeMap<String, PathBuf>,
+    references: Vec<String>,
+}
 
 impl Materials {
-    pub(super) fn attach(&self, body: &mut Value) {
-        if !self.0.is_empty() {
-            body["briefing_files"] = self.0.keys().map(String::as_str).collect::<Vec<_>>().into();
+    pub(super) fn create(&self, api: &ResearchApi, mut body: Value, id: &str) -> Result<Value> {
+        if !self.files.is_empty() {
+            body["briefing_files"] = self.files.keys().map(String::as_str).collect::<Vec<_>>().into();
         }
+        if self.references.is_empty() {
+            return api.command(&["sessions"], body, Some(id.into()));
+        }
+        body["briefing_references"] = serde_json::to_value(&self.references)?;
+        body["command_id"] = id.into();
+        let submit = |body: &Value| api.request(&["sessions"], &[], Some(body));
+        let result = submit(&body).or_else(|error| {
+            if error.to_string() != "HTTP 400 Bad Request: ResearchService.create_session() got an unexpected keyword argument 'briefing_references'" {
+                return Err(error);
+            }
+            let Value::Object(fields) = &mut body else { return Err(error) };
+            fields.remove("briefing_references");
+            body["goal"] = format!(
+                "{}\n\n## Research materials\n\n- {}",
+                field(&body, "goal"),
+                self.references.join("\n- ")
+            ).into();
+            submit(&body)
+        });
+        ResearchApi::command_result(result, id)
     }
 
     pub(super) fn upload(&self, api: &ResearchApi, session: &Value) -> Result<()> {
         // A repeated create command may return a study that is already running.
-        if self.0.is_empty() || !session["current_loop"].is_null() {
+        if self.files.is_empty() || !session["current_loop"].is_null() {
             return Ok(());
         }
         let (url, root) = if let Some(route) = &api.shared {
@@ -208,7 +234,7 @@ impl Materials {
                 format!("{cwd}/briefing"),
             )
         };
-        for (name, source) in &self.0 {
+        for (name, source) in &self.files {
             let file = fs::File::open(source).map_err(|e| format!("{}: {e}", source.display()))?;
             let response = api
                 .client

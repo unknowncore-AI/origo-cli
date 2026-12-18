@@ -21,6 +21,28 @@ def normalize_files(files):
     return normalized
 
 
+def normalize_references(locations):
+    if locations is None:
+        return []
+    if not isinstance(locations, list) or any(
+        not isinstance(path, str) or not path.strip() or any(c in path for c in "\0\r\n")
+        for path in locations
+    ):
+        raise ValueError("briefing_references must be a list of single-line locations")
+    return list(dict.fromkeys(locations))
+
+
+def reference_text(references):
+    return "## Research materials\n\n" + "\n".join(f"- {path}" for path in references)
+
+
+def initial_message(goal, references):
+    blocks = [{"type": "text", "text": goal}]
+    if references:
+        blocks.append({"type": "text", "text": reference_text(references)})
+    return blocks
+
+
 def initial_goal(goal, working_directory, files):
     if not files:
         return goal

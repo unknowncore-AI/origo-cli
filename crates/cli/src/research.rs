@@ -491,13 +491,13 @@ impl ResearchApi {
     ) -> Result<Value> {
         let command_id = id(command_id);
         body["command_id"] = json!(command_id);
-        self.request_method(method, path, &[], Some(&body))
-            .map_err(|error| {
-                format!(
-                "{error}\nCommand identity: {command_id}; retain it when retrying the same input."
-            )
-                .into()
-            })
+        Self::command_result(self.request_method(method, path, &[], Some(&body)), &command_id)
+    }
+
+    fn command_result(result: Result<Value>, command_id: &str) -> Result<Value> {
+        result.map_err(|error| {
+            format!("{error}\nCommand identity: {command_id}; retain it when retrying the same input.").into()
+        })
     }
 
     fn event_end(&self, session: &str) -> Result<u64> {
@@ -866,9 +866,7 @@ fn create_session(api: &ResearchApi, task: Goal, start: bool, interactive: bool)
     if !sources.is_empty() {
         body["sources"] = serde_json::to_value(sources)?;
     }
-    // Omit tools so the research service adds its registered research tools.
-    materials.attach(&mut body);
-    let mut session = api.command(&["sessions"], body, Some(command_id.clone()))?;
+    let mut session = materials.create(api, body, &command_id)?;
     materials.upload(api, &session).map_err(|error| format!(
         "Session {} could not load its materials. {error}\nRepeat the request with --command-id {command_id} to continue.",
         field(&session, "id")

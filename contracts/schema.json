@@ -15412,6 +15412,14 @@
             "$ref": "#/$defs/ResearchMessageSourceInput"
           }
         },
+        "briefing_references": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Locations supplied with the initial human message. These references do not copy files or change the research objective."
+        },
         "briefing_files": {
           "type": "array",
           "items": {

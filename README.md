@@ -38,7 +38,7 @@ origo "Derive a bound on broadband cloaking for a passive shell and identify a g
 
 ## Use existing research material
 
-Keep shared datasets and code in place. Add their locations to the goal or pass `--reference` for each one.
+Keep shared datasets and code in place. Use `--reference` for each location.
 
 ```bash
 origo --goal-file goal.md \
@@ -49,7 +49,7 @@ origo --goal-file goal.md \
 | Material | How the CLI uses it |
 | --- | --- |
 | Shared files and prior sessions | Use a `workspace:///` URI rooted at the connected workspace. Run `origo capabilities` to see its shared directories. |
-| A server path, URL or connected service | `--reference` adds the location to the initial goal. The execution backend or connector must be able to read it. |
+| A server path, URL or connected service | `--reference` attaches the location to the opening message. Older services include it in the goal. The execution backend or connector must be able to read it. |
 | Knowledge and Universe | `--sources-file` attaches selected objects at their exact versions, including excerpt locations when present. |
 | A file or folder on this computer | `--briefing PATH` copies the file or directory contents into the session before research starts. It preserves subdirectories. |
 

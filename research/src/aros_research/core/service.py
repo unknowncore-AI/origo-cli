@@ -175,19 +175,20 @@ class ResearchService:
                        max_steps=UNSET, max_total_tokens=None, instructions="", tools=None,
                        session_id=None, command_id=None, working_directory=None, tool_policy="fixed",
                        session_directory=None, sync_instruction_files=True, include_snapshot=True,
-                       context_policy=UNSET, sources=None, source_validator=None, briefing_files=None, draft=False,
+                       context_policy=UNSET, sources=None, source_validator=None, briefing_files=None, briefing_references=None, draft=False,
                        execution_target=UNSET):
-        from .briefing import initial_goal, normalize_files
+        from .briefing import initial_goal, initial_message, normalize_files, normalize_references, reference_text
         from aros_research.knowledge.human_sources import normalize
         from aros_research.human_identity import current_user_id
         default_steps = max_steps is UNSET
         if default_steps:
             max_steps = None
         briefing_files = normalize_files(briefing_files)
+        references = normalize_references(briefing_references)
         sources = normalize(sources)
         if type(draft) is not bool:
             raise ValueError("draft must be a boolean")
-        if not isinstance(goal, str) or not (draft or briefing_files):
+        if not isinstance(goal, str) or not (briefing_files or (draft and not references)):
             nonempty(goal, "goal")
         nonempty(workspace_root, "workspace_root")
         if working_directory is not None:
@@ -231,6 +232,8 @@ class ResearchService:
             request["sources"] = sources
         if briefing_files:
             request["briefing_files"] = briefing_files
+        if references:
+            request["briefing_references"] = references
         human_id = current_user_id()
         if human_id is not None:
             request["human_user_id"] = human_id
@@ -262,6 +265,8 @@ class ResearchService:
                     prior.pop("max_steps", None)
                 if prior.get("tool_policy") == "host":
                     prior.pop("tools", None)
+                if references and "briefing_references" not in prior and prior.get("goal") == goal + "\n\n" + reference_text(references):
+                    prior.update(goal=goal, briefing_references=references)
                 if prior == request:
                     replay_request = retained
                 elif human_id is not None and prior == {key: value for key, value in request.items() if key != "human_user_id"}:
@@ -324,7 +329,7 @@ class ResearchService:
                     {"id": ident, "goal": original_goal, "reason": "Original human request", "created": now()})
                 self.metadata.initialize(ident)
                 if original_goal.strip():
-                    self.store.message(ident, "human", [{"type": "text", "text": original_goal}], kind="original_goal", sources=verified)
+                    self.store.message(ident, "human", initial_message(original_goal, references), kind="original_goal", sources=verified)
                 self.store.event(ident, "session_created", {"session_id": ident})
                 from aros_research.step_explanations import initialize as initialize_explanations
                 initialize_explanations(self, ident)

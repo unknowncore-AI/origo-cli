@@ -10,7 +10,14 @@ Give Origo a research question in your terminal. It can search papers, run code,
 npm install -g https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-terminal.tgz
 ```
 
-Run `origo -h` for a short guide or `origo --help` for every command. The npm package can show help and connect with `origo --host URL` immediately. It sets up Python on the first local run. To install without Node.js, extract the same archive and run its installer.
+Run `origo` to begin. The first local session sets up Python. To connect to a running service, use `origo --host URL`.
+
+The prebuilt package requires Linux x86-64, glibc 2.35 or later, OpenSSL 3, Bash, `curl`, `tar` and `flock`.
+
+<details>
+<summary>Install without Node.js</summary>
+
+The Bash installer places `origo` in `~/.local/bin`.
 
 ```bash
 dir=$(mktemp -d)
@@ -18,13 +25,17 @@ curl -fsSL https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-
 "$dir/package/install.sh"
 ```
 
-The prebuilt package runs on Linux x86-64 with glibc 2.35 or later and OpenSSL 3. Both methods use Bash, `curl`, `tar` and `flock`. The Bash installer places `origo` in `~/.local/bin`.
+</details>
+
+![A research conversation beside the angular scan in the Results panel, with a follow-up in the editor](examples/terminal.png)
+
+*The Results panel stays open while you draft a follow-up. This local example uses scripted replies and a numerically evaluated angular scan.*
 
 ## Start a study
 
-Run `origo` to open the terminal. Paste the objective, constraints and deliverables, or type `/goal-file goal.md` to edit a file before submitting. Use Alt+Enter for a new line and Enter to start. On first use, choose a model when prompted.
+Paste the objective, constraints and deliverables, or type `/goal-file goal.md` to edit a file before submitting. Use Alt+Enter for a new line and Enter to start. On first use, choose a model when prompted.
 
-Type `/` to see commands. Use ↑↓ to choose, Tab to complete and Esc to close. While drafting, press Ctrl+O to add a reference, copy a local file or attach a source selection. Use `/remove N` to drop a numbered attachment. Ctrl+R opens recent studies. Esc returns to the draft.
+Type `/` to see commands. Use ↑↓ to choose, Tab to complete and Esc to close. While drafting, press Ctrl+O to add a reference, copy a local file or attach a source selection. Use `/remove N` to drop a numbered attachment. Ctrl+R opens recent studies. Esc returns to the draft. Run `origo -h` from the shell for a short guide or `origo --help` for every command.
 
 To start directly from a file, run
 
@@ -55,7 +66,7 @@ origo --goal-file goal.md \
 | Shared files and prior sessions | Use a `workspace:///` URI rooted at the connected workspace. Run `origo capabilities` to see its shared directories. |
 | A server path, URL or connected service | `--reference` attaches the location to the opening message. Older services include it in the goal. The execution backend or connector must be able to read it. |
 | Knowledge and Universe | `--sources-file` attaches selected objects at their exact versions, including excerpt locations when present. |
-| A file or folder on this computer | `--briefing PATH` copies the file or directory contents into the session before research starts. It preserves subdirectories. |
+| A file or folder on this computer | `--briefing PATH` copies the file or directory contents into the session before research starts. Subdirectories are preserved. The saved goal includes links to the copies. |
 
 With `--host`, a native path in a reference belongs to the execution machine. To transfer a local file to that host, use `--briefing`. A reference alone transfers no bytes.
 
@@ -140,7 +151,7 @@ Run `origo service status` to locate your workspace. Sessions and settings live 
 
 Run `origo update` to check the published Linux packages, including updates within this preview. If the service is running, let active work finish and run `origo service down` before installing. Sessions and model connections stay in the data directory.
 
-If you installed an earlier build of this preview, repeat the install command above once using the same method.
+If your build predates `origo update`, repeat the [install command](#install) using the same method.
 
 ## Build from source
 

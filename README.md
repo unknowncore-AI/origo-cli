@@ -112,6 +112,8 @@ Type `/` and use Tab to complete a command. Ctrl+P and Ctrl+N recall earlier inp
 | Working files and deliverables | `/files`, `/results` |
 | Earlier messages | `/history` |
 
+In full screen, type `/answer` and press Tab to fill in the ID of a single pending decision. Type your reply and press Enter to send it. For multiple decisions, use `/decisions` to choose the ID.
+
 Use `/pause` and `/resume` to control execution. `/exit` detaches. Start a message with `//` to send a literal leading slash.
 
 ## Run from a script

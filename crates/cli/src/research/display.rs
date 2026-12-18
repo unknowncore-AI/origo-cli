@@ -353,12 +353,52 @@ pub(super) fn decision_prompt(decision: &Value) -> String {
     plain(&text)
 }
 
-pub(super) fn decisions(session: &Value) -> String {
+pub(super) fn pending_decisions(session: &Value) -> impl Iterator<Item = &Value> {
     session["decisions"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|decision| field(decision, "status") == "pending")
+}
+
+// The same request can arrive as both a conversation message and a pending decision.
+// Keep the message if it has a separate identity or adds any visible content.
+pub(super) fn covered_request(session: &Value, request: &Value) -> bool {
+    let Some(id) = request["id"].as_str() else {
+        return false;
+    };
+    request["kind"] == "decision_request"
+        && pending_decisions(session).any(|d| {
+            d["message_id"] == id
+                && request["actor"] == d["actor"]
+                && message(request)
+                    == format!("{}\n{}", actor(field(d, "actor")), field(d, "question"))
+        })
+}
+
+pub(super) fn panel_questions(session: &Value) -> String {
+    let pending: Vec<_> = pending_decisions(session).collect();
+    pending
+        .iter()
+        .map(|d| {
+            let action = if pending.len() == 1 {
+                "/answer + Tab".into()
+            } else {
+                format!("/answer {} <text>", field(d, "id"))
+            };
+            format!(
+                "{}\n{}\n{}",
+                actor(field(d, "actor")),
+                decision_prompt(d),
+                action
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+pub(super) fn decisions(session: &Value) -> String {
+    pending_decisions(session)
         .map(|decision| {
             format!(
                 "{} asks: {}\nAnswer: origo session answer {} <text> (in chat: /answer)",

@@ -119,14 +119,14 @@ impl Transcript {
             log.push("Use /history for earlier messages.");
         }
         for message in &messages[start..] {
-            if message["kind"] != "original_goal" {
+            if message["kind"] != "original_goal" && !display::covered_request(session, message) {
                 log.push(&display::message(message));
             }
         }
+        log.push(&display::panel_questions(session));
         if log.messages.is_empty() {
             log.push(&format!("Objective\n{}", display::subject(session)));
         }
-        log.push(&display::decisions(session));
         log
     }
 
@@ -316,4 +316,25 @@ impl Transcript {
         }
         lines
     }
+}
+
+#[test]
+fn opening_a_study_shows_each_pending_question_once_and_preserves_extra_content() {
+    use serde_json::json;
+    let mut session = json!({
+        "conversation": [{"kind":"decision_request", "actor":"Agent1", "id":"m1",
+            "content":[{"type":"text", "text":"Language?"}]}],
+        "decisions": [{"status":"pending", "actor":"Agent1", "message_id":"m1",
+            "id":"d1", "question":"Language?", "options":["French","English"]}]
+    });
+    let log = Transcript::open(&session);
+    assert_eq!(log.messages.len(), 1);
+    let row: String = log.messages[0].text.iter().collect();
+    assert_eq!(row.matches("Language?").count(), 1);
+    assert!(row.contains("French · English"));
+    session["conversation"][0]["sources"] = json!([{"title":"Instructions"}]);
+    assert_eq!(Transcript::open(&session).messages.len(), 2);
+    session["conversation"][0]["sources"] = json!([]);
+    session["decisions"][0]["message_id"] = json!("m2");
+    assert_eq!(Transcript::open(&session).messages.len(), 2);
 }

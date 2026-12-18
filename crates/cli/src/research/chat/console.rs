@@ -909,6 +909,13 @@ impl Console {
                         let choice = options[self.menu.index].0;
                         let complete = choice.trim_end().chars().eq(self.text.iter().copied());
                         self.text = choice.chars().collect();
+                        if choice == "/answer " {
+                            if let Some(id) = self.workspace.as_ref().and_then(Workspace::answer_id)
+                            {
+                                self.text.extend(id.chars());
+                                self.text.push(' ');
+                            }
+                        }
                         self.cursor = self.text.len();
                         self.menu.hidden = true;
                         if key.code == KeyCode::Tab

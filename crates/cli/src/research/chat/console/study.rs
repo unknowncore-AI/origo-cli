@@ -46,12 +46,8 @@ impl Study {
         if pending.peek().is_some() {
             self.section("Awaiting your answer");
             for decision in pending {
-                self.excerpt(field(decision, "question"), 3);
-                for q in items(&decision["questions"]) {
-                    if q["question"] != decision["question"] {
-                        self.excerpt(field(q, "question"), 3);
-                    }
-                }
+                self.lines
+                    .push((Tone::Normal, display::decision_prompt(decision), usize::MAX));
             }
             self.lines.push((Tone::Star, "/decisions".into(), 1));
         }
@@ -230,4 +226,21 @@ fn step_text<'a>(step: &'a Value, messages: &'a [Value]) -> Option<&'a str> {
                 .as_str()
                 .filter(|s| block["type"] == "text" && !s.trim().is_empty())
         })
+}
+
+#[test]
+fn study_wraps_pending_decision_choices_without_losing_the_last_choice() {
+    let snapshot = serde_json::json!({"decisions":[
+        {"status":"pending","question":"Scope","questions":[
+            {"question":"Language?", "options":["English","French"]},
+            {"question":"Plots?", "options":["Temperature","Pressure","Volume","Time","Other"]}
+        ]}
+    ]});
+    let study = Study::new(&snapshot);
+    for width in [14, 36] {
+        let rows = study.rows(width, study.height(width), 0).join("\n");
+        for part in ["Language?", "French", "Plots?", "Other", "/decisions"] {
+            assert!(rows.contains(part), "{rows}");
+        }
+    }
 }

@@ -441,11 +441,24 @@ impl ResearchApi {
     }
 
     fn workspace(&self, session: &str) -> Result<Value> {
-        self.request(
+        let mut snapshot = self.request(
             &["sessions", session],
             &[("view", "workspace".into())],
             None,
-        )
+        )?;
+        if snapshot.get("loop_status").is_none() {
+            if let Some(active) = snapshot["loops"].as_array().and_then(|loops| {
+                loops.iter().find(|item| item["id"].is_string() && item["id"] == snapshot["current_loop"])
+            }) {
+                let status = active["status"].clone();
+                let stage = active["stage"].clone();
+                let revision = active["goal_revision"].clone();
+                snapshot["loop_status"] = status;
+                snapshot["loop_stage"] = stage;
+                snapshot["loop_goal_revision"] = revision;
+            }
+        }
+        Ok(snapshot)
     }
 
     fn select_session(&self, requested: Option<String>) -> Result<Option<String>> {
@@ -914,7 +927,7 @@ pub fn launch(
     let json = task.json;
     let session = create_session(&api, task, true, attach)?;
     if wait || follow {
-        return wait::finish(&api, field(&session, "id"), json, output, 0);
+        return wait::finish(&api, field(&session, "id"), json, output, 0, Some(&session));
     }
     if !attach {
         return print(&session, json, display::session);
@@ -1228,7 +1241,7 @@ pub fn run_scoped(
             json,
             output,
             after,
-        } => wait::finish(&api, &session_id, json, output, after.unwrap_or(0)),
+        } => wait::finish(&api, &session_id, json, output, after.unwrap_or(0), None),
         SessionCommand::Budget {
             session_id,
             max_steps,

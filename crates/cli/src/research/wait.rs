@@ -36,6 +36,7 @@ pub(super) fn outcome(session: &Value) -> Option<&'static str> {
         "completed" => Some("completed"),
         "idle"
             if session["loop_status"] == "completed"
+                && session["loop_goal_revision"].is_number()
                 && session["loop_goal_revision"] == session["goal_revision"] =>
         {
             Some("completed")
@@ -140,6 +141,7 @@ pub(super) fn finish(
     json: bool,
     output: Output,
     after: u64,
+    initial: Option<&Value>,
 ) -> Result<()> {
     let mut cursor = Cursor {
         events: after,
@@ -149,22 +151,24 @@ pub(super) fn finish(
     if output.jsonl {
         line(&json!({"type":"session","id":id,"after":after}))?;
     }
+    let mut compact = initial.is_some_and(|s| s.get("handoff_status").is_some());
     let (session, result) = loop {
-        let progress = api
-            .request(&["sessions", id], &[("view", "progress".into())], None)
-            .map_err(|e| format!("{e}\nResume waiting with origo session wait {id}"))?;
-        // A new goal may have arrived between the compact read and the result.
-        let stopped = if outcome(&progress).is_some() {
-            let snapshot = api.workspace(id)?;
-            outcome(&snapshot).map(|result| (snapshot, result))
+        let mut progress = if compact {
+            api.request(&["sessions", id], &[("view", "progress".into())], None)
         } else {
-            None
-        };
+            api.workspace(id)
+        }
+        .map_err(|e| format!("{e}\nResume waiting with origo session wait {id}"))?;
+        if compact && outcome(&progress).is_some() {
+            progress = api.workspace(id)?;
+        }
+        compact = progress.get("handoff_status").is_some();
+        let stopped = outcome(&progress);
         if output.jsonl {
-            // Bound the final page by the same snapshot as the result.
-            let end = match &stopped {
-                Some((s, _)) => number(s, "last_event_seq")?,
-                None => u64::MAX,
+            let end = if stopped.is_some() {
+                number(&progress, "last_event_seq")?
+            } else {
+                u64::MAX
             };
             while cursor.events < end {
                 api.event_page(id, &mut cursor, end, |event| {
@@ -176,7 +180,7 @@ pub(super) fn finish(
             }
         }
         if let Some(done) = stopped {
-            break done;
+            break (progress, done);
         }
         if cursor.more_events {
             continue;

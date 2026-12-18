@@ -92,12 +92,14 @@ pub enum FilesCommand {
         #[arg(long, default_value_t = 1000)]
         max_entries: usize,
     },
+    /// Read one byte range (64 KiB by default). For the full file use origo files download PATH -
     Read {
         path: String,
         #[arg(long, default_value_t = 0)]
         offset: u64,
         #[arg(long, default_value_t = 65536)]
         max_bytes: usize,
+        /// Write only the selected bytes, even if the range ends inside a character.
         #[arg(long)]
         raw: bool,
     },

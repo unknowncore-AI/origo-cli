@@ -77,28 +77,29 @@ impl SharedProjectRoute {
         Ok(())
     }
     pub fn command_prefix(&self) -> String {
-        // Server identities use these shell-neutral characters. Keep ordinary
-        // continuation hints usable in Windows shells as well as POSIX shells.
-        let quote = |s: &str| {
-            if s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_-.:".contains(&b))
-            {
-                s.to_owned()
-            } else {
-                format!("'{}'", s.replace('\'', "'\\''"))
-            }
-        };
         let mut prefix = format!(
             "origo --project-owner={} --shared-project={}",
-            quote(&self.owner),
-            quote(&self.project)
+            shell_arg(&self.owner),
+            shell_arg(&self.project)
         );
         if let Some(session) = &self.session {
-            prefix.push_str(&format!(" --shared-session={}", quote(session)));
+            prefix.push_str(&format!(" --shared-session={}", shell_arg(session)));
         }
         if let Some(area) = &self.area {
-            prefix.push_str(&format!(" --shared-area={}", quote(area)));
+            prefix.push_str(&format!(" --shared-area={}", shell_arg(area)));
         }
         prefix
+    }
+}
+
+pub(super) fn shell_arg(value: &str) -> String {
+    if !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-.:/".contains(&b))
+    {
+        value.to_owned()
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
     }
 }

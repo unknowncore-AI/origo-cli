@@ -205,6 +205,20 @@ fn write_chunk(
     Ok(column)
 }
 
+struct Recall {
+    index: usize,
+    draft: (Vec<char>, usize),
+}
+
+#[derive(Default)]
+struct SavedDraft {
+    text: Vec<char>,
+    cursor: usize,
+    recall: Option<Recall>,
+    menu: menu::Menu,
+}
+
+#[derive(Default)]
 pub(super) struct Console {
     interactive: bool,
     pipe: Option<mpsc::Receiver<io::Result<String>>>,
@@ -214,8 +228,7 @@ pub(super) struct Console {
     status: String,
     dirty: bool,
     history: Vec<Vec<char>>,
-    history_index: Option<usize>,
-    draft: (Vec<char>, usize),
+    recall: Option<Recall>,
     view: View,
     live: Option<(String, usize)>,
     home: Option<welcome::Welcome>,
@@ -223,19 +236,19 @@ pub(super) struct Console {
     last_header: Vec<u8>,
     anchor: usize,
     menu: menu::Menu,
-    saved: Option<(Vec<char>, usize)>,
+    saved: Option<SavedDraft>,
 }
 
 impl Console {
     pub(super) fn open() -> Result<Self> {
-        let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
-        let pipe = if interactive {
+        let mut console = Self::default();
+        if io::stdin().is_terminal() && io::stdout().is_terminal() {
             terminal::enable_raw_mode()?;
             if let Err(error) = execute!(io::stdout(), EnableBracketedPaste) {
                 let _ = terminal::disable_raw_mode();
                 return Err(error.into());
             }
-            None
+            console.interactive = true;
         } else {
             let (send, receive) = mpsc::channel();
             thread::spawn(move || {
@@ -245,28 +258,11 @@ impl Console {
                     }
                 }
             });
-            Some(receive)
-        };
-        Ok(Self {
-            interactive,
-            pipe,
-            text: Vec::new(),
-            cursor: 0,
-            prompt: String::new(),
-            status: String::new(),
-            dirty: true,
-            history: Vec::new(),
-            history_index: None,
-            draft: Default::default(),
-            view: View::default(),
-            live: None,
-            home: None,
-            workspace: None,
-            last_header: Vec::new(),
-            anchor: usize::MAX,
-            menu: menu::Menu::default(),
-            saved: None,
-        })
+            console.pipe = Some(receive);
+        }
+        console.dirty = true;
+        console.anchor = usize::MAX;
+        Ok(console)
     }
 
     pub(super) fn workspace(
@@ -450,6 +446,13 @@ impl Console {
         Ok(())
     }
 
+    fn menu_options(&self) -> Vec<menu::Entry> {
+        if self.workspace.as_ref().is_some_and(|w| w.focused) {
+            return Vec::new();
+        }
+        self.menu.options(self.home.is_some(), &self.text)
+    }
+
     fn redraw(&mut self) -> Result<()> {
         if let Some(w) = &mut self.workspace {
             self.dirty |= w.poll();
@@ -460,8 +463,8 @@ impl Console {
         let (cols, lines) = display::terminal_size();
         let (width, lines) = (usize::from(cols.saturating_sub(1)), usize::from(lines));
         let home = self.home.is_some();
-        let options = self.menu.options(home, &self.text);
-        if self.menu.index >= options.len() {
+        let options = self.menu_options();
+        if !options.is_empty() && self.menu.index >= options.len() {
             self.menu.index = 0;
         }
         let footer = usize::from(lines >= 3 && width >= 10);
@@ -512,7 +515,7 @@ impl Console {
                     "↑↓  Enter  Tab  Esc"
                 };
                 format!("{}/{}  {keys}", self.menu.index + 1, options.len())
-            } else if self.saved.is_some() {
+            } else if self.saved.is_some() && !workspace.focused {
                 "Esc back to draft".to_owned()
             } else {
                 workspace.hint(width).to_owned()
@@ -731,21 +734,21 @@ impl Console {
     }
 
     fn history(&mut self, older: bool) {
-        let index = self.history_index.unwrap_or(self.history.len());
-        if older && index == 0 || !older && self.history_index.is_none() {
+        let index = self.recall.as_ref().map_or(self.history.len(), |r| r.index);
+        if older && index == 0 || !older && self.recall.is_none() {
             return;
         }
-        if self.history_index.is_none() {
-            self.draft = (std::mem::take(&mut self.text), self.cursor);
-        }
         let next = if older { index - 1 } else { index + 1 };
-        self.history_index = self.history.get(next).map(|entry| {
+        if let Some(entry) = self.history.get(next) {
+            let recall = self.recall.get_or_insert_with(|| Recall {
+                index: next,
+                draft: (std::mem::take(&mut self.text), self.cursor),
+            });
+            recall.index = next;
             self.text.clone_from(entry);
             self.cursor = self.text.len();
-            next
-        });
-        if self.history_index.is_none() {
-            (self.text, self.cursor) = std::mem::take(&mut self.draft);
+        } else if let Some(recall) = self.recall.take() {
+            (self.text, self.cursor) = recall.draft;
         }
         self.view.column = None;
     }
@@ -784,12 +787,21 @@ impl Console {
         i
     }
 
+    fn open_commands(&mut self) {
+        self.saved = Some(SavedDraft {
+            text: std::mem::replace(&mut self.text, vec!['/']),
+            cursor: std::mem::replace(&mut self.cursor, 1),
+            recall: self.recall.take(),
+            menu: std::mem::take(&mut self.menu),
+        });
+    }
+
     fn restore_draft(&mut self) {
-        if let Some((text, cursor)) = self.saved.take() {
-            self.text = text;
-            self.cursor = cursor;
-        }
-        self.menu = menu::Menu::default();
+        let draft = self.saved.take().unwrap_or_default();
+        self.text = draft.text;
+        self.cursor = draft.cursor;
+        self.recall = draft.recall;
+        self.menu = draft.menu;
         self.dirty = true;
     }
 
@@ -851,7 +863,7 @@ impl Console {
                     self.view.column = None;
                 }
                 self.dirty = true;
-                let options = self.menu.options(self.home.is_some(), &self.text);
+                let options = self.menu_options();
                 if let Some(w) = &mut self.workspace {
                     if w.key(key, !options.is_empty()) {
                         return Ok(Input::Waiting);
@@ -867,10 +879,7 @@ impl Console {
                         if key.code == KeyCode::Char('r') {
                             return Ok(Input::Line("/resume".into()));
                         }
-                        self.saved = Some((std::mem::take(&mut self.text), self.cursor));
-                        self.menu = menu::Menu::default();
-                        self.text.push('/');
-                        self.cursor = 1;
+                        self.open_commands();
                         return Ok(Input::Waiting);
                     }
                     KeyCode::Esc if self.saved.is_some() => {
@@ -922,24 +931,22 @@ impl Console {
                     }
                     KeyCode::Enter => {
                         let line: String = self.text.iter().collect();
-                        if !line.trim().is_empty() {
-                            self.history.push(self.text.clone());
-                            if self.history.len() > 100 {
-                                self.history.remove(0);
-                            }
-                        }
-                        self.text.clear();
-                        self.cursor = 0;
                         if self.saved.is_some()
                             && (!line.starts_with('/') || line.starts_with("//"))
                         {
                             self.restore_draft();
                             return Ok(Input::Waiting);
                         }
+                        if !line.trim().is_empty() {
+                            self.history.push(std::mem::take(&mut self.text));
+                        }
                         self.restore_draft();
-                        self.history_index = None;
-                        self.draft = Default::default();
-                        self.dirty = true;
+                        if self.history.len() > 100 {
+                            self.history.remove(0);
+                            if let Some(recall) = &mut self.recall {
+                                recall.index = recall.index.saturating_sub(1);
+                            }
+                        }
                         if self.home.is_some() || self.workspace.is_some() {
                             return Ok(Input::Line(line));
                         }
@@ -1034,6 +1041,45 @@ impl Drop for Console {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_recall_does_not_replace_the_draft_or_its_history_position() {
+        let mut console = Console::default();
+        console.history.push("/status".chars().collect());
+        console.text = "原稿 draft".chars().collect();
+        console.cursor = 2;
+        for in_history in [false, true] {
+            if in_history {
+                console.history(true);
+            }
+            console.open_commands();
+            console.history(true);
+            assert_eq!(console.text.iter().collect::<String>(), "/status");
+            console.restore_draft();
+            assert_eq!(console.recall.is_some(), in_history);
+            console.history(false);
+            assert_eq!(console.text.iter().collect::<String>(), "原稿 draft");
+            assert_eq!(console.cursor, 2);
+        }
+    }
+
+    #[test]
+    fn panel_focus_suspends_the_menu_without_resetting_its_selection() {
+        let api = ResearchApi::new(
+            &reqwest::blocking::Client::new(),
+            &"http://localhost/".parse().unwrap(),
+        );
+        let mut console = Console::default();
+        console.workspace = Some(Workspace::new(&api, &Value::Null, String::new()));
+        console.open_commands();
+        console.menu.index = 2;
+        let choice = console.menu_options()[console.menu.index];
+        assert!(console.panel("/study"));
+        assert!(console.menu_options().is_empty());
+        let escape = event::KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(console.workspace.as_mut().unwrap().key(escape, false));
+        assert_eq!(console.menu_options()[console.menu.index], choice);
+    }
 
     #[test]
     fn a_newline_after_a_full_row_renders_the_same_across_chunks() {

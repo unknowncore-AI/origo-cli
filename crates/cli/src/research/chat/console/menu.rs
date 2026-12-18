@@ -1,6 +1,6 @@
 use super::{clip, paint, Tone};
 
-type Entry = (&'static str, &'static str);
+pub(super) type Entry = (&'static str, &'static str);
 
 const HOME: &[Entry] = &[
     ("/resume", "Find and open a study"),

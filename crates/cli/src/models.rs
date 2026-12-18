@@ -1,4 +1,4 @@
-//! Model setup over the same provider catalogue and saved connections as Web.
+//! Model connections and provider discovery.
 mod catalog;
 mod input;
 use crate::{checked, endpoint};
@@ -152,7 +152,7 @@ pub fn run(client: &Client, base: &reqwest::Url, command: ModelsCommand) -> Resu
             println!("custom             Your gateway or compatible model server");
             Ok(())
         }
-        ModelsCommand::Connect(args) => connect(client, base, args),
+        ModelsCommand::Connect(args) => connect(client, base, args, true),
     }
 }
 
@@ -169,23 +169,17 @@ pub(crate) fn setup(client: &Client, base: &reqwest::Url) -> Result<()> {
     let saved: Vec<ModelConnection> =
         checked(client.get(endpoint(base, &["v1", "models"])?).send()?)?.json()?;
     if !saved.iter().any(|item| item.configured) {
-        connect(client, base, ConnectArgs::default())?;
+        connect(client, base, ConnectArgs::default(), false)?;
     }
     Ok(())
 }
 
-fn connect(client: &Client, base: &reqwest::Url, args: ConnectArgs) -> Result<()> {
+fn connect(client: &Client, base: &reqwest::Url, args: ConnectArgs, show_next: bool) -> Result<()> {
     let profiles = providers(client, base)?;
     let interactive = io::stdin().is_terminal();
     let provider = match args.provider {
         Some(id) => id,
-        None if interactive => {
-            for item in &profiles.profiles {
-                eprintln!("{:<18} {}", item.id, item.label);
-            }
-            eprintln!("custom             Your gateway or model server");
-            input::line("Provider: ")?
-        }
+        None if interactive => input::provider(&profiles)?,
         None => {
             return Err(
                 "Specify a provider ID; `origo models providers` lists available providers.".into(),
@@ -286,31 +280,7 @@ fn connect(client: &Client, base: &reqwest::Url, args: ConnectArgs) -> Result<()
         None if args.account_only => String::new(),
         Some(value) => value.trim().to_owned(),
         None if choices.len() == 1 => choices[0].0.clone(),
-        None if interactive => {
-            for (i, (id, label)) in choices.iter().enumerate() {
-                eprintln!(
-                    "{:>3}. {}{}",
-                    i + 1,
-                    id,
-                    label
-                        .as_ref()
-                        .map(|s| format!(" · {s}"))
-                        .unwrap_or_default()
-                );
-            }
-            let chosen = input::line(if manual {
-                "Deployed model name: "
-            } else {
-                "Model (number or ID): "
-            })?;
-            chosen
-                .parse::<usize>()
-                .ok()
-                .and_then(|i| i.checked_sub(1))
-                .and_then(|i| choices.get(i))
-                .map(|(id, _)| id.clone())
-                .unwrap_or(chosen)
-        }
+        None if interactive => input::model(&choices, manual)?,
         None => {
             for (id, label) in &choices {
                 eprintln!(
@@ -367,8 +337,11 @@ fn connect(client: &Client, base: &reqwest::Url, args: ConnectArgs) -> Result<()
         return print_json(&serde_json::to_value(connection)?);
     }
     println!("Saved account {}", connection.label);
+    if !show_next {
+        return Ok(());
+    }
     println!(
-        "Start research: origo run \"Your research question\" --connection {}",
+        "origo run --goal-file goal.md --connection {}",
         if connection.model.model.is_empty() {
             format!("{} --model MODEL_ID", connection.connection_id)
         } else {
@@ -453,27 +426,7 @@ pub(crate) fn select_account_model(
     let choices = catalog::choices(&directory);
     let id = match selected {
         Some(id) => id.to_owned(),
-        None if io::stdin().is_terminal() => {
-            for (index, (id, label)) in choices.iter().enumerate() {
-                eprintln!(
-                    "{}. {}{}",
-                    index + 1,
-                    id,
-                    label
-                        .as_ref()
-                        .map(|s| format!(" · {s}"))
-                        .unwrap_or_default()
-                );
-            }
-            let answer = input::line("Model (number or ID): ")?;
-            answer
-                .parse::<usize>()
-                .ok()
-                .and_then(|n| n.checked_sub(1))
-                .and_then(|n| choices.get(n))
-                .map(|item| item.0.clone())
-                .unwrap_or(answer)
-        }
+        None if io::stdin().is_terminal() => input::model(&choices, false)?,
         None => {
             if choices.is_empty() {
                 return Err(

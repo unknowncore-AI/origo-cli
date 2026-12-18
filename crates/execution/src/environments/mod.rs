@@ -594,24 +594,89 @@ impl LocalExecutor {
             .collect()
     }
 
-    // A cold Python probe uses a normal execution slot. Share the result before
-    // reserving the caller's slot, including on a single-slot backend.
     pub(crate) fn prepare_python(
         &self,
         backend: &BackendConfig,
         request: &ExecutionRequest,
         directory: &Path,
-    ) -> Result<()> {
+        receipt: &mut ExecutionReceipt,
+    ) -> Result<Option<backends::Admission>> {
         let Some(definition @ EnvironmentConfig::Python { .. }) =
             stored_definition(request, directory)?
         else {
-            return Ok(());
+            return Ok(None);
         };
         definition.validate(backend)?;
-        let pinned = pinned_backend(backend.clone(), &definition)?;
-        python::verify_scoped(&definition, self, false, true, |command| {
-            self.probe_environment(&pinned, command, request.write_scope.as_ref(), Some(request))
-        })?;
+        if !matches!(backend, BackendConfig::Local { .. }) {
+            let pinned = pinned_backend(backend.clone(), &definition)?;
+            python::verify_scoped(&definition, self, false, true, |command| {
+                self.probe_environment(&pinned, command, request.write_scope.as_ref(), Some(request))
+            })?;
+            return Ok(None);
+        }
+        let mut reserved = None;
+        let checked = validation::installed(
+            &self.state_root, &definition, self.workspace.root(), false, true,
+            |path| {
+                reserved = self.reserve_capacity(backend, request, directory, receipt, Some(path))?;
+                reserved
+                    .as_mut()
+                    .and_then(|slot| slot.activation_lock.take())
+                    .ok_or_else(|| backends::invalid("Python activation cancelled"))
+            },
+            |materials| {
+                let installed = python::verify_materials(&definition, self, false, materials)?;
+                let probe = ExecutionRequest {
+                    execution_id: request.execution_id.clone(),
+                    command: installed.probe_command()?,
+                    timeout_ms: Some(15_000),
+                    max_output_bytes: Some(4096),
+                    write_scope: request.write_scope.clone(),
+                    ..Default::default()
+                };
+                self.probe_local_python(&self.options.policy.apply(&probe, backend), directory, request)?;
+                Ok(installed)
+            },
+        );
+        if receipt.status == aros_protocol::ExecutionStatus::Cancelled {
+            return Ok(None);
+        }
+        if directory.join("cancel").exists() {
+            crate::job_control::cancel_before_start(directory, receipt)?;
+            return Ok(None);
+        }
+        checked?;
+        Ok(reserved)
+    }
+
+    fn probe_local_python(
+        &self,
+        probe: &ExecutionRequest,
+        directory: &Path,
+        request: &ExecutionRequest,
+    ) -> Result<()> {
+        use crate::process::{new_receipt, supervise, ExecutionIo, ProcessMode};
+        let scratch = tempfile::tempdir_in(directory)?;
+        let path = scratch.path();
+        storage::write_json(&path.join("io.json"), &ExecutionIo::Pipes)?;
+        let mut receipt = new_receipt(probe);
+        supervise(
+            probe, &self.workspace, self.workspace.root(), directory, &mut receipt,
+            ProcessMode::Preparation { scratch: path }, self.process_owner.as_deref(),
+        )?;
+        if receipt.status == aros_protocol::ExecutionStatus::Cancelled {
+            return Err(backends::invalid("Python activation cancelled"));
+        }
+        if receipt.status != aros_protocol::ExecutionStatus::Completed || receipt.exit_code != Some(0) {
+            let error = std::fs::read(path.join("stderr"))?;
+            let length = request.max_output_bytes.unwrap_or(u64::MAX).min(error.len() as u64);
+            std::fs::write(directory.join("stderr"), &error[..length as usize])?;
+            return Err(backends::invalid(format!(
+                "selected environment check failed: {}{}",
+                receipt.error.as_deref().unwrap_or(""),
+                String::from_utf8_lossy(&error)
+            )));
+        }
         Ok(())
     }
 

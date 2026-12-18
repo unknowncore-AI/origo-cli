@@ -1,5 +1,5 @@
 use aros_protocol::*;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use reqwest::blocking::{Client, Response};
 use serde_json::{json, Value};
 use std::{
@@ -26,7 +26,24 @@ mod universe;
 #[command(
     name = "origo",
     display_name = "Origo CLI",
-    about = "Origo CLI  ·  Preview\nStart a research session, follow its work and collect the results.\nRun origo without arguments for an interactive session.",
+    about = r#"Origo CLI  ·  Preview
+
+Start a study
+  origo                          Enter a research objective
+  origo "goal"                   Start with a quoted objective
+  origo --goal-file goal.md      Use a complete research brief
+  origo run - --jsonl < goal.md  Stream events to a script
+
+Return to work
+  origo status                   See progress and results
+  origo sessions                 List recent studies
+  origo resume                   Open the latest study
+  origo resume --pick            Search and open a study
+
+  origo update                   Update the local installation
+  origo --help                   Show all commands and options"#,
+    long_about = "Start, follow and resume research from the terminal. Run origo -h for a short guide.",
+    override_usage = "origo [OPTIONS] [GOAL]\n       origo [OPTIONS] <COMMAND>",
     version
 )]
 struct Args {
@@ -39,6 +56,8 @@ struct Args {
     /// Read the service token from a file or set ORIGO_TOKEN.
     #[arg(long, env = "ORIGO_TOKEN_FILE", global = true)]
     token_file: Option<PathBuf>,
+    #[command(flatten, next_help_heading = "Start research")]
+    start: research::Start,
     #[command(flatten, next_help_heading = "Shared projects")]
     route: research::RouteArgs,
     #[command(subcommand)]
@@ -47,18 +66,28 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Show progress for the latest session or a specific session.
+    Status {
+        session_id: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Install the current Linux preview in this installation.
+    Update,
     /// Start research on a goal and join the conversation.
-    Run(research::Goal),
+    Run(research::Start),
     /// Start, inspect or stop the local research service.
     Service {
         #[command(subcommand)]
         command: service::ServiceCommand,
     },
     /// Start, follow and manage research sessions.
-    #[command(alias = "sessions")]
+    #[command(visible_alias = "sessions")]
     Session {
+        #[command(flatten)]
+        list: research::ListArgs,
         #[command(subcommand)]
-        command: research::SessionCommand,
+        command: Option<research::SessionCommand>,
     },
     /// Talk to a participant in a session.
     Chat(research::ChatArgs),
@@ -163,12 +192,17 @@ enum Command {
         #[arg(long)]
         revision: Option<u64>,
     },
-    /// Resume a paused run.
+    /// Reopen a session. A positional run ID resumes a paused execution.
     Resume {
-        run_id: String,
-        #[arg(long)]
+        run_id: Option<String>,
+        /// Search active sessions and open one in this terminal.
+        #[arg(long, conflicts_with_all = ["run_id", "session", "shared_session"])]
+        pick: bool,
+        #[arg(long, conflicts_with = "run_id")]
+        session: Option<String>,
+        #[arg(long, requires = "run_id")]
         command_id: Option<String>,
-        #[arg(long)]
+        #[arg(long, requires = "run_id")]
         revision: Option<u64>,
     },
     /// Cancel a run.
@@ -249,19 +283,49 @@ fn main() {
     }
 }
 
+fn update() -> Result<(), Box<dyn Error>> {
+    let executable = std::env::current_exe()?;
+    let installer = executable.ancestors().nth(2).map(|root| root.join("install.sh"))
+        .filter(|path| path.is_file())
+        .ok_or("Run origo update from an installed copy. To rebuild from source, run ./install.sh --from-source.")?;
+    let status = std::process::Command::new("bash")
+        .arg(installer)
+        .arg("--update")
+        .status()?;
+    if !status.success() {
+        std::process::exit(status.code().unwrap_or(1));
+    }
+    Ok(())
+}
+
 fn run() -> Result<(), Box<dyn Error>> {
     service::prepare_cli_stdio()?;
-    let args = Args::parse();
+    let mut cli = Args::command();
+    if std::env::args_os().skip(1).eq(["-h"]) {
+        cli = cli.help_template("{about}");
+    }
+    let matches = cli.get_matches_mut();
+    // A goal and a subcommand are separate entry points. Global connection options apply to both.
+    if matches.subcommand().is_some() && cli.get_arguments().any(|arg| {
+        !arg.is_global_set() && matches.value_source(arg.get_id().as_str()) == Some(clap::parser::ValueSource::CommandLine)
+    }) {
+        return Err("Put command options after the command name.".into());
+    }
+    let args = Args::from_arg_matches(&matches)?;
     let command = match args.command {
         Some(Command::Service { command }) => return service::run(args.data_dir, command),
+        Some(Command::Update) => return update(),
         Some(command) => command,
-        None => Command::Run(research::Goal::prompt()),
+        None => Command::Run(args.start),
     };
     let route = args.route.resolve()?;
     if route.is_some()
         && !matches!(
             &command,
-            Command::Session { .. }
+            Command::Run(_)
+                | Command::Session { .. }
+                | Command::Status { .. }
+                | Command::Resume { run_id: None, .. }
                 | Command::Project(_)
                 | Command::Group(_)
                 | Command::Memory(_)
@@ -335,17 +399,25 @@ fn run() -> Result<(), Box<dyn Error>> {
         Ok(url)
     };
     let response = match command {
-        Command::Service { .. } => unreachable!(),
-        Command::Run(goal) => {
-            return research::launch(&client, &base, goal, args.data_dir.as_deref())
+        Command::Service { .. } | Command::Update => unreachable!(),
+        Command::Run(start) => {
+            return research::launch(&client, &base, route.as_ref(), start, args.data_dir.as_deref())
         }
         Command::Notifications { command } => return notifications::run(&client, &base, command),
         Command::Universe { command } => return universe::run(&client, &base, command),
         Command::Mcp { command } => capabilities::mcp(&client, &base, command)?,
         Command::Schedules { command } => capabilities::schedule(&client, &base, command)?,
         Command::AgentLoops { command } => capabilities::agent_loop(&client, &base, command)?,
-        Command::Session { command } => {
-            return research::run_scoped(&client, &base, command, route.as_ref())
+        Command::Status { session_id, json } => {
+            return research::status(&client, &base, route.as_ref(), session_id, json)
+        }
+        Command::Session { command, list } => {
+            return research::run_scoped(
+                &client,
+                &base,
+                command.unwrap_or(research::SessionCommand::List(list)),
+                route.as_ref(),
+            )
         }
         Command::Project(args) => {
             return research::projects_scoped(&client, &base, args, route.as_ref())
@@ -488,9 +560,25 @@ fn run() -> Result<(), Box<dyn Error>> {
             revision,
         } => control(&client, run_path(&run_id, "pause")?, command_id, revision)?,
         Command::Resume {
-            run_id,
+            run_id: None,
+            pick,
+            session,
+            ..
+        } => {
+            return research::resume(
+                &client,
+                &base,
+                route.as_ref(),
+                session,
+                pick,
+                args.data_dir.as_deref(),
+            )
+        }
+        Command::Resume {
+            run_id: Some(run_id),
             command_id,
             revision,
+            ..
         } => control(&client, run_path(&run_id, "resume")?, command_id, revision)?,
         Command::Cancel {
             run_id,
@@ -574,6 +662,12 @@ pub(crate) fn checked(response: Response) -> Result<Response, Box<dyn Error>> {
         return Ok(response);
     }
     let status = response.status();
+    if response.headers().get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|mime| mime.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("text/html"))
+    {
+        return Err(format!("HTTP {status} at {}", response.url().path()).into());
+    }
     let body = response.text()?;
     let value: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({"message": body}));
     Err(format!(

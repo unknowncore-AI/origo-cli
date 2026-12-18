@@ -1,5 +1,6 @@
 //! Product commands over the research service's existing JSON projections.
 //! Session/Loop/Step decisions and state transitions remain in that service.
+mod briefing;
 mod chat;
 mod context_policy;
 mod display;
@@ -8,15 +9,20 @@ mod explanations;
 mod extensions;
 mod groups;
 mod history;
+mod home;
 mod knowledge;
 mod lifecycle;
 mod memory;
+mod picker;
 mod projects;
 mod reply;
 mod routing;
 mod scope;
 mod shared;
 mod spirit_memory;
+mod terminal;
+mod wait;
+use briefing::GoalInput;
 pub use dreaming::DreamingArgs;
 pub use explanations::ExplanationCommand;
 pub use extensions::ExtensionCommand;
@@ -28,10 +34,7 @@ pub use projects::ProjectArgs;
 pub use routing::{RouteArgs, SharedProjectRoute};
 
 use crate::{checked, endpoint, id};
-use aros_protocol::{
-    HostCapabilities, ModelConfig, ModelConnection, ResearchMessageSourceInput,
-    ResearchModelDefaults, Scope,
-};
+use aros_protocol::{HostCapabilities, ModelConfig, ModelConnection, ResearchModelDefaults, Scope};
 use clap::{Args, Subcommand};
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
@@ -46,9 +49,8 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 #[derive(Args, Default)]
 pub struct Goal {
-    /// Research goal, or '-' to read it from standard input.
-    #[arg(value_parser = clap::builder::NonEmptyStringValueParser::new())]
-    goal: String,
+    #[command(flatten)]
+    input: GoalInput,
     /// Saved account from origo models connect.
     #[arg(long, conflicts_with = "model_file")]
     connection: Option<String>,
@@ -56,16 +58,16 @@ pub struct Goal {
     #[arg(long, conflicts_with = "model_file")]
     model: Option<String>,
     /// Explicit ModelConfig JSON. Shared creation uses this owner's configuration.
-    #[arg(long, conflicts_with = "connection")]
+    #[arg(long, conflicts_with_all = ["connection", "model"])]
     model_file: Option<PathBuf>,
     /// User who owns the session.
-    #[arg(long, env = "ORIGO_USER_ID")]
+    #[arg(long = "user", id = "goal_user", env = "ORIGO_USER_ID")]
     user: Option<String>,
     /// Workspace ID for the session.
-    #[arg(long, env = "ORIGO_WORKSPACE_ID")]
+    #[arg(long = "workspace", id = "goal_workspace", env = "ORIGO_WORKSPACE_ID")]
     workspace: Option<String>,
     /// Link the session to this project.
-    #[arg(long)]
+    #[arg(long = "project", id = "goal_project")]
     project: Option<String>,
     /// Choose the kind of work.
     #[arg(long, default_value = "discovery", value_parser = ["discovery", "coding", "writing"])]
@@ -79,29 +81,59 @@ pub struct Goal {
     /// Read additional instructions from a file.
     #[arg(long)]
     instructions_file: Option<PathBuf>,
-    /// Exact Knowledge source refs and scopes to attach to the original goal.
-    #[arg(long)]
-    sources_file: Option<PathBuf>,
     /// Reuse this ID when retrying the same request.
     #[arg(long)]
     command_id: Option<String>,
-    /// Print the created session as JSON and leave the worker running.
+    /// Print the submitted session as JSON, or the result when waiting.
+    #[arg(long = "json", id = "goal_json")]
+    json: bool,
+}
+
+#[derive(Args)]
+pub struct Start {
+    #[command(flatten)]
+    goal: Goal,
+    /// Wait through research and any scheduled report.
+    #[arg(long)]
+    wait: bool,
+    #[command(flatten)]
+    output: Output,
+}
+
+#[derive(Args)]
+pub struct Output {
+    /// Follow the session as JSON Lines until it stops.
+    #[arg(long, conflicts_with_all = ["goal_json", "print"])]
+    jsonl: bool,
+    /// Wait and print only the completed study's closing message.
+    #[arg(short = 'p', long, conflicts_with = "goal_json")]
+    print: bool,
+}
+
+#[derive(Args)]
+pub struct ListArgs {
+    #[arg(long,default_value="active",value_parser=["active","deleted","all"])]
+    life: String,
+    #[arg(long,default_value="active",value_parser=["active","archived","all"])]
+    archive: String,
+    #[arg(long,default_value_t=100,value_parser=clap::value_parser!(u64).range(1..=1000))]
+    limit: u64,
+    #[arg(long)]
+    cursor: Option<String>,
+    #[arg(long)]
+    query: Option<String>,
+    #[arg(long)]
+    project: Option<String>,
+    /// Return a page with a continuation cursor, including with --json.
+    #[arg(long)]
+    page: bool,
     #[arg(long)]
     json: bool,
 }
 
-impl Goal {
-    pub fn prompt() -> Self {
-        Self {
-            mode: "discovery".into(),
-            ..Default::default()
-        }
-    }
-}
-
 #[derive(Subcommand)]
 pub enum SessionCommand {
-    /// Create a session, optionally starting research with --start.
+    /// Create a session from a goal or --goal-file, optionally starting with --start.
     Create {
         #[command(flatten)]
         task: Goal,
@@ -109,25 +141,7 @@ pub enum SessionCommand {
         start: bool,
     },
     /// List sessions or search by text.
-    List {
-        #[arg(long,default_value="active",value_parser=["active","deleted","all"])]
-        life: String,
-        #[arg(long,default_value="active",value_parser=["active","archived","all"])]
-        archive: String,
-        #[arg(long,default_value_t=100,value_parser=clap::value_parser!(u64).range(1..=1000))]
-        limit: u64,
-        #[arg(long)]
-        cursor: Option<String>,
-        #[arg(long)]
-        query: Option<String>,
-        #[arg(long)]
-        project: Option<String>,
-        /// Return a page with a continuation cursor, including with --json.
-        #[arg(long)]
-        page: bool,
-        #[arg(long)]
-        json: bool,
-    },
+    List(ListArgs),
     /// Show the goal, budget, state and recent conversation.
     Show {
         session_id: String,
@@ -139,6 +153,35 @@ pub enum SessionCommand {
         session_id: String,
         #[arg(long)]
         max_steps: Option<u64>,
+        #[arg(long)]
+        command_id: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Wait for research to finish or require intervention.
+    Wait {
+        session_id: String,
+        /// Print the outcome, budget, and results directory as one JSON object.
+        #[arg(long = "json", id = "goal_json")]
+        json: bool,
+        #[command(flatten)]
+        output: Output,
+        /// Skip research events through this sequence number.
+        #[arg(long, requires = "jsonl")]
+        after: Option<u64>,
+    },
+    /// Show or change total limits for an existing session.
+    Budget {
+        session_id: String,
+        /// New session-wide step limit, including steps already used.
+        #[arg(long, value_parser=clap::value_parser!(u64).range(1..))]
+        max_steps: Option<u64>,
+        /// New session-wide token limit, including tokens already used.
+        #[arg(long, value_parser=clap::value_parser!(u64).range(1..))]
+        max_total_tokens: Option<u64>,
+        /// New step limit for the current unfinished loop.
+        #[arg(long, value_parser=clap::value_parser!(u64).range(1..))]
+        loop_max_steps: Option<u64>,
         #[arg(long)]
         command_id: Option<String>,
         #[arg(long)]
@@ -183,9 +226,9 @@ pub enum SessionCommand {
         session_id: String,
         #[arg(required_unless_present = "sources_file")]
         text: Option<String>,
-        /// JSON array of exact Knowledge source refs and their owner scopes.
+        /// Attach a Knowledge or Universe selection. Repeat for more files, or use '-' for stdin.
         #[arg(long)]
-        sources_file: Option<PathBuf>,
+        sources_file: Vec<PathBuf>,
         #[arg(long, value_parser = ["Agent1", "Agent2", "Agent3", "Agent4", "SessionSpirit"])]
         to: Option<String>,
         #[arg(long)]
@@ -298,6 +341,9 @@ pub enum SessionCommand {
 
 #[derive(Args)]
 pub struct ChatArgs {
+    /// Use the terminal's own scrollback with no side pane.
+    #[arg(long)]
+    inline: bool,
     #[arg(long)]
     session: String,
     #[arg(long, value_parser = ["Agent1", "Agent2", "Agent3", "Agent4", "SessionSpirit"])]
@@ -399,6 +445,53 @@ impl ResearchApi {
         self.request(&["sessions", session], &[], None)
     }
 
+    fn workspace(&self, session: &str) -> Result<Value> {
+        let mut snapshot = self.request(
+            &["sessions", session],
+            &[("view", "workspace".into())],
+            None,
+        )?;
+        if snapshot.get("loop_status").is_none() {
+            if let Some(active) = snapshot["loops"].as_array().and_then(|loops| {
+                loops
+                    .iter()
+                    .find(|item| item["id"].is_string() && item["id"] == snapshot["current_loop"])
+            }) {
+                let status = active["status"].clone();
+                let stage = active["stage"].clone();
+                let revision = active["goal_revision"].clone();
+                snapshot["loop_status"] = status;
+                snapshot["loop_stage"] = stage;
+                snapshot["loop_goal_revision"] = revision;
+            }
+        }
+        Ok(snapshot)
+    }
+
+    fn select_session(&self, requested: Option<String>) -> Result<Option<String>> {
+        if let Some(id) = requested.or_else(|| self.shared.as_ref()?.session.clone()) {
+            return Ok(Some(id));
+        }
+        let recent = self.request(
+            &["sessions"],
+            &[
+                ("life", "active".into()),
+                ("archive", "active".into()),
+                ("limit", "1".into()),
+                ("page", "0".into()),
+            ],
+            None,
+        )?;
+        let rows = recent
+            .as_array()
+            .or_else(|| recent["items"].as_array())
+            .ok_or("Missing session list.")?;
+        Ok(rows
+            .first()
+            .and_then(|row| row["id"].as_str())
+            .map(str::to_owned))
+    }
+
     fn command(&self, path: &[&str], body: Value, command_id: Option<String>) -> Result<Value> {
         self.command_method(reqwest::Method::POST, path, body, command_id)
     }
@@ -412,13 +505,19 @@ impl ResearchApi {
     ) -> Result<Value> {
         let command_id = id(command_id);
         body["command_id"] = json!(command_id);
-        self.request_method(method, path, &[], Some(&body))
-            .map_err(|error| {
-                format!(
+        Self::command_result(
+            self.request_method(method, path, &[], Some(&body)),
+            &command_id,
+        )
+    }
+
+    fn command_result(result: Result<Value>, command_id: &str) -> Result<Value> {
+        result.map_err(|error| {
+            format!(
                 "{error}\nCommand identity: {command_id}; retain it when retrying the same input."
             )
-                .into()
-            })
+            .into()
+        })
     }
 
     fn event_end(&self, session: &str) -> Result<u64> {
@@ -451,11 +550,11 @@ impl ResearchApi {
         let events = page
             .as_array()
             .ok_or("research events must be a JSON array")?;
+        let before = cursor.events;
         for event in events {
             let seq = number(event, "seq")?;
             if seq > through {
-                cursor.more_events = false;
-                return Ok(());
+                break;
             }
             if seq <= cursor.events {
                 return Err("research event cursor did not advance".into());
@@ -463,7 +562,19 @@ impl ResearchApi {
             emit(event)?;
             cursor.events = seq;
         }
-        cursor.more_events = events.len() == 200 && cursor.events < through;
+        // A short page can precede the snapshot's final event.
+        cursor.more_events = if through == u64::MAX {
+            events.len() == 200
+        } else {
+            if cursor.events < through && cursor.events == before {
+                return Err(format!(
+                    "Missing research events after {} through {through}.",
+                    cursor.events
+                )
+                .into());
+            }
+            cursor.events < through
+        };
         Ok(())
     }
 
@@ -505,7 +616,7 @@ impl ResearchApi {
         self.event_page(session, cursor, u64::MAX, |_| Ok(()))?;
         if first || cursor.more_messages || before != cursor.events {
             update.messages = self.message_page(session, cursor, u64::MAX)?;
-            let snapshot = self.session(session)?;
+            let snapshot = self.workspace(session)?;
             update.lines = self.status_changes(&snapshot, cursor);
             update.snapshot = Some(snapshot);
         }
@@ -631,6 +742,15 @@ fn select_model(
     base: &reqwest::Url,
     selected: Option<&str>,
 ) -> Result<ModelConnection> {
+    choose_connection(client, base, selected, io::stdin().is_terminal())
+}
+
+fn choose_connection(
+    client: &Client,
+    base: &reqwest::Url,
+    selected: Option<&str>,
+    interactive: bool,
+) -> Result<ModelConnection> {
     let connections: Vec<ModelConnection> =
         checked(client.get(endpoint(base, &["v1", "models"])?).send()?)?.json()?;
     if let Some(id) = selected {
@@ -652,7 +772,7 @@ fn select_model(
     match available.len() {
         0 => Err("Connect a model with `origo models connect PROVIDER`.".into()),
         1 => Ok(available.remove(0)),
-        _ if io::stdin().is_terminal() => {
+        _ if interactive => {
             eprintln!("Choose a model connection:");
             for (index, connection) in available.iter().enumerate() {
                 eprintln!(
@@ -687,11 +807,11 @@ fn select_model(
     }
 }
 
-fn create_session(api: &ResearchApi, task: Goal, start: bool) -> Result<Value> {
+fn create_session(api: &ResearchApi, task: Goal, start: bool, interactive: bool) -> Result<Value> {
     let client = &api.client;
     let base = &api.base;
     let Goal {
-        goal,
+        input,
         connection,
         model: selected_model,
         model_file,
@@ -702,11 +822,13 @@ fn create_session(api: &ResearchApi, task: Goal, start: bool) -> Result<Value> {
         max_steps,
         max_total_tokens,
         instructions_file,
-        sources_file,
         command_id,
         json: _,
     } = task;
-    let goal = input_text(goal)?;
+    let (goal, materials, sources) = input.read()?;
+    if api.shared.is_none() && interactive && connection.is_none() && model_file.is_none() {
+        crate::models::setup(client, base)?;
+    }
     let scope = scope::ScopeArgs {
         user,
         workspace,
@@ -750,7 +872,7 @@ fn create_session(api: &ResearchApi, task: Goal, start: bool) -> Result<Value> {
             Some(crate::models::select_account_model(
                 client,
                 base,
-                select_model(client, base, connection.as_deref())?,
+                choose_connection(client, base, connection.as_deref(), interactive)?,
                 selected_model.as_deref(),
             )?)
         }
@@ -773,13 +895,14 @@ fn create_session(api: &ResearchApi, task: Goal, start: bool) -> Result<Value> {
     if let Some(path) = instructions_file {
         body["instructions"] = std::fs::read_to_string(path)?.into();
     }
-    if let Some(path) = sources_file {
-        let sources: Vec<ResearchMessageSourceInput> =
-            serde_json::from_slice(&std::fs::read(path)?)?;
+    if !sources.is_empty() {
         body["sources"] = serde_json::to_value(sources)?;
     }
-    // Omit tools so the research service adds its registered research tools.
-    let mut session = api.command(&["sessions"], body, Some(command_id.clone()))?;
+    let mut session = materials.create(api, body, &command_id)?;
+    materials.upload(api, &session).map_err(|error| format!(
+        "Session {} could not load its materials. {error}\nRepeat the request with --command-id {command_id} to continue.",
+        field(&session, "id")
+    ))?;
     if start {
         let session_id = field(&session, "id").to_owned();
         let start_id = format!("{command_id}:start");
@@ -799,44 +922,101 @@ fn create_session(api: &ResearchApi, task: Goal, start: bool) -> Result<Value> {
 pub fn launch(
     client: &Client,
     base: &reqwest::Url,
-    mut task: Goal,
+    route: Option<&SharedProjectRoute>,
+    start: Start,
     data_dir: Option<&std::path::Path>,
 ) -> Result<()> {
-    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal() && !task.json;
-    if interactive && task.goal.is_empty() {
-        eprintln!("Origo CLI  ·  Preview");
+    let Start {
+        goal: mut task,
+        wait,
+        output,
+    } = start;
+    if route.is_some_and(|r| r.session.is_some()) {
+        return Err(
+            "To start a new study, omit --shared-session. Use resume for an existing session."
+                .into(),
+        );
     }
-    if interactive && task.goal != "-" && task.connection.is_none() && task.model_file.is_none() {
-        crate::models::setup(client, base)?;
-    }
-    if task.goal.is_empty() {
+    let follow = output.jsonl || output.print;
+    let interactive =
+        io::stdin().is_terminal() && io::stdout().is_terminal() && !task.json && !follow;
+    let api = ResearchApi::scoped(client, base, route);
+    if !task.input.has_goal() {
         if interactive {
-            eprint!("Research goal: ");
-            io::stderr().flush()?;
-            io::stdin().read_line(&mut task.goal)?;
-            task.goal = task.goal.trim().to_string();
-        } else {
-            task.goal = "-".into();
-            task.json = true;
+            match home::read(&api, &mut task.input)? {
+                home::Choice::Start(goal) => task.input.goal = Some(goal),
+                home::Choice::Resume(id) => return join(api, &id, data_dir),
+                home::Choice::Exit => return Ok(()),
+            }
+        } else if !io::stdin().is_terminal() {
+            task.input.goal = Some("-".into());
+            task.json = !follow;
         }
     }
-    let api = ResearchApi::new(client, base);
-    let attach = interactive && task.goal != "-";
+    let attach = interactive && task.input.goal.as_deref() != Some("-");
     let json = task.json;
-    let session = create_session(&api, task, true)?;
+    let session = create_session(&api, task, true, attach)?;
+    if wait || follow {
+        return wait::finish(&api, field(&session, "id"), json, output, 0, Some(&session));
+    }
     if !attach {
         return print(&session, json, display::session);
     }
-    let id = field(&session, "id");
+    join(api, field(&session, "id"), data_dir)
+}
+
+pub fn resume(
+    client: &Client,
+    base: &reqwest::Url,
+    route: Option<&SharedProjectRoute>,
+    session: Option<String>,
+    pick: bool,
+    data_dir: Option<&std::path::Path>,
+) -> Result<()> {
+    let api = ResearchApi::scoped(client, base, route);
+    if pick {
+        return match picker::select(&api)? {
+            Some(id) => join(api, &id, data_dir),
+            None => Ok(()),
+        };
+    }
+    let id = api
+        .select_session(session)?
+        .ok_or("No sessions to resume. Run origo to start one.")?;
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return print(&api.session(&id)?, false, display::session);
+    }
+    join(api, &id, data_dir)
+}
+
+fn join(api: ResearchApi, id: &str, data_dir: Option<&std::path::Path>) -> Result<()> {
     chat::run(
         api,
         ChatArgs {
+            inline: false,
             session: id.into(),
             to: None,
             poll_ms: 1000,
         },
         &crate::service::client_state_dir(data_dir)?,
     )
+}
+
+pub fn status(
+    client: &Client,
+    base: &reqwest::Url,
+    route: Option<&SharedProjectRoute>,
+    session: Option<String>,
+    json: bool,
+) -> Result<()> {
+    let api = ResearchApi::scoped(client, base, route);
+    let Some(id) = api.select_session(session)? else {
+        return print(&Value::Null, json, |_| {
+            "No active sessions. Run origo to start one.".into()
+        });
+    };
+    let session = api.workspace(&id)?;
+    wait::report(&api, &session, json, false)
 }
 
 pub fn run_scoped(
@@ -885,10 +1065,10 @@ pub fn run_scoped(
         }
         SessionCommand::Create { task, start } => {
             let json = task.json;
-            let session = create_session(&api, task, start)?;
+            let session = create_session(&api, task, start, false)?;
             print(&session, json, display::session)
         }
-        SessionCommand::List {
+        SessionCommand::List(ListArgs {
             life,
             archive,
             limit,
@@ -897,7 +1077,7 @@ pub fn run_scoped(
             project,
             page,
             json,
-        } => {
+        }) => {
             let mut params = vec![
                 ("life", life),
                 ("archive", archive),
@@ -1028,12 +1208,11 @@ pub fn run_scoped(
             command_id,
             json,
         } => {
+            let selected = briefing::sources(sources_file, text.as_deref() == Some("-"))?;
             let text = text.map(input_text).transpose()?.unwrap_or_default();
             let mut body = json!({"text":text});
-            if let Some(path) = sources_file {
-                let sources: Vec<ResearchMessageSourceInput> =
-                    serde_json::from_slice(&std::fs::read(path)?)?;
-                body["sources"] = serde_json::to_value(sources)?;
+            if !selected.is_empty() {
+                body["sources"] = serde_json::to_value(selected)?;
             }
             if let Some(to) = to {
                 body["recipient"] = to.into();
@@ -1088,6 +1267,55 @@ pub fn run_scoped(
             json,
             |decision| format!("{} · {}", field(decision, "id"), field(decision, "status")),
         ),
+        SessionCommand::Wait {
+            session_id,
+            json,
+            output,
+            after,
+        } => wait::finish(&api, &session_id, json, output, after.unwrap_or(0), None),
+        SessionCommand::Budget {
+            session_id,
+            max_steps,
+            max_total_tokens,
+            loop_max_steps,
+            command_id,
+            json,
+        } => {
+            let mut body = json!({});
+            for (key, value) in [
+                ("max_steps", max_steps),
+                ("max_total_tokens", max_total_tokens),
+                ("loop_max_steps", loop_max_steps),
+            ] {
+                if let Some(limit) = value {
+                    body[key] = limit.into();
+                }
+            }
+            let session = if body == json!({}) {
+                api.session(&session_id)?
+            } else {
+                api.command(&["sessions", &session_id, "budget"], body, command_id)?
+            };
+            let mut budget = session["budget"].clone();
+            if let Some(current) = session["loops"].as_array().and_then(|loops| {
+                loops
+                    .iter()
+                    .find(|item| item["id"] == session["current_loop"])
+            }) {
+                budget["loop_max_steps"] = current["max_steps"].clone();
+            }
+            print(&budget, json, |limits| {
+                let loop_limit = limits["loop_max_steps"]
+                    .as_u64()
+                    .map(|n| format!("\nCurrent loop limit: {n} steps"))
+                    .unwrap_or_default();
+                format!(
+                    "{}\n{}{loop_limit}",
+                    display::status(&session),
+                    display::usage(&session)
+                )
+            })
+        }
         SessionCommand::Watch {
             session_id,
             after,
@@ -1102,13 +1330,7 @@ pub fn run_scoped(
                 ..Default::default()
             };
             let snapshot = (once && !json)
-                .then(|| {
-                    api.request(
-                        &["sessions", &session_id],
-                        &[("view", "workspace".into())],
-                        None,
-                    )
-                })
+                .then(|| api.workspace(&session_id))
                 .transpose()?;
             let event_end = if once && json {
                 api.event_end(&session_id)?

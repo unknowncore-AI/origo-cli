@@ -367,9 +367,12 @@ class ResearchApplication:
                     self.wake(session_id)
                     return result
                 if len(parts) == 2 and method == "GET":
+                    from .core.execution_control import detail
+                    if query.get("view") == ["progress"]:
+                        from .views import progress
+                        return detail(service, progress(service, session_id))
                     if not read_only:
                         self.prepare_session_areas(service, session_id)
-                    from .core.execution_control import detail
                     return detail(service, session_view(service, session_id, view=query.get("view", ["full"])[0]))
                 if action == "runs" and method == "GET" and len(parts) == 3:
                     from .trace_history import page

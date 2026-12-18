@@ -163,12 +163,19 @@ struct Validated<T> {
     value: T,
 }
 
+pub(super) fn exclusive(path: &Path) -> Result<fs::File> {
+    let lock = crate::process::open_lock(path)?;
+    fs2::FileExt::lock_exclusive(&lock)?;
+    Ok(lock)
+}
+
 pub(super) fn installed<T: Serialize + DeserializeOwned>(
     state: &Path,
     definition: &EnvironmentConfig,
     workspace: &Path,
     confined: bool,
     reuse: bool,
+    acquire: impl FnOnce(&Path) -> Result<fs::File>,
     verify: impl FnOnce(&mut Materials) -> Result<T>,
 ) -> Result<T> {
     let reference = definition.reference()?;
@@ -183,9 +190,7 @@ pub(super) fn installed<T: Serialize + DeserializeOwned>(
     fs::create_dir_all(&directory)?;
     // Cold validation is shared only by this exact installed version. A hot
     // activation takes no lock and never waits for another environment.
-    let lock =
-        crate::process::open_lock(&directory.join(format!("{}.lock", reference.manifest_sha256)))?;
-    fs2::FileExt::lock_exclusive(&lock)?;
+    let _lock = acquire(&directory.join(format!("{}.lock", reference.manifest_sha256)))?;
     if reuse {
         if let Some(value) = cached() {
             return Ok(value);

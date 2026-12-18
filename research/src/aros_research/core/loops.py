@@ -18,11 +18,12 @@ def _agreed_delivery_sql(dialect):
         ORDER BY e.seq LIMIT 1)"""
 
 
-def _completed_loop(dialect):
+def _completed_loop(dialect, *, columns=None):
     from aros_research.storage.sql import json_int, json_text
     from aros_research.spirit.boundary import outcome_id_sql
-    return f"""SELECT c.id AS loop_id,t.id AS step_id,r.id AS run_id,review.result,
-        {_agreed_delivery_sql(dialect)} AS delivery_task
+    columns = columns or f"""c.id AS loop_id,t.id AS step_id,r.id AS run_id,review.result,
+        {_agreed_delivery_sql(dialect)} AS delivery_task"""
+    return f"""SELECT {columns}
         FROM research_sessions owner JOIN research_loops c ON c.id=owner.current_loop
         JOIN research_steps t ON t.loop_id=c.id AND t.status='committed'
         JOIN research_runs r ON r.step_id=t.id AND r.kind='spirit'
@@ -95,17 +96,25 @@ def handoff_candidates_sql(dialect):
 
 
 def handoff_pending_sql(dialect, *, reviews=None):
-    """The current saved plan is runnable; no history body or new queue is needed."""
+    return f"({handoff_status_sql(dialect, reviews=reviews)}='pending')"
+
+
+def handoff_status_sql(dialect, *, reviews=None):
+    """A saved next stage may still need more steps or tokens."""
     from aros_research.storage.sql import json_int, json_text
     next_task = json_text(dialect, "review.result", "next_loop", "task")
     human_seq = json_int(dialect, "review.result", "human_seq")
     known = json_int(dialect, "usage_run.usage", "known_total_tokens")
     total = json_int(dialect, "usage_run.usage", "total_tokens")
-    source = (f"""SELECT 1 FROM {reviews} review
+    state = f"""CASE WHEN (owner.max_steps IS NULL OR (SELECT COUNT(*) FROM research_steps used WHERE used.session_id=owner.id)<owner.max_steps)
+        AND (owner.max_total_tokens IS NULL OR (SELECT COALESCE(SUM(COALESCE({known},{total},0)),0)
+            FROM research_runs usage_run WHERE usage_run.session_id=owner.id)<owner.max_total_tokens)
+        THEN 'pending' ELSE 'budget_exhausted' END"""
+    source = (f"""SELECT {state} FROM {reviews} review
         JOIN research_sessions owner ON owner.id=review.session_id
         JOIN research_loops c ON c.id=review.loop_id WHERE owner.id=s.id"""
-        if reviews else _completed_loop(dialect) + " AND owner.id=s.id")
-    return f"""EXISTS({source}
+        if reviews else _completed_loop(dialect, columns=state) + " AND owner.id=s.id")
+    return f"""({source}
         AND owner.paused=0 AND owner.cancelled=0
         AND ({next_task} IS NOT NULL OR {_agreed_delivery_sql(dialect)} IS NOT NULL)
         AND NOT EXISTS(SELECT 1 FROM research_commands done WHERE done.id='delivery-handoff:' || c.id)
@@ -116,9 +125,7 @@ def handoff_pending_sql(dialect, *, reviews=None):
         AND NOT EXISTS(SELECT 1 FROM research_messages m LEFT JOIN research_replies q ON q.message_id=m.id
             WHERE m.session_id=owner.id AND m.actor='human' AND m.kind='communication'
                 AND m.seq>COALESCE({human_seq},0) AND q.message_id IS NULL)
-        AND (owner.max_steps IS NULL OR (SELECT COUNT(*) FROM research_steps used WHERE used.session_id=owner.id)<owner.max_steps)
-        AND (owner.max_total_tokens IS NULL OR (SELECT COALESCE(SUM(COALESCE({known},{total},0)),0)
-            FROM research_runs usage_run WHERE usage_run.session_id=owner.id)<owner.max_total_tokens))"""
+        LIMIT 1)"""
 
 
 def create(service, session, *, mode, max_steps, stage, task=None, delivery_task=None, handoff=None, initiator_run_id=None,

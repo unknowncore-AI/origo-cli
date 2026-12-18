@@ -1,5 +1,13 @@
 use super::{field, Value};
 
+pub(super) fn terminal_size() -> (u16, u16) {
+    let (width, height) = crossterm::terminal::size().unwrap_or_default();
+    (
+        if width == 0 { 80 } else { width },
+        if height == 0 { 24 } else { height },
+    )
+}
+
 pub(super) fn record(value: &Value, fields: &[&str]) -> String {
     fields
         .iter()
@@ -63,6 +71,10 @@ pub(super) fn actor(name: &str) -> &str {
 }
 
 pub(super) fn message(message: &Value) -> String {
+    render_message(message, false)
+}
+
+fn render_message(message: &Value, skip_goal: bool) -> String {
     let mut actor = actor(field(message, "actor")).to_owned();
     if field(message, "actor") == "human" {
         if let Some(human) = message["human_user_id"].as_str() {
@@ -73,6 +85,7 @@ pub(super) fn message(message: &Value) -> String {
         .as_array()
         .into_iter()
         .flatten()
+        .skip(usize::from(skip_goal))
         .filter_map(|block| match field(block, "type") {
             "text" => Some(plain(field(block, "text"))),
             "image" | "audio" | "file" => Some(format!(
@@ -101,11 +114,14 @@ pub(super) fn message(message: &Value) -> String {
             plain(field(&source["ref"], "version_id"))
         ));
     }
+    if skip_goal && content.is_empty() {
+        return String::new();
+    }
     format!("{}\n{}", plain(&actor), content.join("\n"))
 }
 
 pub(super) fn status(session: &Value) -> String {
-    let mut text = format!("{} · {}", field(session, "id"), status_label(session));
+    let mut text = format!("{} · {}", plain(field(session, "id")), progress(session));
     let control = &session["control"];
     if field(control, "status") == "rejected" {
         text.push_str("\nControl request failed");
@@ -115,6 +131,27 @@ pub(super) fn status(session: &Value) -> String {
         }
     }
     text
+}
+
+pub(super) fn progress(session: &Value) -> String {
+    let label = status_label(session);
+    let main = &session["main_run"];
+    let mut line = label.to_owned();
+    if session["loop_stage"] == "delivery" && session["loop_status"] == "active" {
+        line.push_str(" · Delivery");
+    }
+    if let Some(step) = main["step_number"].as_u64() {
+        line.push_str(&format!(" · Step {step}"));
+        if let Some(limit) = session["max_steps"].as_u64() {
+            line.push_str(&format!("/{limit}"));
+        }
+        if main["kind"] == "core" {
+            if let Some(phase) = main["phase"].as_str().filter(|p| !p.is_empty()) {
+                line.push_str(&format!(" · {}", plain(phase)));
+            }
+        }
+    }
+    line
 }
 
 fn status_label(session: &Value) -> &str {
@@ -187,6 +224,9 @@ fn status_label(session: &Value) -> &str {
         {
             return "Waiting for model recovery";
         }
+        if reason == "output_limit" {
+            return "Model stopped at its output limit";
+        }
         if status == "failed"
             || (matches!(status, "waiting" | "paused") && !main["error"].is_null())
         {
@@ -226,7 +266,12 @@ fn status_label(session: &Value) -> &str {
             };
         }
         if matches!(status, "pending_create" | "ready") {
-            return "Preparing research";
+            return match field(main, "kind") {
+                "core" if main["step_number"].is_number() => "Research in progress",
+                "spirit" if main["step_number"].is_number() => "Reviewing step",
+                "dialogue" => "Reply in progress",
+                _ => "Preparing research",
+            };
         }
         if status == "running" {
             return if session.get("current_loop").is_some_and(Value::is_null)
@@ -247,6 +292,15 @@ fn status_label(session: &Value) -> &str {
         }
     }
     match lifecycle {
+        "idle" | "completed" if session["handoff_status"] == "pending" => {
+            "Preparing the next stage"
+        }
+        "idle" | "completed" if session["handoff_status"] == "budget_exhausted" => {
+            "Next stage needs more budget"
+        }
+        "idle" if super::wait::outcome(session) == Some("completed") => {
+            "Research complete · Ready for your next message"
+        }
         "idle" => "Ready for your next message",
         "active" | "running" => "Research in progress",
         "paused" => "Research is paused",
@@ -301,38 +355,113 @@ pub(super) fn session(session: &Value) -> String {
     session_with_status(session, &status(session))
 }
 
-pub(super) fn session_with_status(session: &Value, status: &str) -> String {
-    let goal = plain(field(session, "goal"));
-    let title = session["title"]
+fn title(session: &Value) -> Option<&str> {
+    let title = field(session, "title").trim();
+    (!title.is_empty() && title != field(session, "id") && title != field(session, "goal").trim())
+        .then_some(title)
+}
+
+pub(super) fn results_directory(session: &Value) -> Option<String> {
+    session["session_directory"]
         .as_str()
-        .filter(|title| !title.trim().is_empty());
-    let mut text = match title {
-        Some(title) if title != goal => {
-            format!("{}\n{}\n\n{}", plain(title), status, goal)
+        .map(|dir| format!("{}/deliverables", dir.trim_end_matches('/')))
+}
+
+pub(super) fn usage(session: &Value) -> String {
+    let budget = &session["budget"];
+    let mut parts = Vec::new();
+    for (used, maximum, label) in [
+        ("steps_used", "max_steps", "Steps"),
+        ("known_tokens_used", "max_total_tokens", "Known tokens"),
+    ] {
+        if used == "steps_used" && session["main_run"]["step_number"].is_number() {
+            continue;
         }
-        _ => format!("{}\n{}", goal, status),
-    };
-    if let Some(id) = session["id"].as_str() {
-        text = format!("{}  ·  {}", plain(id), text);
+        if let Some(count) = budget[used].as_u64() {
+            let limit = budget[maximum].as_u64();
+            if used == "steps_used" && super::wait::outcome(session) == Some("completed") {
+                let cap = limit.map(|n| format!(" (limit {n})")).unwrap_or_default();
+                parts.push(format!("Steps used {count}{cap}"));
+            } else {
+                let cap = limit.map(|n| format!("/{n}")).unwrap_or_default();
+                parts.push(format!("{label} {count}{cap}"));
+            }
+        }
     }
+    parts.join(" · ")
+}
+
+pub(super) fn session_with_status(session: &Value, status: &str) -> String {
+    session_text(session, status, false)
+}
+
+pub(super) fn opening(session: &Value, status: &str) -> String {
+    session_text(session, status, true)
+}
+
+fn session_text(session: &Value, status: &str, recent: bool) -> String {
+    let goal = field(session, "goal").trim();
+    let mut text = status.to_owned();
     if session["archived"] == true {
         text.push_str("\nArchived");
     }
     if !session["deleted_at"].is_null() {
         text.push_str("\nIn research trash");
     }
+    if recent {
+        text.push_str(&format!("\n{}", subject(session)));
+    } else {
+        if let Some(title) = title(session) {
+            text.push_str(&format!("\n{}", plain(title)));
+        }
+        if !goal.is_empty() {
+            text.push_str(&format!("\n\n{}\n", plain(goal)));
+        }
+    }
+    let budget = usage(session);
+    if !budget.is_empty() {
+        text.push_str(&format!("\n{budget}"));
+    }
     if let Some(directory) = session["working_directory"].as_str() {
         text.push_str(&format!("\nWorking files: {}", plain(directory)));
     }
-    if let Some(path) = session["session_directory"].as_str() {
-        text.push_str(&format!(
-            "\nResults: {}/deliverables",
-            plain(path.trim_end_matches('/'))
-        ));
+    if let Some(path) = results_directory(session) {
+        text.push_str(&format!("\nResults: {}", plain(&path)));
     }
-    for item in session["conversation"].as_array().into_iter().flatten() {
-        text.push_str("\n\n");
-        text.push_str(&message(item));
+    let messages = session["conversation"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let start = if recent {
+        let last_reply = messages.iter().rposition(|m| m["actor"] != "human");
+        messages
+            .len()
+            .saturating_sub(3)
+            .min(last_reply.unwrap_or(usize::MAX))
+    } else {
+        0
+    };
+    for item in &messages[start..] {
+        if recent && item["kind"] == "original_goal" {
+            continue;
+        }
+        let first = &item["content"][0];
+        let repeated_goal = item["kind"] == "original_goal"
+            && item["actor"] == "human"
+            && first["type"] == "text"
+            && field(first, "text").trim() == goal;
+        let rendered = render_message(item, repeated_goal);
+        if !rendered.is_empty() {
+            text.push_str("\n\n");
+            text.push_str(&rendered);
+        }
+    }
+    if recent
+        && (session["conversation_has_more"] == true
+            || messages[..start]
+                .iter()
+                .any(|m| m["kind"] != "original_goal"))
+    {
+        text.push_str("\n\nUse /history for earlier messages.");
     }
     let pending = decisions(session);
     if !pending.is_empty() {
@@ -342,27 +471,39 @@ pub(super) fn session_with_status(session: &Value, status: &str) -> String {
     text
 }
 
+pub(super) fn subject(session: &Value) -> String {
+    let goal = field(session, "goal").trim();
+    let first = title(session).unwrap_or_else(|| {
+        goal.lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with('#'))
+            .or_else(|| goal.lines().next())
+            .unwrap_or_default()
+    });
+    let first = first.trim_start_matches("- ").trim_matches('*');
+    let mut chars = first.chars().filter(|c| !c.is_control());
+    let mut label = chars.by_ref().take(80).collect::<String>();
+    if chars.next().is_some() {
+        label.push('…');
+    }
+    label
+}
+
+// Keep redirected output tab-separated. In a terminal, wrap between the
+// session state and the subject instead of splitting the subject mid-word.
 pub(super) fn sessions(sessions: &Value) -> String {
+    use std::io::{self, IsTerminal};
+    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+    let columns = io::stdout()
+        .is_terminal()
+        .then(|| usize::from(terminal_size().0));
     let items = sessions
         .as_array()
         .or_else(|| sessions["items"].as_array())
         .into_iter()
         .flatten()
         .map(|session| {
-            let goal = plain(
-                session["title"]
-                    .as_str()
-                    .filter(|title| !title.trim().is_empty())
-                    .unwrap_or_else(|| field(session, "goal"))
-                    .lines()
-                    .find(|line| !line.trim().is_empty())
-                    .unwrap_or_default()
-                    .trim(),
-            );
-            let mut short: String = goal.chars().take(80).collect();
-            if goal.chars().count() > 80 {
-                short.push('…');
-            }
             let visibility = if !session["deleted_at"].is_null() {
                 " · trash"
             } else if session["archived"] == true {
@@ -370,13 +511,34 @@ pub(super) fn sessions(sessions: &Value) -> String {
             } else {
                 ""
             };
-            format!(
-                "{}\t{}{}\t{}",
-                field(session, "id"),
-                status_label(session),
-                visibility,
-                short
-            )
+            let id = field(session, "id");
+            let state = progress(session);
+            let title = subject(session);
+            let Some(width) = columns else {
+                return format!("{id}\t{state}{visibility}\t{title}");
+            };
+            let heading = format!("{id}  {state}{visibility}");
+            if title.is_empty() {
+                return heading;
+            }
+            if heading.width() + title.width() + 3 <= width {
+                return format!("{heading}   {title}");
+            }
+            let mut text = format!("{heading}\n  ");
+            if title.width() + 2 <= width {
+                text.push_str(&title);
+            } else {
+                let mut remaining = width.saturating_sub(3);
+                for ch in title.chars() {
+                    let Some(left) = remaining.checked_sub(ch.width().unwrap_or(0)) else {
+                        break;
+                    };
+                    text.push(ch);
+                    remaining = left;
+                }
+                text.push('…');
+            }
+            text
         })
         .collect::<Vec<_>>();
     if items.is_empty() {

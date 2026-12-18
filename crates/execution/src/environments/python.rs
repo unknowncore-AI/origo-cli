@@ -183,7 +183,7 @@ pub(super) fn verify_scoped(
     probe: impl FnOnce(Vec<String>) -> Result<()>,
 ) -> Result<ExecutionEnvironmentBinding> {
     let installed =
-        validation::installed(&executor.state_root, definition, executor.workspace.root(), confined, reuse, |materials| {
+        validation::installed(&executor.state_root, definition, executor.workspace.root(), confined, reuse, validation::exclusive, |materials| {
             let installed = verify_materials(definition, executor, confined, materials)?;
             probe(installed.probe_command()?)?;
             Ok(installed)
@@ -191,7 +191,7 @@ pub(super) fn verify_scoped(
     Ok(installed.binding)
 }
 
-fn verify_materials(
+pub(super) fn verify_materials(
     definition: &EnvironmentConfig,
     executor: &LocalExecutor,
     confined: bool,

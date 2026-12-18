@@ -3200,6 +3200,7 @@ class CreateResearchSession(TypedDict):
     instructions: NotRequired[str]
     tools: NotRequired[list[ToolSpec]]
     sources: NotRequired[list[ResearchMessageSourceInput]]
+    briefing_references: NotRequired[list[str]]
     briefing_files: NotRequired[list[str]]
     context_policy: NotRequired[SessionContextPolicy]
     session_id: NotRequired[str]

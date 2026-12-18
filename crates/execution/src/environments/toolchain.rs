@@ -180,7 +180,7 @@ fn validated_installation(
     confined: bool,
     reuse: bool,
 ) -> Result<Installed> {
-    validation::installed(&executor.state_root, definition, executor.workspace.root(), confined, reuse, |materials| {
+    validation::installed(&executor.state_root, definition, executor.workspace.root(), confined, reuse, validation::exclusive, |materials| {
         let installed = load(definition, executor, confined, materials)?;
         for executable in installed.manifest.executables.values() {
             let path = installed_path(&installed.root, &executable.path, false)?;

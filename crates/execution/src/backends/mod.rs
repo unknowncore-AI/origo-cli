@@ -25,7 +25,24 @@ use std::{fs, io, path::{Path, PathBuf}, thread, time::Duration};
 pub(crate) struct Admission {
     _capacity: fs::File,
     pub slot: usize,
+    pub activation_lock: Option<fs::File>,
     _resources: Option<crate::resources::ResourceLease>,
+}
+
+fn try_exclusive(file: &fs::File) -> Result<bool> {
+    match FileExt::try_lock_exclusive(file) {
+        Ok(()) => Ok(true),
+        Err(error) if crate::platform::lock_is_contended(&error) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn wait_for_activation(lock: fs::File, dir: &Path) -> Result<()> {
+    let cancel = dir.join("cancel");
+    while !cancel.exists() && !crate::job_control::pause_requested(dir)? && !try_exclusive(&lock)? {
+        thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
 }
 
 fn concurrency() -> usize {
@@ -453,26 +470,57 @@ impl LocalExecutor {
     ) -> Result<Option<Admission>> {
         if request.environment_ref.is_some() && !dir.join("cancel").exists() {
             crate::job_control::await_admission(dir, receipt)?;
-            self.prepare_python(b, request, dir)?;
+            if let Some(slot) = self.prepare_python(b, request, dir, receipt)? {
+                return Ok(Some(slot));
+            }
+            if receipt.status == ExecutionStatus::Cancelled {
+                return Ok(None);
+            }
         }
+        self.reserve_capacity(b, request, dir, receipt, None)
+    }
+
+    pub(crate) fn reserve_capacity(
+        &self,
+        b: &BackendConfig,
+        request: &ExecutionRequest,
+        dir: &Path,
+        receipt: &mut ExecutionReceipt,
+        activation_path: Option<&Path>,
+    ) -> Result<Option<Admission>> {
         let resources = self.resource_ticket(b, request, dir)?;
         let slots = self.state_root.join("capacity").join(b.id());
         fs::create_dir_all(&slots)?;
-        let acquire_slot = || -> Result<Option<(fs::File, usize)>> {
+        let acquire_slot = || -> Result<Option<Admission>> {
             for index in 0..b.max_concurrent() {
                 let slot = open_lock(&slots.join(format!("{index}.lock")))?;
-                match FileExt::try_lock_exclusive(&slot) {
-                    Ok(()) => {
-                        if matches!(b, BackendConfig::Container { .. })
-                            && container::slot_active(b, &self.state_root, index)?
-                        {
-                            continue;
-                        }
-                        return Ok(Some((slot, index)));
-                    }
-                    Err(error) if crate::platform::lock_is_contended(&error) => (),
-                    Err(error) => return Err(error.into()),
+                if !try_exclusive(&slot)? {
+                    continue;
                 }
+                if matches!(b, BackendConfig::Container { .. })
+                    && container::slot_active(b, &self.state_root, index)?
+                {
+                    continue;
+                }
+                let activation_lock = if let Some(path) = activation_path {
+                    let lock = open_lock(path)?;
+                    if !try_exclusive(&lock)? {
+                        drop(slot);
+                        if let Some(ticket) = &resources {
+                            ticket.while_blocked(|| wait_for_activation(lock, dir))?;
+                        }
+                        return Ok(None);
+                    }
+                    Some(lock)
+                } else {
+                    None
+                };
+                return Ok(Some(Admission {
+                    _capacity: slot,
+                    slot: index,
+                    activation_lock,
+                    _resources: None,
+                }));
             }
             Ok(None)
         };
@@ -497,16 +545,11 @@ impl LocalExecutor {
                 ));
             }
         };
-        if let Some((slot, index)) = capacity {
-            Ok(Some(Admission {
-                _capacity: slot,
-                slot: index,
-                _resources: resources,
-            }))
+        if let Some(mut admission) = capacity {
+            admission._resources = resources;
+            Ok(Some(admission))
         } else {
-            receipt.status = ExecutionStatus::Cancelled;
-            receipt.completed_at = Some(now());
-            storage::write_json(&dir.join("receipt.json"), receipt)?;
+            crate::job_control::cancel_before_start(dir, receipt)?;
             Ok(None)
         }
     }
@@ -538,7 +581,7 @@ impl LocalExecutor {
         self.apply_resource_environment(&b, &mut r, receipt);
         match &b {
             BackendConfig::Local { .. } => {
-                crate::process::supervise(&r, &self.workspace, cwd, dir, receipt, None, self.process_owner.as_deref())
+                crate::process::supervise(&r, &self.workspace, cwd, dir, receipt, crate::process::ProcessMode::Local, self.process_owner.as_deref())
             }
             BackendConfig::Container { .. } => {
                 container::run(self, &b, &r, cwd, dir, receipt, admission.slot)

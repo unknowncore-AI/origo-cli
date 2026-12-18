@@ -112,6 +112,20 @@ def conversation_outline(service, session_id, *, before=None, limit=80):
             "next_before": items[0]["seq"] if items else before}
 
 
+def progress(service, session_id):
+    """Read current work without loading the conversation or past runs."""
+    from .core.status import activity
+    with read_snapshot(service.db):
+        row = service.store.one("""SELECT id,scope,current_loop,goal_revision,max_steps
+            FROM research_sessions WHERE id=:id""", {"id": session_id})
+        if row is None:
+            raise KeyError(session_id)
+        session = decode(row, "scope")
+        session["status"] = service._status(session_id)
+        session.update(activity(service, [session_id])[session_id])
+        return session
+
+
 def session_view(service, session_id, *, view="full"):
     if view not in {"full", "workspace"}:
         raise ValueError("Session view must be full or workspace")

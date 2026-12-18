@@ -721,22 +721,32 @@ pub(crate) fn now() -> String {
         .expect("UTC timestamp is representable")
 }
 
+pub(crate) enum ProcessMode<'a> {
+    Local,
+    Container(&'a crate::BackendConfig),
+    Preparation { scratch: &'a Path },
+}
+
 pub(crate) fn supervise(
     request: &ExecutionRequest,
     workspace: &Workspace,
     cwd: &Path,
     directory: &Path,
     receipt: &mut ExecutionReceipt,
-    container: Option<&crate::BackendConfig>,
+    mode: ProcessMode<'_>,
     owner: Option<&crate::process_owner::ProcessOwner>,
 ) -> Result<()> {
+    let cancel = directory.join("cancel");
+    let (container, directory) = match mode {
+        ProcessMode::Local => (None, directory),
+        ProcessMode::Container(backend) => (Some(backend), directory),
+        ProcessMode::Preparation { scratch } => (None, scratch),
+    };
     // Container create/environment preparation can finish after Pause arrived.
     // Its attach/start command must still wait before launching native work.
     crate::job_control::await_admission(directory, receipt)?;
-    if directory.join("cancel").exists() {
-        receipt.status = ExecutionStatus::Cancelled;
-        receipt.completed_at = Some(now());
-        return storage::write_json(&directory.join("receipt.json"), receipt);
+    if cancel.exists() {
+        return crate::job_control::cancel_before_start(directory, receipt);
     }
     let root = workspace.root();
     let mut request = if container.is_none() { crate::write_scope::prepare_request(workspace, request)? } else { request.clone() };
@@ -802,13 +812,13 @@ pub(crate) fn supervise(
                     Some(owner) => owner.suspend(pause, |paused| process.suspend(paused)),
                     None => process.suspend(pause),
                 }
-            }, stopping.is_some() || directory.join("cancel").exists())?;
+            }, stopping.is_some() || cancel.exists())?;
         } else if let Some(backend) = container {
             let current = receipt.clone();
-            suspension.update(directory, receipt, |pause| crate::backends::container::suspend(backend, &current, pause), stopping.is_some() || directory.join("cancel").exists())?;
+            suspension.update(directory, receipt, |pause| crate::backends::container::suspend(backend, &current, pause), stopping.is_some() || cancel.exists())?;
         }
         if stopping.is_none() {
-            let cause = if directory.join("cancel").exists() {
+            let cause = if cancel.exists() {
                 Some(ExecutionStatus::Cancelled)
             } else if crate::runtime_limit::expired(directory, suspension.running_elapsed(started.elapsed()), &mut timeout)? {
                 Some(ExecutionStatus::TimedOut)

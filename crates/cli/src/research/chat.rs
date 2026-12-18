@@ -5,6 +5,7 @@ mod actions;
 use actions::{Action, Actions, Completion};
 mod console;
 mod outbox;
+mod views;
 use super::{display, field, number, reply, ChatArgs, Cursor, ResearchApi, Result, Value};
 use console::{Console, Input};
 use outbox::Outbox;
@@ -19,9 +20,21 @@ use std::{
 };
 use uuid::Uuid;
 
-const HELP: &str = "Enter sends a message. Research continues while you talk.\n/status  /retry (current reply)  /start  /pause  /resume  /cancel\n/answer <decision-id> <text>  /retry-send [id]  /pending  /discard-send <id>  /help  /exit\nOptional recipient: /to Agent1|Agent2|Agent3|Agent4|SessionSpirit|all.\n/exit or Ctrl-C leaves the session running. Alt-Enter inserts a line break.";
+const HELP: &str = "Study      /study  /goal  /status  /budget  /steps [count]  /decisions
+Files      /files [directory]  /results [directory]
+Chat       /history [before]  /answer <id> <text>  /to <recipient>
+Research   /start [steps]  /pause  /resume  /cancel  /retry-step
+Delivery   /retry (reply)  /pending  /retry-send [id]  /discard-send <id>
+Recipients Agent1, Agent2, Agent3, Agent4, SessionSpirit or all
+
+Panel      Tab focus   F2 study   F3 files   F4 results   Esc return\nReading    PgUp / PgDn scroll   End follow   Ctrl+B sidebar\nType / for commands. Use ↑↓ to select, Tab to complete or Esc to close.\nEnter sends. Alt+Enter adds a line.
+Use // to send a leading slash. /exit or Ctrl+C detaches.";
+
+pub(super) use console::Home;
 
 enum Observation {
+    Workspace(Value),
+    Status(String),
     Text(Vec<String>),
     Error(String),
     Delta {
@@ -76,7 +89,7 @@ impl Pending {
 }
 
 pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> Result<()> {
-    let snapshot = api.session(&args.session)?;
+    let snapshot = api.workspace(&args.session)?;
     let outbox = Outbox::open(&api, &snapshot, state)?;
     let status = api.conversation_status(&snapshot);
     let cursor = Cursor {
@@ -91,7 +104,37 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
     let signal = stop.clone();
     let poll_api = api.clone();
     let session_id = args.session.clone();
-    let initial = snapshot.clone();
+    let status_line = views::status_line(&snapshot, &status);
+    let mut last_status = status_line.clone();
+    let mut console = Console::open()?;
+    let prefix = api
+        .shared
+        .as_ref()
+        .map(|route| route.command_prefix())
+        .unwrap_or_else(|| "origo".into());
+    let resume = format!(
+        "{prefix} resume --session {}",
+        display::plain(&args.session)
+    );
+    let full = !args.inline && console.workspace(&api, &snapshot, &resume)?;
+    console.status(status_line);
+    if !full {
+        console.opening(&display::opening(&snapshot, &status))?;
+        console.write(&format!(
+            "Type / for commands  ·  /exit to detach\nReturn with {resume}"
+        ))?;
+    } else {
+        if let Some((_, details)) = status.split_once('\n') {
+            console.write(details)?;
+        }
+        if snapshot["archived"] == true {
+            console.write("Archived")?;
+        }
+        if !snapshot["deleted_at"].is_null() {
+            console.write("In research trash")?;
+        }
+    }
+    let initial = snapshot;
     let poller = Poller {
         stop,
         thread: thread::spawn(move || {
@@ -108,9 +151,35 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
                             .iter()
                             .filter_map(|message| streams.message(message))
                             .collect();
-                        lines.extend(update.lines);
+                        for line in update.lines {
+                            if full && line == next.status {
+                                if let Some((_, detail)) = line.split_once('\n') {
+                                    lines.push(detail.to_owned());
+                                }
+                            } else {
+                                lines.push(line);
+                            }
+                        }
+                        let mut refresh = !last_error.is_empty();
                         if let Some(snapshot) = &update.snapshot {
                             streams.observe(snapshot);
+                            let status = views::status_line(snapshot, &next.status);
+                            refresh |= last_status != status;
+                            last_status = status;
+                        }
+                        if full {
+                            if let Some(snapshot) = update.snapshot {
+                                if updates.send(Observation::Workspace(snapshot)).is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        if refresh
+                            && updates
+                                .send(Observation::Status(last_status.clone()))
+                                .is_err()
+                        {
+                            break;
                         }
                         if !last_error.is_empty() {
                             lines.insert(0, "Conversation updates resumed.".into());
@@ -124,6 +193,12 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
                     Err(error) => {
                         let message = error.to_string();
                         if message != last_error {
+                            if updates
+                                .send(Observation::Status("Reconnecting…".into()))
+                                .is_err()
+                            {
+                                break;
+                            }
                             if updates
                                 .send(Observation::Error(reply::observation_error(error.as_ref())))
                                 .is_err()
@@ -140,12 +215,6 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
             }
         }),
     };
-    let mut console = Console::open()?;
-    console.write(&display::session_with_status(&snapshot, &status))?;
-    console.write(&format!(
-        "/help  ·  /exit to detach  ·  Return with origo chat --session {}",
-        display::plain(&args.session)
-    ))?;
     let mut recipient = args.to;
     let mut actions = Actions::start(api.clone(), args.session.clone(), outbox.clone());
     let mut pending = outbox.pending()?;
@@ -154,8 +223,10 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
     }
     let mut closing = false;
     loop {
-        for update in receiver.try_iter() {
+        for update in receiver.try_iter().take(64) {
             match update {
+                Observation::Workspace(snapshot) => console.update(&snapshot),
+                Observation::Status(text) => console.status(text),
                 Observation::Text(lines) => {
                     for text in lines {
                         console.write(&text)?;
@@ -169,11 +240,13 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
         for completed in actions.receiver.try_iter().collect::<Vec<_>>() {
             actions.outstanding -= 1;
             match completed {
-                Completion::Text(text) => console.write(&text)?,
+                Completion::Text(text) => console.inspect(&text)?,
                 Completion::Sent(request, value) => {
                     pending.retain(|old| old.body["command_id"] != request.body["command_id"]);
                     if request.reply.is_some() {
                         console.write("Continuing the current reply.")?;
+                    } else if request.path.first().is_some_and(|part| part == "decisions") {
+                        console.write(&format!("Answer recorded for {}.", field(&value, "id")))?;
                     } else if request.path.last().is_some_and(|part| part != "messages") {
                         console.write(&display::status(&value))?;
                     }
@@ -210,11 +283,11 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
             .map(|name| format!("You → {name}"))
             .unwrap_or_else(|| "You".into());
         let prompt = if actions.outstanding > 0 {
-            format!("{label} (sending)> ")
+            format!(" {label} (sending) › ")
         } else {
-            format!("{label}> ")
+            format!(" {label} › ")
         };
-        let line = match console.input(&prompt)? {
+        let line = match console.read(&prompt)? {
             Input::Waiting => continue,
             Input::Exit => {
                 closing = true;
@@ -222,6 +295,11 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
             }
             Input::Line(line) if line.trim().is_empty() => continue,
             Input::Line(line) => line,
+        };
+        let line = if line.starts_with('/') && !line.starts_with("//") {
+            line.trim_end()
+        } else {
+            line.as_str()
         };
         if line == "/exit" || line == "/quit" {
             closing = true;
@@ -231,7 +309,7 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
             continue;
         }
         if line == "/help" {
-            console.write(HELP)?;
+            console.inspect(HELP)?;
             continue;
         }
         if let Some(to) = line.strip_prefix("/to ") {
@@ -246,9 +324,19 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
             }
             continue;
         }
-        if line == "/status" {
-            actions.submit(Action::Status)?;
+        if console.panel(line) {
             continue;
+        }
+        match views::View::parse(line) {
+            Ok(Some(view)) => {
+                actions.submit(Action::Inspect(view))?;
+                continue;
+            }
+            Err(error) => {
+                console.write(&error.to_string())?;
+                continue;
+            }
+            Ok(None) => (),
         }
         if line == "/pending" {
             pending = outbox.pending()?;
@@ -283,7 +371,7 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
             }
             continue;
         }
-        if matches!(line.as_str(), "/retry" | "/retry-reply") {
+        if matches!(line, "/retry" | "/retry-reply") {
             pending = outbox.pending()?;
             actions.submit(Action::Retry(
                 pending
@@ -311,7 +399,7 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
                 }
             }
         } else {
-            match command(&args.session, &line, recipient.as_deref()) {
+            match command(&args.session, line, recipient.as_deref()) {
                 Ok(request) => request,
                 Err(error) => {
                     console.write(&error.to_string())?;
@@ -321,17 +409,20 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
         };
         actions.submit(Action::Send(request))?;
     }
+    console.detach()?;
     let retained = outbox.pending()?;
     if !retained.is_empty() {
         console.write(&format!("{} unconfirmed commands saved locally. Reopen this conversation and use /pending or /retry-send.", retained.len()))?;
     }
     drop(poller);
-    console.write("Detached. Research remains in its current state.")?;
+    if !full {
+        console.write("Detached. Research remains in its current state.")?;
+    }
     Ok(())
 }
 
 fn command(session: &str, line: &str, recipient: Option<&str>) -> Result<Pending> {
-    let (command, argument) = line.split_once(' ').unwrap_or((line, ""));
+    let (command, argument) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
     match command {
         "/pause" | "/resume" | "/cancel" | "/retry-step" if argument.trim().is_empty() => {
             let action = if command == "/retry-step" {
@@ -369,11 +460,16 @@ fn command(session: &str, line: &str, recipient: Option<&str>) -> Result<Pending
             ))
         }
         _ if line.starts_with('/') && !line.starts_with("//") => Err(
-            "Unknown command. Use /help, or begin with // to send text starting with a slash."
+            "Unknown command. Use /help or type // to send a literal slash, e.g. //srv/data."
                 .into(),
         ),
         _ => {
-            let mut body = json!({"text":line.strip_prefix("//").map(|text| format!("/{text}")).unwrap_or_else(|| line.to_owned())});
+            let text = if line.starts_with("//") {
+                &line[1..]
+            } else {
+                line
+            };
+            let mut body = json!({"text":text});
             if let Some(to) = recipient {
                 body["recipient"] = to.into();
             }

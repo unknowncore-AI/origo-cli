@@ -1,5 +1,6 @@
 //! Product commands over the research service's existing JSON projections.
 //! Session/Loop/Step decisions and state transitions remain in that service.
+mod briefing;
 mod chat;
 mod context_policy;
 mod display;
@@ -18,6 +19,7 @@ mod scope;
 mod shared;
 mod spirit_memory;
 mod wait;
+pub use briefing::GoalInput;
 pub use dreaming::DreamingArgs;
 pub use explanations::ExplanationCommand;
 pub use extensions::ExtensionCommand;
@@ -30,7 +32,7 @@ pub use routing::{RouteArgs, SharedProjectRoute};
 
 use crate::{checked, endpoint, id};
 use aros_protocol::{
-    HostCapabilities, ModelConfig, ModelConnection, ResearchMessageSourceInput,
+    HostCapabilities, ModelConfig, ModelConnection,
     ResearchModelDefaults, Scope,
 };
 use clap::{Args, Subcommand};
@@ -47,9 +49,8 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 #[derive(Args, Default)]
 pub struct Goal {
-    /// Research goal, or '-' to read it from standard input.
-    #[arg(value_parser = clap::builder::NonEmptyStringValueParser::new())]
-    goal: String,
+    #[command(flatten)]
+    input: GoalInput,
     /// Saved account from origo models connect.
     #[arg(long, conflicts_with = "model_file")]
     connection: Option<String>,
@@ -80,9 +81,6 @@ pub struct Goal {
     /// Read additional instructions from a file.
     #[arg(long)]
     instructions_file: Option<PathBuf>,
-    /// Exact Knowledge source refs and scopes to attach to the original goal.
-    #[arg(long)]
-    sources_file: Option<PathBuf>,
     /// Reuse this ID when retrying the same request.
     #[arg(long)]
     command_id: Option<String>,
@@ -92,9 +90,9 @@ pub struct Goal {
 }
 
 impl Goal {
-    pub fn prompt(goal: Option<String>, json: bool) -> Self {
+    pub fn prompt(input: GoalInput, json: bool) -> Self {
         Self {
-            goal: goal.unwrap_or_default(),
+            input,
             user: std::env::var("ORIGO_USER_ID").ok(),
             workspace: std::env::var("ORIGO_WORKSPACE_ID").ok(),
             json,
@@ -127,7 +125,7 @@ pub struct ListArgs {
 
 #[derive(Subcommand)]
 pub enum SessionCommand {
-    /// Create a session, optionally starting research with --start.
+    /// Create a session from a goal or --goal-file, optionally starting with --start.
     Create {
         #[command(flatten)]
         task: Goal,
@@ -215,7 +213,7 @@ pub enum SessionCommand {
         session_id: String,
         #[arg(required_unless_present = "sources_file")]
         text: Option<String>,
-        /// JSON array of exact Knowledge source refs and their owner scopes.
+        /// Attach a Knowledge or Universe selection, or an array of source references.
         #[arg(long)]
         sources_file: Option<PathBuf>,
         #[arg(long, value_parser = ["Agent1", "Agent2", "Agent3", "Agent4", "SessionSpirit"])]
@@ -736,11 +734,11 @@ fn select_model(
     }
 }
 
-fn create_session(api: &ResearchApi, task: Goal, start: bool) -> Result<Value> {
+fn create_session(api: &ResearchApi, task: Goal, start: bool, interactive: bool) -> Result<Value> {
     let client = &api.client;
     let base = &api.base;
     let Goal {
-        goal,
+        input,
         connection,
         model: selected_model,
         model_file,
@@ -751,11 +749,13 @@ fn create_session(api: &ResearchApi, task: Goal, start: bool) -> Result<Value> {
         max_steps,
         max_total_tokens,
         instructions_file,
-        sources_file,
         command_id,
         json: _,
     } = task;
-    let goal = input_text(goal)?;
+    let (goal, materials, sources) = input.read()?;
+    if interactive && connection.is_none() && model_file.is_none() {
+        crate::models::setup(client, base)?;
+    }
     let scope = scope::ScopeArgs {
         user,
         workspace,
@@ -822,13 +822,16 @@ fn create_session(api: &ResearchApi, task: Goal, start: bool) -> Result<Value> {
     if let Some(path) = instructions_file {
         body["instructions"] = std::fs::read_to_string(path)?.into();
     }
-    if let Some(path) = sources_file {
-        let sources: Vec<ResearchMessageSourceInput> =
-            serde_json::from_slice(&std::fs::read(path)?)?;
+    if !sources.is_empty() {
         body["sources"] = serde_json::to_value(sources)?;
     }
     // Omit tools so the research service adds its registered research tools.
+    materials.attach(&mut body);
     let mut session = api.command(&["sessions"], body, Some(command_id.clone()))?;
+    materials.upload(api, &session).map_err(|error| format!(
+        "Session {} could not load its materials. {error}\nRepeat the request with --command-id {command_id} to continue.",
+        field(&session, "id")
+    ))?;
     if start {
         let session_id = field(&session, "id").to_owned();
         let start_id = format!("{command_id}:start");
@@ -853,30 +856,20 @@ pub fn launch(
     wait: bool,
 ) -> Result<()> {
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal() && !task.json;
-    if interactive && task.goal.is_empty() {
-        eprintln!("Origo CLI  ·  Preview");
-    }
-    if interactive && task.goal != "-" && task.connection.is_none() && task.model_file.is_none() {
-        crate::models::setup(client, base)?;
-    }
-    if task.goal.is_empty() {
-        if io::stdin().is_terminal() && !interactive {
-            return Err("Specify a goal or pipe one to standard input.".into());
-        }
+    if !task.input.has_goal() {
         if interactive {
-            eprint!("Research goal: ");
-            io::stderr().flush()?;
-            io::stdin().read_line(&mut task.goal)?;
-            task.goal = task.goal.trim().to_string();
-        } else {
-            task.goal = "-".into();
+            eprintln!("Origo CLI  ·  Preview");
+            let Some(goal) = chat::read_goal()? else { return Ok(()) };
+            task.input.goal = Some(goal);
+        } else if !io::stdin().is_terminal() {
+            task.input.goal = Some("-".into());
             task.json = true;
         }
     }
     let api = ResearchApi::new(client, base);
-    let attach = interactive && task.goal != "-";
+    let attach = interactive && task.input.goal.as_deref() != Some("-");
     let json = task.json;
-    let session = create_session(&api, task, true)?;
+    let session = create_session(&api, task, true, attach)?;
     if wait {
         return wait::finish(&api, field(&session, "id"), json);
     }
@@ -978,7 +971,7 @@ pub fn run_scoped(
         }
         SessionCommand::Create { task, start } => {
             let json = task.json;
-            let session = create_session(&api, task, start)?;
+            let session = create_session(&api, task, start, false)?;
             print(&session, json, display::session)
         }
         SessionCommand::List(ListArgs {
@@ -1124,9 +1117,7 @@ pub fn run_scoped(
             let text = text.map(input_text).transpose()?.unwrap_or_default();
             let mut body = json!({"text":text});
             if let Some(path) = sources_file {
-                let sources: Vec<ResearchMessageSourceInput> =
-                    serde_json::from_slice(&std::fs::read(path)?)?;
-                body["sources"] = serde_json::to_value(sources)?;
+                body["sources"] = serde_json::to_value(briefing::sources(path)?)?;
             }
             if let Some(to) = to {
                 body["recipient"] = to.into();

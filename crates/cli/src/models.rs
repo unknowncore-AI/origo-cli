@@ -341,7 +341,7 @@ fn connect(client: &Client, base: &reqwest::Url, args: ConnectArgs, show_next: b
         return Ok(());
     }
     println!(
-        "Start research: origo run \"Your research question\" --connection {}",
+        "origo run --goal-file goal.md --connection {}",
         if connection.model.model.is_empty() {
             format!("{} --model MODEL_ID", connection.connection_id)
         } else {

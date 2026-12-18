@@ -21,6 +21,19 @@ use uuid::Uuid;
 
 const HELP: &str = "Enter sends a message. Research continues while you talk.\n/status  /retry (current reply)  /start  /pause  /resume  /cancel\n/answer <decision-id> <text>  /retry-send [id]  /pending  /discard-send <id>  /help  /exit\nOptional recipient: /to Agent1|Agent2|Agent3|Agent4|SessionSpirit|all.\n/exit or Ctrl-C leaves the session running. Alt-Enter inserts a line break.";
 
+pub(super) fn read_goal() -> Result<Option<String>> {
+    eprintln!("Paste your brief or type a goal. Alt+Enter adds a line. Enter submits.");
+    let mut console = Console::open()?;
+    loop {
+        match console.input("Research goal: ")? {
+            Input::Waiting => (),
+            Input::Exit => return Ok(None),
+            Input::Line(text) if text.trim().is_empty() => (),
+            Input::Line(text) => return Ok(Some(text)),
+        }
+    }
+}
+
 enum Observation {
     Text(Vec<String>),
     Error(String),

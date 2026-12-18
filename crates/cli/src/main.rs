@@ -26,7 +26,7 @@ mod universe;
 #[command(
     name = "origo",
     display_name = "Origo CLI",
-    about = "Origo CLI  ·  Preview\n\n  origo             Start a conversation\n  origo \"question\"  Start research on a goal\n  origo resume      Return to your latest session\n  origo status      See progress and results\n  origo sessions    List your sessions\n  origo update      Update the local installation",
+    about = "Origo CLI  ·  Preview\n\n  origo             Enter a research goal\n  origo \"question\"  Start research on a goal\n  origo --goal-file goal.md\n  origo resume      Return to your latest session\n  origo status      See progress and results\n  origo sessions    List your sessions\n  origo update      Update the local installation",
     override_usage = "origo [OPTIONS] [GOAL]\n       origo [OPTIONS] <COMMAND>",
     version
 )]
@@ -40,14 +40,13 @@ struct Args {
     /// Read the service token from a file or set ORIGO_TOKEN.
     #[arg(long, env = "ORIGO_TOKEN_FILE", global = true)]
     token_file: Option<PathBuf>,
-    /// Research question. Use 'run' for model, budget and project options.
-    #[arg(value_name = "GOAL", value_parser = clap::builder::NonEmptyStringValueParser::new())]
-    goal: Option<String>,
+    #[command(flatten)]
+    input: research::GoalInput,
     /// Wait for the result.
-    #[arg(long)]
+    #[arg(long, id = "prompt_wait")]
     wait: bool,
     /// Print the session as JSON.
-    #[arg(long)]
+    #[arg(long, id = "prompt_json")]
     json: bool,
     #[command(flatten, next_help_heading = "Shared projects")]
     route: research::RouteArgs,
@@ -295,7 +294,7 @@ fn update() -> Result<(), Box<dyn Error>> {
 fn run() -> Result<(), Box<dyn Error>> {
     service::prepare_cli_stdio()?;
     let args = Args::parse();
-    if args.command.is_some() && (args.goal.is_some() || args.wait || args.json) {
+    if args.command.is_some() && (args.input.specified() || args.wait || args.json) {
         return Err(
             "Specify a goal or a command. Put command options after the command name.".into(),
         );
@@ -305,7 +304,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         Some(Command::Update) => return update(),
         Some(command) => command,
         None => Command::Run {
-            goal: research::Goal::prompt(args.goal, args.json),
+            goal: research::Goal::prompt(args.input, args.json),
             wait: args.wait,
         },
     };

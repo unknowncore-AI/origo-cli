@@ -418,12 +418,12 @@ pub(super) fn session_with_status(session: &Value, status: &str) -> String {
 }
 
 pub(super) fn subject(session: &Value) -> String {
-    let first = title(session)
-        .unwrap_or_else(|| field(session, "goal"))
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or_default()
-        .trim();
+    let goal = field(session, "goal").trim();
+    let first = title(session).unwrap_or_else(|| {
+        goal.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with('#'))
+            .or_else(|| goal.lines().next()).unwrap_or_default()
+    });
+    let first = first.trim_start_matches("- ").trim_matches('*');
     let mut chars = first.chars().filter(|c| !c.is_control());
     let mut label = chars.by_ref().take(80).collect::<String>();
     if chars.next().is_some() {

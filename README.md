@@ -131,7 +131,7 @@ origo --goal-file goal.md --print > conclusion.md
 origo run --goal-file goal.md --wait --json
 ```
 
-`--jsonl` writes a session record with `id` immediately, then one record per event, then a result. Save the last processed `event.seq`. If the connection drops, the CLI prints a command to continue from the last event it wrote. After a disconnect, read only the remaining events from the same study.
+`--jsonl` writes a session record with `id` immediately, then one record per event, then a result. Save the last processed `event.seq`. If the connection drops, the CLI prints a command to continue from the last event it wrote. Reconnecting at the last event returns no more events. The result record still describes the current state of the study.
 
 ```bash
 origo session wait "$ID" --jsonl --after "$SEQ"
@@ -151,7 +151,7 @@ Run `origo service status` to locate your workspace. Sessions and settings live 
 
 Run `origo update` to check the published Linux packages, including updates within this preview. If the service is running, let active work finish and run `origo service down` before installing. Sessions and model connections stay in the data directory.
 
-If your build predates `origo update`, repeat the [install command](#install) using the same method.
+Early builds only compared version numbers. If `origo update` is missing or reports “up to date” but F2–F4 are unavailable in a full-screen session, repeat the [install command](#install) with your original installation method and prefix.
 
 ## Build from source
 

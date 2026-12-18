@@ -160,6 +160,15 @@ impl Browser {
         true
     }
 
+    fn openable(&self) -> Option<&DirectoryEntry> {
+        if self.pending.is_some() {
+            return None;
+        }
+        self.page
+            .entry()
+            .filter(|entry| matches!(entry.kind, EntryKind::Directory | EntryKind::File))
+    }
+
     pub(super) fn key(&mut self, key: KeyEvent) -> bool {
         if key
             .modifiers
@@ -180,22 +189,20 @@ impl Browser {
                 if let Some(page) = self.parents.pop() {
                     self.pending = None;
                     self.page = page;
+                    self.refresh();
                 }
                 return true;
             }
             KeyCode::Enter => {
-                if let Some(entry) = self.page.entry() {
-                    if matches!(entry.kind, EntryKind::Directory | EntryKind::File) {
-                        let path = if self.page.path.is_empty() {
-                            name(entry).to_owned()
-                        } else {
-                            format!("{}/{}", self.page.path, name(entry))
-                        };
-                        let child = Page::new(path, entry.kind == EntryKind::File);
-                        self.parents.push(std::mem::replace(&mut self.page, child));
-                        self.pending = None;
-                        self.refresh();
-                    }
+                if let Some(entry) = self.openable() {
+                    let path = if self.page.path.is_empty() {
+                        name(entry).to_owned()
+                    } else {
+                        format!("{}/{}", self.page.path, name(entry))
+                    };
+                    let child = Page::new(path, entry.kind == EntryKind::File);
+                    self.parents.push(std::mem::replace(&mut self.page, child));
+                    self.refresh();
                 }
                 return true;
             }
@@ -300,9 +307,10 @@ impl Browser {
             } else {
                 "⌫ back  "
             };
-            let open = match self.page.entry().map(|e| e.kind) {
-                Some(EntryKind::Directory | EntryKind::File) => "Enter open  ",
-                _ => "",
+            let open = if self.openable().is_some() {
+                "Enter open  "
+            } else {
+                ""
             };
             let keys = format!("{open}{back}{action}");
             let footer = if counter.is_empty() || counter.width() + keys.width() + 2 > width {
@@ -341,5 +349,47 @@ fn entry_row(entry: &DirectoryEntry, width: usize, selected: bool) -> String {
         paint(Tone::Accent, label)
     } else {
         format!("{label}{gap}{}", paint(Tone::Muted, clip(&detail, width)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(names: &[&str]) -> Content {
+        Content::Folder(DirectoryListing {
+            entries: names
+                .iter()
+                .map(|path| DirectoryEntry {
+                    path: path.to_string(),
+                    kind: EntryKind::File,
+                    size_bytes: 1,
+                })
+                .collect(),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn refreshing_a_directory_keeps_the_selection_but_cannot_open_a_stale_row() {
+        let (send, receive) = mpsc::channel();
+        let mut browser = Browser {
+            files: None,
+            parents: Vec::new(),
+            page: Page {
+                content: folder(&["report.txt"]),
+                ..Page::new(String::new(), false)
+            },
+            pending: Some(receive),
+            height: 10,
+        };
+        assert!(browser.key(KeyCode::Enter.into()));
+        assert!(browser.parents.is_empty());
+        assert!(browser.openable().is_none());
+
+        send.send(folder(&["new.txt", "report.txt"])).unwrap();
+        assert!(browser.poll());
+        assert_eq!(browser.page.position, 1);
+        assert_eq!(browser.openable().unwrap().path, "report.txt");
     }
 }

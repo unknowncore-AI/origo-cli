@@ -67,10 +67,15 @@ def control_view(command):
 def activity(service, session_ids):
     if not session_ids:
         return {}
+    from .loops import handoff_status_sql
     values = {f"session_{index}": ident for index, ident in enumerate(session_ids)}
     placeholders = ",".join(f":{name}" for name in values)
     dialect = service.db.dialect
     rows = service.store.all(f"""SELECT s.id,s.current_loop,
+        active_loop.status AS loop_status,active_loop.stage AS loop_stage,
+        active_loop.goal_revision AS loop_goal_revision,
+        CASE WHEN active_loop.status='completed' THEN {handoff_status_sql(dialect)} END AS handoff_status,
+        step.ordinal AS step_number,step.phase AS step_phase,
         c.command_id,{json_text(dialect, 'c.payload', 'action')} AS action,
         c.state AS control_state,c.created_at AS requested_at,c.error AS control_error,
         r.id AS run_id,r.actor,r.kind,r.status,r.revision,
@@ -80,15 +85,21 @@ def activity(service, session_ids):
         (SELECT error FROM research_outbox o WHERE o.run_id=r.id AND o.state='pending'
             AND o.error IS NOT NULL ORDER BY o.seq LIMIT 1) AS delivery_error
         FROM research_sessions s
+        LEFT JOIN research_loops active_loop ON active_loop.id=s.current_loop
         LEFT JOIN research_outbox c ON c.command_id=(SELECT command_id FROM research_outbox
             WHERE session_id=s.id AND operation='domain_control' ORDER BY seq DESC LIMIT 1)
         LEFT JOIN research_runs r ON r.id=(SELECT id FROM research_runs
             WHERE session_id=s.id AND consumed=0 AND kind IN ('core','spirit','dialogue','branch')
             ORDER BY CASE WHEN status IN ('completed','failed','cancelled') THEN 1 ELSE 0 END,
                 created_at DESC,id DESC LIMIT 1)
+        LEFT JOIN research_steps step ON step.id=r.step_id AND step.loop_id=s.current_loop
         LEFT JOIN research_runs review ON r.id IS NULL AND review.id=({waiting_review_sql(dialect)})
         WHERE s.id IN ({placeholders})""", values)
-    result = {row["id"]: {"control": control_view(row), "main_run": None if row["run_id"] is None else {
+    result = {row["id"]: {
+        "loop_status": row["loop_status"], "loop_stage": row["loop_stage"],
+        "loop_goal_revision": row["loop_goal_revision"], "handoff_status": row["handoff_status"],
+        "control": control_view(row), "main_run": None if row["run_id"] is None else {
+        "step_number": row["step_number"], "phase": row["step_phase"],
         "id": row["run_id"], "actor": row["actor"], "kind": row["kind"], "status": row["status"],
         "revision": row["revision"], "waiting_reason": row["waiting_reason"],
         "error": json.loads(row["run_error"]) if row["run_error"] is not None else None,

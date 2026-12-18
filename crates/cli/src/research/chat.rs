@@ -143,7 +143,7 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
     let mut console = Console::open()?;
     console.write(&display::session_with_status(&snapshot, &status))?;
     console.write(&format!(
-        "/help  ·  /exit to detach  ·  Return with origo chat --session {}",
+        "/help  ·  /exit to detach  ·  Return with origo resume --session {}",
         display::plain(&args.session)
     ))?;
     let mut recipient = args.to;

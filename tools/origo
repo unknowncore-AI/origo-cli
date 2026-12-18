@@ -2,7 +2,7 @@
 set -euo pipefail
 
 source "$(dirname "$(readlink -f "$0")")/../install.sh"
-if [[ ! -x $native ]] || [[ $("$native" --version) != "Origo CLI $release" && ${1:-} != service ]]; then
+if [[ ! -x $native || ( ! -f $root/install.sh && ${1:-} != service ) ]]; then
     install_origo --npm >&2
 fi
 exec "$native" "$@"

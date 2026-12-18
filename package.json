@@ -10,6 +10,11 @@
     "origo": "tools/origo"
   },
   "files": [
+    "bin",
+    "examples",
+    "wheels",
+    "tokenizer-cache",
+    "notices",
     "install.sh",
     "tools/origo"
   ],

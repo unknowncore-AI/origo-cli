@@ -7,6 +7,8 @@ prefix=${PREFIX:-"$HOME/.local"}
 root="$prefix/share/origo-cli"
 entry="$prefix/bin/origo"
 native="$root/bin/origo"
+bundle=${BASH_SOURCE[0]:-}
+if [[ -n $bundle ]]; then bundle=$(dirname "$(readlink -f "$bundle")"); fi
 
 install_origo() (
     mode=${1:-download}
@@ -30,19 +32,19 @@ install_origo() (
 
     case "$mode" in
         --from-source)
-            cd "$(dirname "$0")"
+            cd "$bundle"
             cargo build --release --locked --bins
             binaries="${CARGO_TARGET_DIR:-target}/release"
             packages=(./contracts/generated/python ./extensions ./research)
             ;;
         --npm|download|--local)
-            if [[ $mode == --local ]]; then
-                cd "$(dirname "$0")"
+            if [[ -n $bundle && -d $bundle/wheels ]]; then
+                cd "$bundle"
             else
                 url="https://github.com/unknowncore-AI/origo-cli/releases/download/v$release"
                 echo "Downloading Origo CLI $release" >&2
-                curl -fsSL "$url/origo-cli-linux-$platform.tar.gz" | tar -xz -C "$stage"
-                cd "$stage/origo-cli-linux-$platform"
+                curl -fsSL "$url/origo-linux-x64.tgz" | tar -xz -C "$stage"
+                cd "$stage/package"
             fi
             binaries=bin
             packages=(wheels/aros_protocol-*.whl wheels/aros_extensions-*.whl wheels/aros_research-*.whl)
@@ -52,10 +54,15 @@ install_origo() (
 
     next="$stage/runtime"
     mkdir -p "$next/bin" "$next/python/tokenizer-cache"
+    install -m 755 install.sh "$next/install.sh"
     for tool in origo aros-host aros-execution-supervisor aros-universe; do
         install -m 755 "$binaries/$tool" "$next/bin/$tool"
     done
-    "$next/bin/origo" --version
+    if [[ $mode == --npm ]]; then
+        "$next/bin/origo" --version >/dev/null
+    else
+        "$next/bin/origo" --version
+    fi
     "$next/bin/aros-host" --help >/dev/null
     if ! command -v uv >/dev/null; then
         curl -fsSL "https://github.com/astral-sh/uv/releases/latest/download/uv-$platform-unknown-linux-musl.tar.gz" |
@@ -85,9 +92,19 @@ install_origo() (
 )
 
 if [[ -z ${BASH_SOURCE[0]:-} ]]; then
-    install_origo download
+    install_origo "${1:-download}"
 elif [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-    if [[ $# == 0 && -d $(dirname "$0")/wheels ]]; then
+    if [[ ${1:-} == --update ]]; then
+        prefix=$(dirname "$(dirname "$bundle")")
+        mode=--npm
+        if [[ $prefix/bin/origo -ef $bundle/bin/origo ]]; then mode=download; fi
+        latest=$(curl -fsSL https://raw.githubusercontent.com/unknowncore-AI/origo-cli/main/install.sh)
+        if grep -Fxq "release=$release" <<<"$latest"; then
+            echo "Origo CLI $release is up to date."
+        else
+            PREFIX="$prefix" bash -s -- "$mode" <<<"$latest"
+        fi
+    elif [[ $# == 0 && -d $bundle/wheels ]]; then
         install_origo --local
     else
         install_origo "$@"

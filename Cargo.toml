@@ -3,5 +3,8 @@ members = ["crates/*", "universe"]
 exclude = ["universe/vendor/hayagriva"]
 resolver = "2"
 
+[patch.crates-io]
+hayagriva = { path = "universe/vendor/hayagriva" }
+
 [profile.release]
 strip = "debuginfo"

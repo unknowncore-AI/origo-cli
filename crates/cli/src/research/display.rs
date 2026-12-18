@@ -105,7 +105,7 @@ pub(super) fn message(message: &Value) -> String {
 }
 
 pub(super) fn status(session: &Value) -> String {
-    let mut text = format!("{} · {}", field(session, "id"), status_label(session));
+    let mut text = format!("{} · {}", plain(field(session, "id")), progress(session));
     let control = &session["control"];
     if field(control, "status") == "rejected" {
         text.push_str("\nControl request failed");
@@ -115,6 +115,27 @@ pub(super) fn status(session: &Value) -> String {
         }
     }
     text
+}
+
+fn progress(session: &Value) -> String {
+    let label = status_label(session);
+    let main = &session["main_run"];
+    let mut line = label.to_owned();
+    if session["loop_stage"] == "delivery" && session["loop_status"] == "active" {
+        line.push_str(" · Delivery");
+    }
+    if let Some(step) = main["step_number"].as_u64() {
+        line.push_str(&format!(" · Step {step}"));
+        if let Some(limit) = session["max_steps"].as_u64() {
+            line.push_str(&format!("/{limit}"));
+        }
+        if main["kind"] == "core" {
+            if let Some(phase) = main["phase"].as_str().filter(|p| !p.is_empty()) {
+                line.push_str(&format!(" · {}", plain(phase)));
+            }
+        }
+    }
+    line
 }
 
 fn status_label(session: &Value) -> &str {
@@ -226,7 +247,12 @@ fn status_label(session: &Value) -> &str {
             };
         }
         if matches!(status, "pending_create" | "ready") {
-            return "Preparing research";
+            return match field(main, "kind") {
+                "core" if main["step_number"].is_number() => "Research in progress",
+                "spirit" if main["step_number"].is_number() => "Reviewing step",
+                "dialogue" => "Reply in progress",
+                _ => "Preparing research",
+            };
         }
         if status == "running" {
             return if session.get("current_loop").is_some_and(Value::is_null)
@@ -247,6 +273,15 @@ fn status_label(session: &Value) -> &str {
         }
     }
     match lifecycle {
+        "idle" | "completed" if session["handoff_status"] == "pending" => {
+            "Preparing the next stage"
+        }
+        "idle" | "completed" if session["handoff_status"] == "budget_exhausted" => {
+            "Next stage needs more budget"
+        }
+        "idle" if super::wait::outcome(session) == Some("completed") => {
+            "Research complete · Ready for your next message"
+        }
         "idle" => "Ready for your next message",
         "active" | "running" => "Research in progress",
         "paused" => "Research is paused",
@@ -301,36 +336,76 @@ pub(super) fn session(session: &Value) -> String {
     session_with_status(session, &status(session))
 }
 
-pub(super) fn session_with_status(session: &Value, status: &str) -> String {
-    let goal = plain(field(session, "goal"));
-    let title = session["title"]
+fn title(session: &Value) -> Option<&str> {
+    let title = field(session, "title").trim();
+    (!title.is_empty() && title != field(session, "id") && title != field(session, "goal").trim())
+        .then_some(title)
+}
+
+pub(super) fn results_directory(session: &Value) -> Option<String> {
+    session["session_directory"]
         .as_str()
-        .filter(|title| !title.trim().is_empty());
-    let mut text = match title {
-        Some(title) if title != goal => {
-            format!("{}\n{}\n\n{}", plain(title), status, goal)
+        .map(|dir| format!("{}/deliverables", dir.trim_end_matches('/')))
+}
+
+pub(super) fn usage(session: &Value) -> String {
+    let budget = &session["budget"];
+    let mut parts = Vec::new();
+    for (used, maximum, label) in [
+        ("steps_used", "max_steps", "Steps"),
+        ("known_tokens_used", "max_total_tokens", "Known tokens"),
+    ] {
+        if used == "steps_used" && session["main_run"]["step_number"].is_number() {
+            continue;
         }
-        _ => format!("{}\n{}", goal, status),
-    };
-    if let Some(id) = session["id"].as_str() {
-        text = format!("{}  ·  {}", plain(id), text);
+        if let Some(count) = budget[used].as_u64() {
+            let limit = budget[maximum]
+                .as_u64()
+                .map(|n| format!("/{n}"))
+                .unwrap_or_default();
+            parts.push(format!("{label} {count}{limit}"));
+        }
     }
+    parts.join(" · ")
+}
+
+pub(super) fn session_with_status(session: &Value, status: &str) -> String {
+    let goal = field(session, "goal").trim();
+    let mut text = status.to_owned();
     if session["archived"] == true {
         text.push_str("\nArchived");
     }
     if !session["deleted_at"].is_null() {
         text.push_str("\nIn research trash");
     }
+    if let Some(title) = title(session) {
+        text.push_str(&format!("\n{}", plain(title)));
+    }
+    if !goal.is_empty() {
+        text.push_str(&format!("\n\n{}\n", plain(goal)));
+    }
+    let budget = usage(session);
+    if !budget.is_empty() {
+        text.push_str(&format!("\n{budget}"));
+    }
     if let Some(directory) = session["working_directory"].as_str() {
         text.push_str(&format!("\nWorking files: {}", plain(directory)));
     }
-    if let Some(path) = session["session_directory"].as_str() {
-        text.push_str(&format!(
-            "\nResults: {}/deliverables",
-            plain(path.trim_end_matches('/'))
-        ));
+    if let Some(path) = results_directory(session) {
+        text.push_str(&format!("\nResults: {}", plain(&path)));
     }
     for item in session["conversation"].as_array().into_iter().flatten() {
+        if item["kind"] == "original_goal"
+            && item["actor"] == "human"
+            && item["sources"].as_array().is_none_or(Vec::is_empty)
+            && item["content"].as_array().is_some_and(|blocks| {
+                blocks.len() == 1
+                    && blocks[0]["type"] == "text"
+                    && field(&blocks[0], "text").trim() == goal
+            })
+        {
+            continue;
+        }
         text.push_str("\n\n");
         text.push_str(&message(item));
     }
@@ -342,6 +417,21 @@ pub(super) fn session_with_status(session: &Value, status: &str) -> String {
     text
 }
 
+pub(super) fn subject(session: &Value) -> String {
+    let first = title(session)
+        .unwrap_or_else(|| field(session, "goal"))
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default()
+        .trim();
+    let mut chars = first.chars().filter(|c| !c.is_control());
+    let mut label = chars.by_ref().take(80).collect::<String>();
+    if chars.next().is_some() {
+        label.push('…');
+    }
+    label
+}
+
 pub(super) fn sessions(sessions: &Value) -> String {
     let items = sessions
         .as_array()
@@ -349,20 +439,6 @@ pub(super) fn sessions(sessions: &Value) -> String {
         .into_iter()
         .flatten()
         .map(|session| {
-            let goal = plain(
-                session["title"]
-                    .as_str()
-                    .filter(|title| !title.trim().is_empty())
-                    .unwrap_or_else(|| field(session, "goal"))
-                    .lines()
-                    .find(|line| !line.trim().is_empty())
-                    .unwrap_or_default()
-                    .trim(),
-            );
-            let mut short: String = goal.chars().take(80).collect();
-            if goal.chars().count() > 80 {
-                short.push('…');
-            }
             let visibility = if !session["deleted_at"].is_null() {
                 " · trash"
             } else if session["archived"] == true {
@@ -373,9 +449,9 @@ pub(super) fn sessions(sessions: &Value) -> String {
             format!(
                 "{}\t{}{}\t{}",
                 field(session, "id"),
-                status_label(session),
+                progress(session),
                 visibility,
-                short
+                subject(session)
             )
         })
         .collect::<Vec<_>>();

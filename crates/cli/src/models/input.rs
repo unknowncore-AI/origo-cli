@@ -56,3 +56,64 @@ pub(super) fn secret(prompt: &str) -> Result<String> {
         }
     }
 }
+
+pub(super) fn provider(catalog: &super::ModelProviderCatalog) -> Result<String> {
+    let mut ids: Vec<_> = catalog.profiles.iter().map(|p| p.id.as_str()).collect();
+    ids.push("custom");
+    ids.sort_unstable();
+    let width = ids.iter().map(|s| s.len()).max().unwrap_or(0) + 6;
+    let columns = (usize::from(terminal::size().map_or(80, |s| s.0)) / width).clamp(1, 4);
+    eprintln!("\nConnect a model\n");
+    for (row, group) in ids.chunks(columns).enumerate() {
+        let line: String = group
+            .iter()
+            .enumerate()
+            .map(|(column, id)| {
+                let n = row * columns + column + 1;
+                format!("{n:>2}. {id:<pad$}", pad = width - 4)
+            })
+            .collect();
+        eprintln!("{}", line.trim_end());
+    }
+    eprintln!("\nChoose a number or ID. Use custom for your own gateway or model server.");
+    loop {
+        let value = line("Provider: ")?;
+        if let Some(id) = value
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|n| ids.get(n))
+        {
+            return Ok(id.to_string());
+        }
+        if let Some(id) = ids.iter().find(|id| id.eq_ignore_ascii_case(&value)) {
+            return Ok(id.to_string());
+        }
+        eprintln!("Choose a provider from the list above.");
+    }
+}
+
+pub(super) fn model(choices: &[(String, Option<String>)], manual: bool) -> Result<String> {
+    if manual || choices.is_empty() {
+        return line(if manual {
+            "Deployed model name: "
+        } else {
+            "Model ID: "
+        });
+    }
+    for (i, (id, label)) in choices.iter().enumerate() {
+        let name = label
+            .as_ref()
+            .map(|text| format!(" · {text}"))
+            .unwrap_or_default();
+        eprintln!("{:>3}. {id}{name}", i + 1);
+    }
+    let value = line("Model (number or ID): ")?;
+    Ok(value
+        .parse::<usize>()
+        .ok()
+        .and_then(|n| n.checked_sub(1))
+        .and_then(|n| choices.get(n))
+        .map(|item| item.0.clone())
+        .unwrap_or(value))
+}

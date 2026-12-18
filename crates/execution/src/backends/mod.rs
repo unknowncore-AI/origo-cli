@@ -453,8 +453,23 @@ impl LocalExecutor {
     ) -> Result<Option<Admission>> {
         if request.environment_ref.is_some() && !dir.join("cancel").exists() {
             crate::job_control::await_admission(dir, receipt)?;
-            self.prepare_python(b, request, dir)?;
+            if let Some(slot) = self.prepare_python(b, request, dir, receipt)? {
+                return Ok(Some(slot));
+            }
+            if receipt.status == ExecutionStatus::Cancelled {
+                return Ok(None);
+            }
         }
+        self.reserve_capacity(b, request, dir, receipt)
+    }
+
+    pub(crate) fn reserve_capacity(
+        &self,
+        b: &BackendConfig,
+        request: &ExecutionRequest,
+        dir: &Path,
+        receipt: &mut ExecutionReceipt,
+    ) -> Result<Option<Admission>> {
         let resources = self.resource_ticket(b, request, dir)?;
         let slots = self.state_root.join("capacity").join(b.id());
         fs::create_dir_all(&slots)?;

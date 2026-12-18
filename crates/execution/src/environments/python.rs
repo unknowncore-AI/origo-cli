@@ -191,7 +191,7 @@ pub(super) fn verify_scoped(
     Ok(installed.binding)
 }
 
-fn verify_materials(
+pub(super) fn verify_materials(
     definition: &EnvironmentConfig,
     executor: &LocalExecutor,
     confined: bool,

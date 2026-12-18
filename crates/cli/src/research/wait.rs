@@ -1,5 +1,7 @@
-use super::{display, field, json, print, Duration, ResearchApi, Result, Value};
-use std::io::{self, IsTerminal};
+use super::{
+    display, field, json, number, print, Cursor, Duration, Output, ResearchApi, Result, Value,
+};
+use std::io::{self, IsTerminal, Write};
 
 // A session outlives its work. A completed research loop can still have a
 // scheduled handoff to another loop, including writing the final report.
@@ -42,37 +44,169 @@ pub(super) fn outcome(session: &Value) -> Option<&'static str> {
         _ => match field(main, "waiting_reason") {
             "human" => Some("needs_input"),
             "human_pause" => Some("paused"),
-            "configuration" | "model_error" | "model_limit" | "recovery_confirmation" => {
-                Some("needs_attention")
-            }
+            "configuration"
+            | "model_error"
+            | "model_limit"
+            | "output_limit"
+            | "recovery_confirmation" => Some("needs_attention"),
             _ => None,
         },
     }
 }
 
-pub(super) fn finish(api: &ResearchApi, id: &str, json: bool) -> Result<()> {
+fn closing_message(messages: &Value, step: &Value) -> Option<String> {
+    // Follow-up dialogue may have arrived after the final step.
+    let step_id = step["id"].as_str()?;
+    let messages = messages.as_array()?;
+    let message = messages
+        .iter()
+        .rev()
+        .find(|m| m["step_id"] == step_id && m["kind"] == "response" && m["actor"] != "human")?;
+    let text = message["content"]
+        .as_array()?
+        .iter()
+        .filter(|b| b["type"] == "text")
+        .filter_map(|b| b["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!text.trim().is_empty()).then_some(text)
+}
+
+fn answer(api: &ResearchApi, session: &Value, step: &Value) -> Result<Option<String>> {
+    let mut text = closing_message(&session["conversation"], step);
+    // A study can have an arbitrarily long discussion after it finished.
+    let mut before = session["conversation_before"].as_u64();
+    while text.is_none() && step["id"].is_string() {
+        let Some(seq) = before else { break };
+        let page = api.request(
+            &["sessions", field(session, "id"), "messages"],
+            &[("before", seq.to_string()), ("limit", "80".into())],
+            None,
+        )?;
+        text = closing_message(&page["items"], step);
+        before = page["next_before"].as_u64().filter(|n| *n < seq);
+    }
+    Ok(text)
+}
+
+fn summary(api: &ResearchApi, session: &Value) -> Result<Value> {
+    let decisions = session["decisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["status"] == "pending")
+        .collect::<Vec<_>>();
+    let main = &session["main_run"];
+    let result = outcome(session).unwrap_or("in_progress");
+    let step = session["steps"]
+        .as_array()
+        .and_then(|steps| {
+            steps
+                .iter()
+                .rev()
+                .find(|s| s["loop_id"] == session["current_loop"] && s["status"] == "committed")
+        })
+        .unwrap_or(&Value::Null);
+    let answer = if result == "completed" {
+        answer(api, session, step)?
+    } else {
+        None
+    };
+    let active = !main["step_number"].is_null();
+    Ok(json!({
+        "id": session["id"], "outcome": result,
+        "session_status": session["status"], "loop_status": session["loop_status"],
+        "loop_id": session["current_loop"], "budget": session["budget"],
+        "stage": session["loop_stage"], "handoff_status": session["handoff_status"],
+        "step": if active { &main["step_number"] } else { &step["ordinal"] },
+        "phase": if active { &main["phase"] } else { &step["phase"] },
+        "actor": main["actor"], "waiting_reason": main["waiting_reason"],
+        "last_event_seq": session["last_event_seq"], "last_message_seq": super::last_message_seq(session),
+        "results_directory": display::results_directory(session),
+        "pending_decisions": decisions, "answer": answer
+    }))
+}
+
+fn line(value: &Value) -> Result<()> {
+    let mut out = io::stdout().lock();
+    writeln!(out, "{value}")?;
+    out.flush()?;
+    Ok(())
+}
+
+pub(super) fn finish(
+    api: &ResearchApi,
+    id: &str,
+    json: bool,
+    output: Output,
+    after: u64,
+) -> Result<()> {
+    let mut cursor = Cursor {
+        events: after,
+        ..Default::default()
+    };
     let mut previous = String::new();
+    if output.jsonl {
+        line(&json!({"type":"session","id":id,"after":after}))?;
+    }
     let (session, result) = loop {
         let progress = api
             .request(&["sessions", id], &[("view", "progress".into())], None)
             .map_err(|e| format!("{e}\nResume waiting with origo session wait {id}"))?;
-        if outcome(&progress).is_some() {
-            // A new goal may have arrived between the compact read and the result.
-            let session = api.session(id)?;
-            if let Some(result) = outcome(&session) {
-                break (session, result);
+        // A new goal may have arrived between the compact read and the result.
+        let stopped = if outcome(&progress).is_some() {
+            let snapshot = api.workspace(id)?;
+            outcome(&snapshot).map(|result| (snapshot, result))
+        } else {
+            None
+        };
+        if output.jsonl {
+            // Bound the final page by the same snapshot as the result.
+            let end = match &stopped {
+                Some((s, _)) => number(s, "last_event_seq")?,
+                None => u64::MAX,
+            };
+            while cursor.events < end {
+                api.event_page(id, &mut cursor, end, |event| {
+                    line(&json!({"type":"event","event":event}))
+                })?;
+                if !cursor.more_events || stopped.is_none() {
+                    break;
+                }
             }
         }
-        if !json && io::stderr().is_terminal() {
-            let line = display::status(&progress);
-            if line != previous {
-                eprintln!("{line}");
-                previous = line;
+        if let Some(done) = stopped {
+            break done;
+        }
+        if cursor.more_events {
+            continue;
+        }
+        if !json && !output.jsonl && io::stderr().is_terminal() {
+            let status = display::status(&progress);
+            if status != previous {
+                eprintln!("{status}");
+                previous = status;
             }
         }
         std::thread::sleep(Duration::from_secs(1));
     };
-    report(api, &session, json, true)?;
+    if output.jsonl {
+        let mut data = summary(api, &session)?;
+        data["type"] = json!("result");
+        line(&data)?;
+    } else if output.print {
+        if result == "completed" {
+            let data = summary(api, &session)?;
+            let text = data["answer"].as_str().ok_or_else(|| {
+                format!(
+                "No closing text was recorded for this study. Inspect origo session history {id}."
+            )
+            })?;
+            writeln!(io::stdout().lock(), "{}", display::plain(text))?;
+        }
+    } else {
+        report(api, &session, json, true)?;
+    }
     if result != "completed" {
         let action = match result {
             "budget_exhausted" => format!("View limits with origo session budget {id}"),
@@ -80,7 +214,7 @@ pub(super) fn finish(api: &ResearchApi, id: &str, json: bool) -> Result<()> {
             "needs_input" => format!("Answer in origo chat --session {id}"),
             _ => format!("Inspect with origo session show {id}"),
         };
-        let prefix = if json {
+        let prefix = if json || output.jsonl || output.print {
             format!("{}\n", display::status(&session))
         } else {
             String::new()
@@ -97,22 +231,7 @@ pub(super) fn report(
     conversation: bool,
 ) -> Result<()> {
     if json {
-        let decisions = session["decisions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|d| d["status"] == "pending")
-            .collect::<Vec<_>>();
-        let summary = json!({
-            "id": session["id"], "outcome": outcome(session).unwrap_or("in_progress"),
-            "session_status": session["status"], "loop_status": session["loop_status"],
-            "loop_id": session["current_loop"], "budget": session["budget"],
-            "stage": session["loop_stage"], "handoff_status": session["handoff_status"], "step": session["main_run"]["step_number"],
-            "phase": session["main_run"]["phase"],
-            "results_directory": display::results_directory(session),
-            "pending_decisions": decisions
-        });
-        return print(&summary, true, |_| String::new());
+        return print(&summary(api, session)?, true, |_| String::new());
     }
     print(session, false, |s| {
         let status = api.conversation_status(s);

@@ -3,7 +3,7 @@ set -eu
 
 cd "$(dirname "$0")/.."
 python=${PYTHON:-python3}
-name="origo-linux-x64.tgz"
+name="origo-cli-linux-x64.tgz"
 [[ $(uname -m) == x86_64 && $(uname -s) == Linux ]] || { echo "Build this package on Linux x86-64." >&2; exit 1; }
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT

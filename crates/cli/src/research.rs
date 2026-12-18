@@ -12,6 +12,7 @@ mod history;
 mod knowledge;
 mod lifecycle;
 mod memory;
+mod picker;
 mod projects;
 mod reply;
 mod routing;
@@ -19,7 +20,7 @@ mod scope;
 mod shared;
 mod spirit_memory;
 mod wait;
-pub use briefing::GoalInput;
+use briefing::GoalInput;
 pub use dreaming::DreamingArgs;
 pub use explanations::ExplanationCommand;
 pub use extensions::ExtensionCommand;
@@ -31,10 +32,7 @@ pub use projects::ProjectArgs;
 pub use routing::{RouteArgs, SharedProjectRoute};
 
 use crate::{checked, endpoint, id};
-use aros_protocol::{
-    HostCapabilities, ModelConfig, ModelConnection,
-    ResearchModelDefaults, Scope,
-};
+use aros_protocol::{HostCapabilities, ModelConfig, ModelConnection, ResearchModelDefaults, Scope};
 use clap::{Args, Subcommand};
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
@@ -58,16 +56,16 @@ pub struct Goal {
     #[arg(long, conflicts_with = "model_file")]
     model: Option<String>,
     /// Explicit ModelConfig JSON. Shared creation uses this owner's configuration.
-    #[arg(long, conflicts_with = "connection")]
+    #[arg(long, conflicts_with_all = ["connection", "model"])]
     model_file: Option<PathBuf>,
     /// User who owns the session.
-    #[arg(long, env = "ORIGO_USER_ID")]
+    #[arg(long = "user", id = "goal_user", env = "ORIGO_USER_ID")]
     user: Option<String>,
     /// Workspace ID for the session.
-    #[arg(long, env = "ORIGO_WORKSPACE_ID")]
+    #[arg(long = "workspace", id = "goal_workspace", env = "ORIGO_WORKSPACE_ID")]
     workspace: Option<String>,
     /// Link the session to this project.
-    #[arg(long)]
+    #[arg(long = "project", id = "goal_project")]
     project: Option<String>,
     /// Choose the kind of work.
     #[arg(long, default_value = "discovery", value_parser = ["discovery", "coding", "writing"])]
@@ -85,21 +83,29 @@ pub struct Goal {
     #[arg(long)]
     command_id: Option<String>,
     /// Print the submitted session as JSON, or the result when waiting.
-    #[arg(long)]
+    #[arg(long = "json", id = "goal_json")]
     json: bool,
 }
 
-impl Goal {
-    pub fn prompt(input: GoalInput, json: bool) -> Self {
-        Self {
-            input,
-            user: std::env::var("ORIGO_USER_ID").ok(),
-            workspace: std::env::var("ORIGO_WORKSPACE_ID").ok(),
-            json,
-            mode: "discovery".into(),
-            ..Default::default()
-        }
-    }
+#[derive(Args)]
+pub struct Start {
+    #[command(flatten)]
+    goal: Goal,
+    /// Wait through research and any scheduled report.
+    #[arg(long)]
+    wait: bool,
+    #[command(flatten)]
+    output: Output,
+}
+
+#[derive(Args)]
+pub struct Output {
+    /// Follow the session as JSON Lines until it stops.
+    #[arg(long, conflicts_with_all = ["goal_json", "print"])]
+    jsonl: bool,
+    /// Wait and print only the completed study's closing message.
+    #[arg(short = 'p', long, conflicts_with = "goal_json")]
+    print: bool,
 }
 
 #[derive(Args)]
@@ -154,8 +160,13 @@ pub enum SessionCommand {
     Wait {
         session_id: String,
         /// Print the outcome, budget, and results directory as one JSON object.
-        #[arg(long)]
+        #[arg(long = "json", id = "goal_json")]
         json: bool,
+        #[command(flatten)]
+        output: Output,
+        /// Skip research events through this sequence number.
+        #[arg(long, requires = "jsonl")]
+        after: Option<u64>,
     },
     /// Show or change total limits for an existing session.
     Budget {
@@ -213,9 +224,9 @@ pub enum SessionCommand {
         session_id: String,
         #[arg(required_unless_present = "sources_file")]
         text: Option<String>,
-        /// Attach a Knowledge or Universe selection, or an array of source references.
+        /// Attach a Knowledge or Universe selection. Repeat for more files, or use '-' for stdin.
         #[arg(long)]
-        sources_file: Option<PathBuf>,
+        sources_file: Vec<PathBuf>,
         #[arg(long, value_parser = ["Agent1", "Agent2", "Agent3", "Agent4", "SessionSpirit"])]
         to: Option<String>,
         #[arg(long)]
@@ -429,6 +440,14 @@ impl ResearchApi {
         self.request(&["sessions", session], &[], None)
     }
 
+    fn workspace(&self, session: &str) -> Result<Value> {
+        self.request(
+            &["sessions", session],
+            &[("view", "workspace".into())],
+            None,
+        )
+    }
+
     fn select_session(&self, requested: Option<String>) -> Result<Option<String>> {
         if let Some(id) = requested.or_else(|| self.shared.as_ref()?.session.clone()) {
             return Ok(Some(id));
@@ -552,7 +571,7 @@ impl ResearchApi {
         self.event_page(session, cursor, u64::MAX, |_| Ok(()))?;
         if first || cursor.more_messages || before != cursor.events {
             update.messages = self.message_page(session, cursor, u64::MAX)?;
-            let snapshot = self.session(session)?;
+            let snapshot = self.workspace(session)?;
             update.lines = self.status_changes(&snapshot, cursor);
             update.snapshot = Some(snapshot);
         }
@@ -678,6 +697,15 @@ fn select_model(
     base: &reqwest::Url,
     selected: Option<&str>,
 ) -> Result<ModelConnection> {
+    choose_connection(client, base, selected, io::stdin().is_terminal())
+}
+
+fn choose_connection(
+    client: &Client,
+    base: &reqwest::Url,
+    selected: Option<&str>,
+    interactive: bool,
+) -> Result<ModelConnection> {
     let connections: Vec<ModelConnection> =
         checked(client.get(endpoint(base, &["v1", "models"])?).send()?)?.json()?;
     if let Some(id) = selected {
@@ -699,7 +727,7 @@ fn select_model(
     match available.len() {
         0 => Err("Connect a model with `origo models connect PROVIDER`.".into()),
         1 => Ok(available.remove(0)),
-        _ if io::stdin().is_terminal() => {
+        _ if interactive => {
             eprintln!("Choose a model connection:");
             for (index, connection) in available.iter().enumerate() {
                 eprintln!(
@@ -753,7 +781,7 @@ fn create_session(api: &ResearchApi, task: Goal, start: bool, interactive: bool)
         json: _,
     } = task;
     let (goal, materials, sources) = input.read()?;
-    if interactive && connection.is_none() && model_file.is_none() {
+    if api.shared.is_none() && interactive && connection.is_none() && model_file.is_none() {
         crate::models::setup(client, base)?;
     }
     let scope = scope::ScopeArgs {
@@ -799,7 +827,7 @@ fn create_session(api: &ResearchApi, task: Goal, start: bool, interactive: bool)
             Some(crate::models::select_account_model(
                 client,
                 base,
-                select_model(client, base, connection.as_deref())?,
+                choose_connection(client, base, connection.as_deref(), interactive)?,
                 selected_model.as_deref(),
             )?)
         }
@@ -851,27 +879,42 @@ fn create_session(api: &ResearchApi, task: Goal, start: bool, interactive: bool)
 pub fn launch(
     client: &Client,
     base: &reqwest::Url,
-    mut task: Goal,
+    route: Option<&SharedProjectRoute>,
+    start: Start,
     data_dir: Option<&std::path::Path>,
-    wait: bool,
 ) -> Result<()> {
-    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal() && !task.json;
+    let Start {
+        goal: mut task,
+        wait,
+        output,
+    } = start;
+    if route.is_some_and(|r| r.session.is_some()) {
+        return Err(
+            "To start a new study, omit --shared-session. Use resume for an existing session."
+                .into(),
+        );
+    }
+    let follow = output.jsonl || output.print;
+    let interactive =
+        io::stdin().is_terminal() && io::stdout().is_terminal() && !task.json && !follow;
     if !task.input.has_goal() {
         if interactive {
             eprintln!("Origo CLI  ·  Preview");
-            let Some(goal) = chat::read_goal()? else { return Ok(()) };
+            let Some(goal) = chat::read_goal()? else {
+                return Ok(());
+            };
             task.input.goal = Some(goal);
         } else if !io::stdin().is_terminal() {
             task.input.goal = Some("-".into());
-            task.json = true;
+            task.json = !follow;
         }
     }
-    let api = ResearchApi::new(client, base);
+    let api = ResearchApi::scoped(client, base, route);
     let attach = interactive && task.input.goal.as_deref() != Some("-");
     let json = task.json;
     let session = create_session(&api, task, true, attach)?;
-    if wait {
-        return wait::finish(&api, field(&session, "id"), json);
+    if wait || follow {
+        return wait::finish(&api, field(&session, "id"), json, output, 0);
     }
     if !attach {
         return print(&session, json, display::session);
@@ -884,9 +927,16 @@ pub fn resume(
     base: &reqwest::Url,
     route: Option<&SharedProjectRoute>,
     session: Option<String>,
+    pick: bool,
     data_dir: Option<&std::path::Path>,
 ) -> Result<()> {
     let api = ResearchApi::scoped(client, base, route);
+    if pick {
+        return match picker::select(&api)? {
+            Some(id) => join(api, &id, data_dir),
+            None => Ok(()),
+        };
+    }
     let id = api
         .select_session(session)?
         .ok_or("No sessions to resume. Run origo to start one.")?;
@@ -921,7 +971,7 @@ pub fn status(
             "No active sessions. Run origo to start one.".into()
         });
     };
-    let session = api.session(&id)?;
+    let session = api.workspace(&id)?;
     wait::report(&api, &session, json, false)
 }
 
@@ -1114,10 +1164,11 @@ pub fn run_scoped(
             command_id,
             json,
         } => {
+            let selected = briefing::sources(sources_file, text.as_deref() == Some("-"))?;
             let text = text.map(input_text).transpose()?.unwrap_or_default();
             let mut body = json!({"text":text});
-            if let Some(path) = sources_file {
-                body["sources"] = serde_json::to_value(briefing::sources(path)?)?;
+            if !selected.is_empty() {
+                body["sources"] = serde_json::to_value(selected)?;
             }
             if let Some(to) = to {
                 body["recipient"] = to.into();
@@ -1172,7 +1223,12 @@ pub fn run_scoped(
             json,
             |decision| format!("{} · {}", field(decision, "id"), field(decision, "status")),
         ),
-        SessionCommand::Wait { session_id, json } => wait::finish(&api, &session_id, json),
+        SessionCommand::Wait {
+            session_id,
+            json,
+            output,
+            after,
+        } => wait::finish(&api, &session_id, json, output, after.unwrap_or(0)),
         SessionCommand::Budget {
             session_id,
             max_steps,
@@ -1230,13 +1286,7 @@ pub fn run_scoped(
                 ..Default::default()
             };
             let snapshot = (once && !json)
-                .then(|| {
-                    api.request(
-                        &["sessions", &session_id],
-                        &[("view", "workspace".into())],
-                        None,
-                    )
-                })
+                .then(|| api.workspace(&session_id))
                 .transpose()?;
             let event_end = if once && json {
                 api.event_end(&session_id)?

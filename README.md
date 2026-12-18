@@ -7,20 +7,22 @@ Give Origo a research question in your terminal. It can search papers, run code,
 ## Install
 
 ```bash
-npm install -g https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-linux-x64.tgz
+npm install -g https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64.tgz
 ```
 
-The package includes the Linux binaries and sets up Python on first use. To install without Node.js, use Bash.
+The package includes the Linux binaries and sets up Python on first use. To install without Node.js, extract the same archive and run its installer.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/unknowncore-AI/origo-cli/main/install.sh | bash
+dir=$(mktemp -d)
+curl -fsSL https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64.tgz | tar -xz -C "$dir"
+"$dir/package/install.sh"
 ```
 
 The prebuilt package runs on Linux x86-64 with glibc 2.35 or later and OpenSSL 3. Both methods use Bash, `curl`, `tar` and `flock`. The Bash installer places `origo` in `~/.local/bin`.
 
 ## Start a study
 
-Run `origo` and paste your research goal. Press Alt+Enter to add a line and Enter to submit. On first use, select a model when prompted. For a longer study, put the primary objective, constraints, methods and deliverables in a Markdown file.
+Run `origo` and paste your research goal. Press Alt+Enter to add a line. Use the arrow keys to edit the draft and Enter to submit. On first use, select a model when prompted. For a longer study, put the primary objective, constraints, methods and deliverables in a Markdown file.
 
 ```bash
 origo --goal-file goal.md
@@ -58,7 +60,9 @@ origo knowledge query "scattering cancellation" --json > sources.json
 origo --goal-file goal.md --sources-file sources.json --briefing ./templates
 ```
 
-Only the results in the supplied file are attached. The selection can also come from `origo universe find` or an array of `{ref, scope}` records. Use `origo run --instructions-file methods.md --goal-file goal.md` to supply working instructions separately from the objective.
+Repeat `--sources-file` to combine selections. Use `--sources-file -` to read a selection from a pipe when the goal comes from a file or argument. Repeat `--briefing` to copy files from different locations. Directories contribute their contents and each destination must be unique.
+
+Only the results in the supplied files are attached. The selection can also come from `origo universe find` or an array of `{ref, scope}` records. Use `origo run --instructions-file methods.md --goal-file goal.md` to supply working instructions separately from the objective.
 
 ## Return to a study
 
@@ -66,9 +70,22 @@ Only the results in the supplied file are attached. The selection can also come 
 origo status
 origo sessions
 origo resume
+origo resume --pick
 ```
 
-`status` and `resume` use the newest unarchived session. Choose another with `origo status ID` or `origo resume --session ID`. In chat, use `/pause` and `/resume` to control execution. Use `/exit` to detach. Reopening a paused session leaves it paused.
+`status` and `resume` use the newest unarchived session. In the picker, type part of the title, objective or ID, move with ↑ and ↓, and press Enter to open a study. Tab loads older sessions. To select a known study directly, use `origo resume --session ID`. A paused study stays paused when you reconnect.
+
+Inside a session, Tab completes commands. Ctrl+P and Ctrl+N recall earlier inputs and return to your draft.
+
+| To inspect | Commands |
+| --- | --- |
+| Original and current objectives | `/goal` |
+| Current activity, steps and limits | `/status`, `/steps 5`, `/budget` |
+| Questions awaiting your input | `/decisions`, `/answer ID text` |
+| Working files and deliverables | `/files`, `/results` |
+| Earlier messages | `/history` |
+
+Use `/pause` and `/resume` to control execution. `/exit` detaches. Start a message with `//` to send a literal leading slash.
 
 ## Run from a script
 
@@ -77,12 +94,25 @@ For an OpenAI-compatible endpoint, set `BASE_URL`, `MODEL` and `MODEL_API_KEY` i
 ```bash
 origo models connect custom --connection lab \
   --base-url "$BASE_URL" --model "$MODEL" --key-env MODEL_API_KEY
-origo run - --connection lab --wait --json < goal.md
 ```
 
-`--wait` follows the work through any scheduled report. It returns zero on completion and a nonzero status when work stops or needs attention. JSON includes the session ID, outcome, budget and results directory.
+With multiple connections, add `--connection lab`. Choose one output format for the study. Each command below starts a new session.
 
-To continue waiting after a disconnect, use `origo session wait ID --json`. To change the total step limit, use `origo session budget ID --max-steps N`.
+```bash
+origo run - --jsonl < goal.md
+origo --goal-file goal.md --print > conclusion.md
+origo run --goal-file goal.md --wait --json
+```
+
+`--jsonl` writes a session record with `id` immediately, then one record per event, then a result. Save the last processed `event.seq`. After a disconnect, read only the remaining events from the same study.
+
+```bash
+origo session wait "$ID" --jsonl --after "$SEQ"
+```
+
+`--print` writes only the closing text. `--wait --json` writes one summary with the outcome, last step, budget, pending decisions, answer and results directory. These modes follow scheduled report writing and exit successfully on completion. If research pauses for a decision or runs out of budget, use `origo status "$ID" --json` to see what it needs. Use `origo session budget "$ID" --max-steps N` to change the total step limit.
+
+For a shared project, pass `--project-owner OWNER --shared-project PROJECT --model-file model.json`. The model configuration belongs to the project owner.
 
 ## Local runtime
 
@@ -92,15 +122,13 @@ Run `origo service status` to locate your workspace. Sessions and settings live 
 
 ## Update
 
-Run `origo update` to update the installed runtime. If the service is in use, let active work finish, run `origo service down` and repeat the update. Your sessions and model connections stay in the data directory.
+Use `origo update` for a new release. To refresh an earlier build of this same preview, repeat the install command above using your original installation method. Let active work finish and run `origo service down` first. Sessions and model connections stay in the data directory.
 
 ## Build from source
 
-Install a current stable Rust toolchain, a C compiler, `pkg-config` and OpenSSL development headers.
+Install a current stable Rust toolchain, a C compiler, `pkg-config` and OpenSSL development headers. From the repository root, run the following commands.
 
 ```bash
-git clone https://github.com/unknowncore-AI/origo-cli.git
-cd origo-cli
 ./install.sh --from-source
 ~/.local/bin/origo
 ```

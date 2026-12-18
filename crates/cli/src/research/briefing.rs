@@ -18,27 +18,21 @@ pub struct GoalInput {
     /// Reference a workspace URI, URL or execution host path in place. Repeat as needed.
     #[arg(long, value_name = "LOCATION", value_parser = clap::builder::NonEmptyStringValueParser::new())]
     reference: Vec<String>,
-    /// Attach a Knowledge or Universe selection, or an array of source references.
+    /// Attach a Knowledge or Universe selection. Repeat for more files, or use '-' for stdin.
     #[arg(long, value_name = "FILE")]
-    sources_file: Option<PathBuf>,
-    /// Copy a local file or directory tree into the session's briefing/ directory.
+    sources_file: Vec<PathBuf>,
+    /// Copy a file or a directory's contents into briefing/. Repeat for more paths.
     #[arg(long, value_name = "PATH")]
-    briefing: Option<PathBuf>,
+    briefing: Vec<PathBuf>,
 }
 
 impl GoalInput {
-    pub fn specified(&self) -> bool {
-        self.has_goal()
-            || self.briefing.is_some()
-            || self.sources_file.is_some()
-            || !self.reference.is_empty()
-    }
-
     pub(super) fn has_goal(&self) -> bool {
         self.goal.is_some() || self.goal_file.is_some()
     }
 
     pub(super) fn read(self) -> Result<(String, Materials, Vec<ResearchMessageSourceInput>)> {
+        let selected = sources(self.sources_file, self.goal.as_deref() == Some("-"))?;
         let mut goal = match (self.goal_file, self.goal) {
             (Some(path), _) => {
                 let text = fs::read_to_string(&path)
@@ -58,41 +52,71 @@ impl GoalInput {
                 goal.push_str(&location);
             }
         }
-        let selected = self
-            .sources_file
-            .map(sources)
-            .transpose()?
-            .unwrap_or_default();
         let mut files = BTreeMap::new();
-        if let Some(path) = self.briefing {
+        for path in self.briefing {
+            let count = files.len();
             let base = if path.is_dir() {
                 &path
             } else {
                 path.parent().unwrap_or(Path::new(""))
             };
             collect(&path, base, &mut files)?;
-            if files.is_empty() {
+            if files.len() == count {
                 return Err(format!("No research materials found in {}.", path.display()).into());
+            }
+        }
+        for name in files.keys() {
+            if let Some(other) = name
+                .match_indices('/')
+                .map(|(i, _)| &name[..i])
+                .find(|prefix| files.contains_key(*prefix))
+            {
+                return Err(
+                    format!("briefing/{other} would be both a file and a directory.").into(),
+                );
             }
         }
         Ok((goal, Materials(files), selected))
     }
 }
 
-pub(super) fn sources(path: PathBuf) -> Result<Vec<ResearchMessageSourceInput>> {
-    let selection: Value = serde_json::from_reader(
-        fs::File::open(&path)
-            .map_err(|e| format!("Cannot read sources {}: {e}", path.display()))?,
-    )?;
+pub(super) fn sources(
+    paths: Vec<PathBuf>,
+    text_from_stdin: bool,
+) -> Result<Vec<ResearchMessageSourceInput>> {
+    if paths.iter().filter(|p| *p == Path::new("-")).count() + usize::from(text_from_stdin) > 1 {
+        return Err("Use stdin for either text or a single source selection. Supply the other inputs as files.".into());
+    }
+    let mut selected = Vec::new();
+    for path in paths {
+        let selection = if path == Path::new("-") {
+            serde_json::from_reader(std::io::stdin().lock())?
+        } else {
+            serde_json::from_reader(
+                fs::File::open(&path)
+                    .map_err(|e| format!("Cannot read sources {}: {e}", path.display()))?,
+            )?
+        };
+        let records = parse_selection(selection)?;
+        if records.is_empty() {
+            return Err(format!("No sources selected in {}.", path.display()).into());
+        }
+        for source in records {
+            if !selected.contains(&source) {
+                selected.push(source);
+            }
+        }
+    }
+    Ok(selected)
+}
+
+fn parse_selection(selection: Value) -> Result<Vec<ResearchMessageSourceInput>> {
     let Some(items) = selection.get("items") else {
         return Ok(serde_json::from_value(selection)?);
     };
     let items = items
         .as_array()
         .ok_or("Expected a list of Knowledge or Universe results.")?;
-    if items.is_empty() {
-        return Err(format!("No sources selected in {}.", path.display()).into());
-    }
     items
         .iter()
         .map(|item| {
@@ -123,7 +147,14 @@ fn collect(path: &Path, base: &Path, files: &mut BTreeMap<String, PathBuf>) -> R
         if name.contains('\\') {
             return Err(format!("Invalid briefing filename: {name}").into());
         }
-        files.insert(name, path.to_owned());
+        if let Some(previous) = files.insert(name.clone(), path.to_owned()) {
+            return Err(format!(
+                "{} and {} both map to briefing/{name}.",
+                previous.display(),
+                path.display()
+            )
+            .into());
+        }
     } else {
         return Err(format!(
             "Expected a regular file or directory at {}.",

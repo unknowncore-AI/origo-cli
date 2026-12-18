@@ -1,5 +1,5 @@
 use aros_protocol::*;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use reqwest::blocking::{Client, Response};
 use serde_json::{json, Value};
 use std::{
@@ -26,7 +26,7 @@ mod universe;
 #[command(
     name = "origo",
     display_name = "Origo CLI",
-    about = "Origo CLI  ·  Preview\n\n  origo             Enter a research goal\n  origo \"question\"  Start research on a goal\n  origo --goal-file goal.md\n  origo resume      Return to your latest session\n  origo status      See progress and results\n  origo sessions    List your sessions\n  origo update      Update the local installation",
+    about = "Origo CLI  ·  Preview\n\n  origo                      Enter a research goal\n  origo \"goal\"               Start a study\n  origo --goal-file goal.md  Read a full research brief\n  origo resume               Return to your latest session\n  origo resume --pick        Find and open a study\n  origo status               See progress and results\n  origo sessions             List your sessions\n  origo update               Update the local installation\n\n  origo run - --jsonl < goal.md",
     override_usage = "origo [OPTIONS] [GOAL]\n       origo [OPTIONS] <COMMAND>",
     version
 )]
@@ -40,14 +40,8 @@ struct Args {
     /// Read the service token from a file or set ORIGO_TOKEN.
     #[arg(long, env = "ORIGO_TOKEN_FILE", global = true)]
     token_file: Option<PathBuf>,
-    #[command(flatten)]
-    input: research::GoalInput,
-    /// Wait for the result.
-    #[arg(long, id = "prompt_wait")]
-    wait: bool,
-    /// Print the session as JSON.
-    #[arg(long, id = "prompt_json")]
-    json: bool,
+    #[command(flatten, next_help_heading = "Start research")]
+    start: research::Start,
     #[command(flatten, next_help_heading = "Shared projects")]
     route: research::RouteArgs,
     #[command(subcommand)]
@@ -65,13 +59,7 @@ enum Command {
     /// Install the current Linux preview in this installation.
     Update,
     /// Start research on a goal and join the conversation.
-    Run {
-        #[command(flatten)]
-        goal: research::Goal,
-        /// Wait for the research result instead of opening chat or detaching.
-        #[arg(long)]
-        wait: bool,
-    },
+    Run(research::Start),
     /// Start, inspect or stop the local research service.
     Service {
         #[command(subcommand)]
@@ -191,6 +179,9 @@ enum Command {
     /// Reopen a session. A positional run ID resumes a paused execution.
     Resume {
         run_id: Option<String>,
+        /// Search active sessions and open one in this terminal.
+        #[arg(long, conflicts_with_all = ["run_id", "session", "shared_session"])]
+        pick: bool,
         #[arg(long, conflicts_with = "run_id")]
         session: Option<String>,
         #[arg(long, requires = "run_id")]
@@ -293,26 +284,27 @@ fn update() -> Result<(), Box<dyn Error>> {
 
 fn run() -> Result<(), Box<dyn Error>> {
     service::prepare_cli_stdio()?;
-    let args = Args::parse();
-    if args.command.is_some() && (args.input.specified() || args.wait || args.json) {
-        return Err(
-            "Specify a goal or a command. Put command options after the command name.".into(),
-        );
+    let mut cli = Args::command();
+    let matches = cli.get_matches_mut();
+    // A goal and a subcommand are separate entry points. Global connection options apply to both.
+    if matches.subcommand().is_some() && cli.get_arguments().any(|arg| {
+        !arg.is_global_set() && matches.value_source(arg.get_id().as_str()) == Some(clap::parser::ValueSource::CommandLine)
+    }) {
+        return Err("Put command options after the command name.".into());
     }
+    let args = Args::from_arg_matches(&matches)?;
     let command = match args.command {
         Some(Command::Service { command }) => return service::run(args.data_dir, command),
         Some(Command::Update) => return update(),
         Some(command) => command,
-        None => Command::Run {
-            goal: research::Goal::prompt(args.input, args.json),
-            wait: args.wait,
-        },
+        None => Command::Run(args.start),
     };
     let route = args.route.resolve()?;
     if route.is_some()
         && !matches!(
             &command,
-            Command::Session { .. }
+            Command::Run(_)
+                | Command::Session { .. }
                 | Command::Status { .. }
                 | Command::Resume { run_id: None, .. }
                 | Command::Project(_)
@@ -389,8 +381,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     };
     let response = match command {
         Command::Service { .. } | Command::Update => unreachable!(),
-        Command::Run { goal, wait } => {
-            return research::launch(&client, &base, goal, args.data_dir.as_deref(), wait)
+        Command::Run(start) => {
+            return research::launch(&client, &base, route.as_ref(), start, args.data_dir.as_deref())
         }
         Command::Notifications { command } => return notifications::run(&client, &base, command),
         Command::Universe { command } => return universe::run(&client, &base, command),
@@ -550,6 +542,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         } => control(&client, run_path(&run_id, "pause")?, command_id, revision)?,
         Command::Resume {
             run_id: None,
+            pick,
             session,
             ..
         } => {
@@ -558,6 +551,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 &base,
                 route.as_ref(),
                 session,
+                pick,
                 args.data_dir.as_deref(),
             )
         }

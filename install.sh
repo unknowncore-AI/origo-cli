@@ -43,7 +43,7 @@ install_origo() (
             else
                 url="https://github.com/unknowncore-AI/origo-cli/releases/download/v$release"
                 echo "Downloading Origo CLI $release" >&2
-                curl -fsSL "$url/origo-linux-x64.tgz" | tar -xz -C "$stage"
+                curl -fsSL "$url/origo-cli-linux-x64.tgz" | tar -xz -C "$stage"
                 cd "$stage/package"
             fi
             binaries=bin

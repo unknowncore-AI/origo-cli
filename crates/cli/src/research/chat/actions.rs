@@ -1,11 +1,11 @@
 //! Ordered command delivery, independent of terminal editing and observation.
-use super::super::{display, field, reply};
+use super::super::{field, reply};
 use super::{Outbox, Pending, ResearchApi, Value};
 use std::{sync::mpsc, thread};
 
 pub(super) enum Action {
     Send(Pending),
-    Status,
+    Inspect(super::views::View),
     Retry(Option<Pending>),
 }
 
@@ -30,18 +30,10 @@ impl Actions {
         thread::spawn(move || {
             while let Ok(action) = actions.recv() {
                 let result = match action {
-                    Action::Status => Completion::Text(match api.session(&session) {
-                        Ok(snapshot) => {
-                            let mut text = api.conversation_status(&snapshot);
-                            let decisions = display::decisions(&snapshot);
-                            if !decisions.is_empty() {
-                                text.push('\n');
-                                text.push_str(&decisions);
-                            }
-                            text
-                        }
-                        Err(error) => error.to_string(),
-                    }),
+                    Action::Inspect(view) => Completion::Text(
+                        view.read(&api, &session)
+                            .unwrap_or_else(|error| error.to_string()),
+                    ),
                     Action::Send(request) => send(&api, &delivered, request),
                     Action::Retry(previous) => {
                         let request = if let Some(previous) = previous {

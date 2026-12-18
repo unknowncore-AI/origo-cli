@@ -208,6 +208,9 @@ fn status_label(session: &Value) -> &str {
         {
             return "Waiting for model recovery";
         }
+        if reason == "output_limit" {
+            return "Model stopped at its output limit";
+        }
         if status == "failed"
             || (matches!(status, "waiting" | "paused") && !main["error"].is_null())
         {
@@ -370,6 +373,14 @@ pub(super) fn usage(session: &Value) -> String {
 }
 
 pub(super) fn session_with_status(session: &Value, status: &str) -> String {
+    session_text(session, status, false)
+}
+
+pub(super) fn opening(session: &Value, status: &str) -> String {
+    session_text(session, status, true)
+}
+
+fn session_text(session: &Value, status: &str, recent: bool) -> String {
     let goal = field(session, "goal").trim();
     let mut text = status.to_owned();
     if session["archived"] == true {
@@ -378,11 +389,15 @@ pub(super) fn session_with_status(session: &Value, status: &str) -> String {
     if !session["deleted_at"].is_null() {
         text.push_str("\nIn research trash");
     }
-    if let Some(title) = title(session) {
-        text.push_str(&format!("\n{}", plain(title)));
-    }
-    if !goal.is_empty() {
-        text.push_str(&format!("\n\n{}\n", plain(goal)));
+    if recent {
+        text.push_str(&format!("\n{}", subject(session)));
+    } else {
+        if let Some(title) = title(session) {
+            text.push_str(&format!("\n{}", plain(title)));
+        }
+        if !goal.is_empty() {
+            text.push_str(&format!("\n\n{}\n", plain(goal)));
+        }
     }
     let budget = usage(session);
     if !budget.is_empty() {
@@ -394,7 +409,22 @@ pub(super) fn session_with_status(session: &Value, status: &str) -> String {
     if let Some(path) = results_directory(session) {
         text.push_str(&format!("\nResults: {}", plain(&path)));
     }
-    for item in session["conversation"].as_array().into_iter().flatten() {
+    let messages = session["conversation"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let start = if recent {
+        let last_reply = messages.iter().rposition(|m| m["actor"] != "human");
+        messages
+            .len()
+            .saturating_sub(3)
+            .min(last_reply.unwrap_or(usize::MAX))
+    } else {
+        0
+    };
+    for item in &messages[start..] {
+        if recent && item["kind"] == "original_goal" {
+            continue;
+        }
         if item["kind"] == "original_goal"
             && item["actor"] == "human"
             && item["sources"].as_array().is_none_or(Vec::is_empty)
@@ -409,6 +439,14 @@ pub(super) fn session_with_status(session: &Value, status: &str) -> String {
         text.push_str("\n\n");
         text.push_str(&message(item));
     }
+    if recent
+        && (session["conversation_has_more"] == true
+            || messages[..start]
+                .iter()
+                .any(|m| m["kind"] != "original_goal"))
+    {
+        text.push_str("\n\nUse /history for earlier messages.");
+    }
     let pending = decisions(session);
     if !pending.is_empty() {
         text.push_str("\n\n");
@@ -420,8 +458,11 @@ pub(super) fn session_with_status(session: &Value, status: &str) -> String {
 pub(super) fn subject(session: &Value) -> String {
     let goal = field(session, "goal").trim();
     let first = title(session).unwrap_or_else(|| {
-        goal.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with('#'))
-            .or_else(|| goal.lines().next()).unwrap_or_default()
+        goal.lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with('#'))
+            .or_else(|| goal.lines().next())
+            .unwrap_or_default()
     });
     let first = first.trim_start_matches("- ").trim_matches('*');
     let mut chars = first.chars().filter(|c| !c.is_control());

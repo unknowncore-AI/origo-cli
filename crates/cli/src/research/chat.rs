@@ -5,6 +5,7 @@ mod actions;
 use actions::{Action, Actions, Completion};
 mod console;
 mod outbox;
+mod views;
 use super::{display, field, number, reply, ChatArgs, Cursor, ResearchApi, Result, Value};
 use console::{Console, Input};
 use outbox::Outbox;
@@ -19,7 +20,48 @@ use std::{
 };
 use uuid::Uuid;
 
-const HELP: &str = "Enter sends a message. Research continues while you talk.\n/status  /retry (current reply)  /start  /pause  /resume  /cancel\n/answer <decision-id> <text>  /retry-send [id]  /pending  /discard-send <id>  /help  /exit\nOptional recipient: /to Agent1|Agent2|Agent3|Agent4|SessionSpirit|all.\n/exit or Ctrl-C leaves the session running. Alt-Enter inserts a line break.";
+const HELP: &str = "Study      /goal  /status  /budget  /steps [count]  /decisions
+Files      /files [directory]  /results [directory]
+Chat       /history [before]  /answer <id> <text>  /to <recipient>
+Research   /start [steps]  /pause  /resume  /cancel  /retry-step
+Delivery   /retry (reply)  /pending  /retry-send [id]  /discard-send <id>
+Recipients Agent1, Agent2, Agent3, Agent4, SessionSpirit or all
+
+Enter sends. Alt+Enter adds a line. Tab completes a command.
+Use // to send a leading slash. /exit or Ctrl+C detaches.";
+
+fn completions(line: &[char]) -> Vec<&'static str> {
+    if line.first() != Some(&'/') {
+        return Vec::new();
+    }
+    let prefix = line.iter().collect::<String>();
+    [
+        "/goal",
+        "/status",
+        "/budget",
+        "/steps",
+        "/decisions",
+        "/files",
+        "/results",
+        "/history",
+        "/answer",
+        "/to",
+        "/start",
+        "/pause",
+        "/resume",
+        "/cancel",
+        "/retry-step",
+        "/retry",
+        "/pending",
+        "/retry-send",
+        "/discard-send",
+        "/help",
+        "/exit",
+    ]
+    .into_iter()
+    .filter(|name| name.starts_with(&prefix))
+    .collect()
+}
 
 pub(super) fn read_goal() -> Result<Option<String>> {
     eprintln!("Paste your brief or type a goal. Alt+Enter adds a line. Enter submits.");
@@ -89,7 +131,7 @@ impl Pending {
 }
 
 pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> Result<()> {
-    let snapshot = api.session(&args.session)?;
+    let snapshot = api.workspace(&args.session)?;
     let outbox = Outbox::open(&api, &snapshot, state)?;
     let status = api.conversation_status(&snapshot);
     let cursor = Cursor {
@@ -104,7 +146,8 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
     let signal = stop.clone();
     let poll_api = api.clone();
     let session_id = args.session.clone();
-    let initial = snapshot.clone();
+    let opening = display::opening(&snapshot, &status);
+    let initial = snapshot;
     let poller = Poller {
         stop,
         thread: thread::spawn(move || {
@@ -154,9 +197,9 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
         }),
     };
     let mut console = Console::open()?;
-    console.write(&display::session_with_status(&snapshot, &status))?;
+    console.write(&opening)?;
     console.write(&format!(
-        "/help  ·  /exit to detach  ·  Return with origo resume --session {}",
+        "/goal  ·  /results  ·  /help  ·  /exit to detach  ·  Return with origo resume --session {}",
         display::plain(&args.session)
     ))?;
     let mut recipient = args.to;
@@ -223,11 +266,11 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
             .map(|name| format!("You → {name}"))
             .unwrap_or_else(|| "You".into());
         let prompt = if actions.outstanding > 0 {
-            format!("{label} (sending)> ")
+            format!("{label} (working)> ")
         } else {
             format!("{label}> ")
         };
-        let line = match console.input(&prompt)? {
+        let line = match console.chat_input(&prompt)? {
             Input::Waiting => continue,
             Input::Exit => {
                 closing = true;
@@ -235,6 +278,11 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
             }
             Input::Line(line) if line.trim().is_empty() => continue,
             Input::Line(line) => line,
+        };
+        let line = if line.starts_with('/') && !line.starts_with("//") {
+            line.trim_end()
+        } else {
+            line.as_str()
         };
         if line == "/exit" || line == "/quit" {
             closing = true;
@@ -259,9 +307,16 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
             }
             continue;
         }
-        if line == "/status" {
-            actions.submit(Action::Status)?;
-            continue;
+        match views::View::parse(line) {
+            Ok(Some(view)) => {
+                actions.submit(Action::Inspect(view))?;
+                continue;
+            }
+            Err(error) => {
+                console.write(&error.to_string())?;
+                continue;
+            }
+            Ok(None) => (),
         }
         if line == "/pending" {
             pending = outbox.pending()?;
@@ -296,7 +351,7 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
             }
             continue;
         }
-        if matches!(line.as_str(), "/retry" | "/retry-reply") {
+        if matches!(line, "/retry" | "/retry-reply") {
             pending = outbox.pending()?;
             actions.submit(Action::Retry(
                 pending
@@ -324,7 +379,7 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
                 }
             }
         } else {
-            match command(&args.session, &line, recipient.as_deref()) {
+            match command(&args.session, line, recipient.as_deref()) {
                 Ok(request) => request,
                 Err(error) => {
                     console.write(&error.to_string())?;
@@ -344,7 +399,7 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
 }
 
 fn command(session: &str, line: &str, recipient: Option<&str>) -> Result<Pending> {
-    let (command, argument) = line.split_once(' ').unwrap_or((line, ""));
+    let (command, argument) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
     match command {
         "/pause" | "/resume" | "/cancel" | "/retry-step" if argument.trim().is_empty() => {
             let action = if command == "/retry-step" {
@@ -382,11 +437,16 @@ fn command(session: &str, line: &str, recipient: Option<&str>) -> Result<Pending
             ))
         }
         _ if line.starts_with('/') && !line.starts_with("//") => Err(
-            "Unknown command. Use /help, or begin with // to send text starting with a slash."
+            "Unknown command. Use /help or type // to send a literal slash, e.g. //srv/data."
                 .into(),
         ),
         _ => {
-            let mut body = json!({"text":line.strip_prefix("//").map(|text| format!("/{text}")).unwrap_or_else(|| line.to_owned())});
+            let text = if line.starts_with("//") {
+                &line[1..]
+            } else {
+                line
+            };
+            let mut body = json!({"text":text});
             if let Some(to) = recipient {
                 body["recipient"] = to.into();
             }

@@ -1,4 +1,8 @@
-use super::{display, field, ResearchApi, Result};
+use super::{
+    display, field,
+    terminal::{clip, paint, Tone},
+    ResearchApi, Result,
+};
 use crossterm::{
     cursor::{Hide, MoveTo, Show},
     event::{
@@ -10,7 +14,7 @@ use crossterm::{
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use std::io::{self, IsTerminal, Write};
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 struct Screen;
 
@@ -84,7 +88,7 @@ fn page(
         studies.push(Study {
             id: id.into(),
             subject: display::subject(row),
-            status: display::status(row),
+            status: display::progress(row),
             search: if title == goal {
                 format!("{id}\n{}", phrase(goal))
             } else {
@@ -96,17 +100,150 @@ fn page(
     Ok(data["next_cursor"].as_str().map(str::to_owned))
 }
 
-fn line(out: &mut impl Write, y: u16, width: u16, text: &str) -> io::Result<()> {
-    queue!(out, MoveTo(0, y))?;
-    let mut remaining = usize::from(width.saturating_sub(1));
-    for ch in text.chars().filter(|ch| !ch.is_control()) {
-        let Some(space) = remaining.checked_sub(ch.width().unwrap_or(0)) else {
-            break;
-        };
-        write!(out, "{ch}")?;
-        remaining = space;
+fn cell(
+    out: &mut impl Write,
+    x: u16,
+    y: u16,
+    width: u16,
+    text: &str,
+    tone: Tone,
+) -> io::Result<()> {
+    queue!(out, MoveTo(x, y))?;
+    write!(out, "{}", paint(tone, clip(text, usize::from(width))))
+}
+
+fn render(
+    matches: &[&Study],
+    total: usize,
+    more: bool,
+    selected: usize,
+    query: &str,
+) -> io::Result<usize> {
+    use Tone::*;
+    let (cols, height) = display::terminal_size();
+    let pad = if cols >= 44 { 2 } else { 0 };
+    let width = cols.saturating_sub(pad + 1);
+    let header = u16::from(height >= 4);
+    let filter = u16::from(height >= 2 && total > 0);
+    let detail = u16::from(height >= 5 && !matches.is_empty());
+    let keys = u16::from(height >= 3);
+    let gap = u16::from(height >= 9);
+    let start = header + filter + gap;
+    let count = usize::from(height - start - detail - keys - gap);
+    let first = selected
+        .saturating_sub(count / 2)
+        .min(matches.len().saturating_sub(count));
+    let visible = &matches[first..(first + count).min(matches.len())];
+    let mut frame = Vec::new();
+    queue!(frame, Clear(ClearType::All))?;
+    let mut line = |x, y, w, text: &str, tone| cell(&mut frame, x + pad, y, w, text, tone);
+    if header > 0 {
+        line(0, 0, width, "Resume session", Title)?;
+        if width >= 24 && total > 0 {
+            let tally = format!(
+                "{} of {total}{}",
+                matches.len(),
+                if more { "+" } else { "" }
+            );
+            line(17, 0, width - 17, &tally, Muted)?;
+        }
     }
-    Ok(())
+    if filter > 0 {
+        if query.is_empty() {
+            let hint = if width >= 32 {
+                "Filter: Type a title, goal or ID"
+            } else {
+                "Type to filter"
+            };
+            line(0, header, width, hint, Muted)?;
+        } else {
+            line(0, header, width, &filter_line(query, width + 1), Normal)?;
+        }
+    }
+    if visible.is_empty() {
+        let message = if total == 0 {
+            "No sessions to resume."
+        } else {
+            "No matching sessions"
+        };
+        line(0, start, width, message, Normal)?;
+    }
+    let status_x = width.saturating_sub(30).min(84);
+    let title_width = if width >= 60 { status_x - 2 } else { width };
+    for (i, study) in visible.iter().enumerate() {
+        let y = start + i as u16;
+        let active = i + first == selected;
+        let marker = if active { "› " } else { "  " };
+        let title = if study.subject.is_empty() {
+            &study.id
+        } else {
+            &study.subject
+        };
+        line(
+            0,
+            y,
+            title_width,
+            &format!("{marker}{title}"),
+            if active { Accent } else { Normal },
+        )?;
+        if width >= 60 {
+            let label = study.status.split(" · ").next().unwrap_or_default();
+            line(
+                status_x,
+                y,
+                width - status_x,
+                label,
+                if active { Title } else { Muted },
+            )?;
+        }
+    }
+    let footer = start + visible.len().max(1) as u16 + gap;
+    if detail > 0 {
+        let study = matches[selected];
+        let (label, tail) = study
+            .status
+            .split_once(" · ")
+            .unwrap_or((&study.status, ""));
+        let text = if width >= 60 && label.width() <= usize::from(width - status_x) {
+            if tail.is_empty() {
+                study.id.clone()
+            } else {
+                format!("{}  ·  {tail}", study.id)
+            }
+        } else if study.id.width() + 5 + label.width() <= usize::from(width) {
+            format!("{}  ·  {}", study.id, study.status)
+        } else {
+            study.status.clone()
+        };
+        line(0, footer, width, &text, Normal)?;
+    }
+    if keys > 0 {
+        let mut hint = if total == 0 {
+            "Esc Back".to_owned()
+        } else {
+            let extra = if more {
+                "   Tab Older"
+            } else if !query.is_empty() {
+                "   Ctrl+U Clear"
+            } else {
+                ""
+            };
+            format!("↑↓ Move   Enter Open   Esc Back{extra}")
+        };
+        if hint.width() > usize::from(width) {
+            hint = if more {
+                "Esc  ↑↓  ↵  Tab Older"
+            } else {
+                "Esc  ↑↓  ↵ Open"
+            }
+            .into();
+        }
+        line(0, footer + detail, width, &hint, Muted)?;
+    }
+    let mut out = io::stdout().lock();
+    out.write_all(&frame)?;
+    out.flush()?;
+    Ok(count)
 }
 
 pub(super) fn select(api: &ResearchApi) -> Result<Option<String>> {
@@ -118,14 +255,14 @@ pub(super) fn select(api: &ResearchApi) -> Result<Option<String>> {
     }
     let mut studies = Vec::new();
     let mut more = page(api, None, &mut studies)?;
-    if studies.is_empty() {
-        println!("No sessions to resume.");
-        return Ok(None);
-    }
     terminal::enable_raw_mode()?;
     let _screen = Screen;
-    let mut out = io::stdout().lock();
-    execute!(out, EnterAlternateScreen, Hide, EnableBracketedPaste)?;
+    execute!(
+        io::stdout(),
+        EnterAlternateScreen,
+        Hide,
+        EnableBracketedPaste
+    )?;
     let mut query = String::new();
     let mut selected = 0usize;
     loop {
@@ -135,61 +272,14 @@ pub(super) fn select(api: &ResearchApi) -> Result<Option<String>> {
             .filter(|study| study.search.contains(&needle))
             .collect();
         let last = matches.len().saturating_sub(1);
-        let (width, height) = display::terminal_size();
-        let count = usize::from(height.saturating_sub(4)).max(1);
-        let first = selected
-            .saturating_sub(count / 2)
-            .min(matches.len().saturating_sub(count));
-        queue!(out, Clear(ClearType::All))?;
-        let older = if more.is_some() {
-            "  ·  Tab for older sessions"
-        } else {
-            ""
-        };
-        line(
-            &mut out,
-            0,
-            width,
-            &format!(
-                "Resume session  ·  {} of {}{older}",
-                matches.len(),
-                studies.len()
-            ),
-        )?;
-        line(&mut out, 1, width, &filter_line(&query, width))?;
-        for (i, study) in matches.iter().skip(first).take(count).enumerate() {
-            let active = i + first == selected;
-            let marker = if active { "›" } else { " " };
-            if active {
-                queue!(out, SetAttribute(Attribute::Reverse))?;
-            }
-            line(
-                &mut out,
-                i as u16 + 2,
-                width,
-                &format!("{marker} {}  {}", study.id, study.subject),
-            )?;
-            if active {
-                queue!(out, SetAttribute(Attribute::Reset))?;
-            }
-        }
-        let status = matches
-            .get(selected)
-            .map_or("No matching sessions", |s| s.status.as_str());
-        line(&mut out, height.saturating_sub(2), width, status)?;
-        line(
-            &mut out,
-            height.saturating_sub(1),
-            width,
-            "↑ ↓ Move  ·  Enter Open  ·  Esc Cancel",
-        )?;
-        out.flush()?;
+        let count = render(&matches, studies.len(), more.is_some(), selected, &query)?;
         match event::read()? {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                 match key.code {
                     KeyCode::Esc => return Ok(None),
                     KeyCode::Char('c') if ctrl => return Ok(None),
+                    KeyCode::Enter if studies.is_empty() => return Ok(None),
                     KeyCode::Enter => {
                         if let Some(study) = matches.get(selected) {
                             return Ok(Some(study.id.clone()));

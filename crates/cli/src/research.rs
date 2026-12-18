@@ -9,6 +9,7 @@ mod explanations;
 mod extensions;
 mod groups;
 mod history;
+mod home;
 mod knowledge;
 mod lifecycle;
 mod memory;
@@ -19,6 +20,7 @@ mod routing;
 mod scope;
 mod shared;
 mod spirit_memory;
+mod terminal;
 mod wait;
 use briefing::GoalInput;
 pub use dreaming::DreamingArgs;
@@ -448,7 +450,9 @@ impl ResearchApi {
         )?;
         if snapshot.get("loop_status").is_none() {
             if let Some(active) = snapshot["loops"].as_array().and_then(|loops| {
-                loops.iter().find(|item| item["id"].is_string() && item["id"] == snapshot["current_loop"])
+                loops
+                    .iter()
+                    .find(|item| item["id"].is_string() && item["id"] == snapshot["current_loop"])
             }) {
                 let status = active["status"].clone();
                 let stage = active["stage"].clone();
@@ -475,7 +479,14 @@ impl ResearchApi {
             ],
             None,
         )?;
-        Ok(recent[0]["id"].as_str().map(str::to_owned))
+        let rows = recent
+            .as_array()
+            .or_else(|| recent["items"].as_array())
+            .ok_or("Missing session list.")?;
+        Ok(rows
+            .first()
+            .and_then(|row| row["id"].as_str())
+            .map(str::to_owned))
     }
 
     fn command(&self, path: &[&str], body: Value, command_id: Option<String>) -> Result<Value> {
@@ -491,12 +502,18 @@ impl ResearchApi {
     ) -> Result<Value> {
         let command_id = id(command_id);
         body["command_id"] = json!(command_id);
-        Self::command_result(self.request_method(method, path, &[], Some(&body)), &command_id)
+        Self::command_result(
+            self.request_method(method, path, &[], Some(&body)),
+            &command_id,
+        )
     }
 
     fn command_result(result: Result<Value>, command_id: &str) -> Result<Value> {
         result.map_err(|error| {
-            format!("{error}\nCommand identity: {command_id}; retain it when retrying the same input.").into()
+            format!(
+                "{error}\nCommand identity: {command_id}; retain it when retrying the same input."
+            )
+            .into()
         })
     }
 
@@ -548,8 +565,10 @@ impl ResearchApi {
         } else {
             if cursor.events < through && cursor.events == before {
                 return Err(format!(
-                    "Missing research events after {} through {through}.", cursor.events
-                ).into());
+                    "Missing research events after {} through {through}.",
+                    cursor.events
+                )
+                .into());
             }
             cursor.events < through
         };
@@ -918,19 +937,19 @@ pub fn launch(
     let follow = output.jsonl || output.print;
     let interactive =
         io::stdin().is_terminal() && io::stdout().is_terminal() && !task.json && !follow;
+    let api = ResearchApi::scoped(client, base, route);
     if !task.input.has_goal() {
         if interactive {
-            eprintln!("Origo CLI  ·  Preview");
-            let Some(goal) = chat::read_goal()? else {
-                return Ok(());
-            };
-            task.input.goal = Some(goal);
+            match home::read(&api, &mut task.input)? {
+                home::Choice::Start(goal) => task.input.goal = Some(goal),
+                home::Choice::Resume(id) => return join(api, &id, data_dir),
+                home::Choice::Exit => return Ok(()),
+            }
         } else if !io::stdin().is_terminal() {
             task.input.goal = Some("-".into());
             task.json = !follow;
         }
     }
-    let api = ResearchApi::scoped(client, base, route);
     let attach = interactive && task.input.goal.as_deref() != Some("-");
     let json = task.json;
     let session = create_session(&api, task, true, attach)?;

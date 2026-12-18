@@ -4,7 +4,14 @@ use aros_protocol::{DirectoryListing, EntryKind};
 use std::time::Duration;
 
 pub(super) fn status_line(session: &Value, status: &str) -> String {
-    let mut line = status.lines().next().unwrap_or_default().to_owned();
+    let mut line = status
+        .strip_prefix(field(session, "id"))
+        .and_then(|s| s.strip_prefix(" · "))
+        .unwrap_or(status)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_owned();
     let main = &session["main_run"];
     let actor = field(main, "actor");
     if !actor.is_empty() && matches!(field(main, "status"), "running" | "ready" | "waiting") {

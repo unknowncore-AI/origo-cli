@@ -133,7 +133,7 @@ pub(super) fn status(session: &Value) -> String {
     text
 }
 
-fn progress(session: &Value) -> String {
+pub(super) fn progress(session: &Value) -> String {
     let label = status_label(session);
     let main = &session["main_run"];
     let mut line = label.to_owned();

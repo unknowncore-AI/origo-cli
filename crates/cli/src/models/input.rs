@@ -1,18 +1,56 @@
 use super::Result;
 use crossterm::{
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    style::{style, StyledContent, Stylize},
     terminal,
 };
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
+use unicode_width::UnicodeWidthStr;
+
+fn color() -> bool {
+    io::stdin().is_terminal()
+        && io::stderr().is_terminal()
+        && io::stdout().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none()
+        && std::env::var("TERM").as_deref() != Ok("dumb")
+}
+
+fn columns() -> usize {
+    terminal::size()
+        .ok()
+        .map(|(width, _)| usize::from(width))
+        .filter(|width| *width > 0)
+        .unwrap_or(80)
+}
+
+fn accent(text: &str) -> StyledContent<&str> {
+    if color() {
+        style(text).cyan().bold()
+    } else {
+        style(text)
+    }
+}
+
+fn muted(text: &str, enabled: bool) -> StyledContent<&str> {
+    if enabled {
+        style(text).dim()
+    } else {
+        style(text)
+    }
+}
 
 pub(super) fn line(prompt: &str) -> Result<String> {
-    eprint!("{prompt}");
-    io::stderr().flush()?;
-    let mut value = String::new();
-    if io::stdin().read_line(&mut value)? == 0 {
-        return Err("Input closed".into());
+    loop {
+        eprint!("{}", accent(prompt));
+        io::stderr().flush()?;
+        let mut value = String::new();
+        if io::stdin().read_line(&mut value)? == 0 {
+            return Err("Input closed".into());
+        }
+        if !value.trim().is_empty() {
+            return Ok(value.trim().into());
+        }
     }
-    Ok(value.trim().into())
 }
 
 pub(super) fn stdin_key() -> Result<String> {
@@ -23,8 +61,6 @@ pub(super) fn stdin_key() -> Result<String> {
 
 /// The key is read directly without terminal echo or a process argument.
 pub(super) fn secret(prompt: &str) -> Result<String> {
-    eprint!("{prompt}");
-    io::stderr().flush()?;
     terminal::enable_raw_mode()?;
     struct Raw;
     impl Drop for Raw {
@@ -34,14 +70,27 @@ pub(super) fn secret(prompt: &str) -> Result<String> {
         }
     }
     let _raw = Raw;
+    eprint!("{}", accent(prompt));
+    io::stderr().flush()?;
     let mut value = String::new();
     loop {
         match event::read()? {
             Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
+                KeyCode::Enter if value.trim().is_empty() => {
+                    value.clear();
+                    eprint!(
+                        "\r\nEnter a key or press Esc to cancel.\r\n{}",
+                        accent(prompt)
+                    );
+                    io::stderr().flush()?;
+                }
                 KeyCode::Enter => return Ok(value.trim().into()),
                 KeyCode::Esc => return Err("Model setup cancelled".into()),
-                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     return Err("Model setup cancelled".into())
+                }
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    value.clear()
                 }
                 KeyCode::Backspace => {
                     value.pop();
@@ -61,21 +110,24 @@ pub(super) fn provider(catalog: &super::ModelProviderCatalog) -> Result<String> 
     let mut ids: Vec<_> = catalog.profiles.iter().map(|p| p.id.as_str()).collect();
     ids.push("custom");
     ids.sort_unstable();
-    let width = ids.iter().map(|s| s.len()).max().unwrap_or(0) + 6;
-    let columns = (usize::from(terminal::size().map_or(80, |s| s.0)) / width).clamp(1, 4);
-    eprintln!("\nConnect a model\n");
-    for (row, group) in ids.chunks(columns).enumerate() {
-        let line: String = group
-            .iter()
-            .enumerate()
-            .map(|(column, id)| {
-                let n = row * columns + column + 1;
-                format!("{n:>2}. {id:<pad$}", pad = width - 4)
-            })
-            .collect();
+    let styled = color();
+    let width = ids.iter().map(|s| s.width()).max().unwrap_or(0) + 6;
+    let count = (columns() / width).clamp(1, 4);
+    eprintln!("\n{}\n", accent("Connect a model"));
+    for (row, group) in ids.chunks(count).enumerate() {
+        let mut line = String::new();
+        for (column, id) in group.iter().enumerate() {
+            let n = format!("{:>2}.", row * count + column + 1);
+            line.push_str(&format!("{} {id}", muted(&n, styled)));
+            line.push_str(&" ".repeat(width - 4 - id.width()));
+        }
         eprintln!("{}", line.trim_end());
     }
-    eprintln!("\nChoose a number or ID. Use custom for your own gateway or model server.");
+    eprintln!(
+        "\n{}\n{}",
+        muted("Enter a provider number or ID.", styled),
+        muted("Use custom for your own server.", styled)
+    );
     loop {
         let value = line("Provider: ")?;
         if let Some(id) = value
@@ -101,13 +153,22 @@ pub(super) fn model(choices: &[(String, Option<String>)], manual: bool) -> Resul
             "Model ID: "
         });
     }
+    let styled = color();
+    let width = columns();
+    eprintln!("\n{}\n", accent("Choose a model"));
     for (i, (id, label)) in choices.iter().enumerate() {
+        let n = format!("{:>3}.", i + 1);
+        let id: String = id.chars().filter(|c| !c.is_control()).collect();
         let name = label
-            .as_ref()
-            .map(|text| format!(" · {text}"))
+            .as_deref()
+            .filter(|name| {
+                !name.chars().any(char::is_control) && id.width() + name.width() + 8 <= width
+            })
+            .map(|name| format!(" · {name}"))
             .unwrap_or_default();
-        eprintln!("{:>3}. {id}{name}", i + 1);
+        eprintln!("{} {id}{}", muted(&n, styled), muted(&name, styled));
     }
+    eprintln!();
     let value = line("Model (number or ID): ")?;
     Ok(value
         .parse::<usize>()

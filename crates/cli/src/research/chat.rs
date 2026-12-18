@@ -27,54 +27,10 @@ Research   /start [steps]  /pause  /resume  /cancel  /retry-step
 Delivery   /retry (reply)  /pending  /retry-send [id]  /discard-send <id>
 Recipients Agent1, Agent2, Agent3, Agent4, SessionSpirit or all
 
-Enter sends. Alt+Enter adds a line. Tab completes a command.
+Type / for commands. Use ↑↓ to select, Tab to complete or Esc to close.\nEnter sends. Alt+Enter adds a line.
 Use // to send a leading slash. /exit or Ctrl+C detaches.";
 
-fn completions(line: &[char]) -> Vec<&'static str> {
-    if line.first() != Some(&'/') {
-        return Vec::new();
-    }
-    let prefix = line.iter().collect::<String>();
-    [
-        "/goal",
-        "/status",
-        "/budget",
-        "/steps",
-        "/decisions",
-        "/files",
-        "/results",
-        "/history",
-        "/answer",
-        "/to",
-        "/start",
-        "/pause",
-        "/resume",
-        "/cancel",
-        "/retry-step",
-        "/retry",
-        "/pending",
-        "/retry-send",
-        "/discard-send",
-        "/help",
-        "/exit",
-    ]
-    .into_iter()
-    .filter(|name| name.starts_with(&prefix))
-    .collect()
-}
-
-pub(super) fn read_goal() -> Result<Option<String>> {
-    eprintln!("Paste your brief or type a goal. Alt+Enter adds a line. Enter submits.");
-    let mut console = Console::open()?;
-    loop {
-        match console.input("Research goal: ")? {
-            Input::Waiting => (),
-            Input::Exit => return Ok(None),
-            Input::Line(text) if text.trim().is_empty() => (),
-            Input::Line(text) => return Ok(Some(text)),
-        }
-    }
-}
+pub(super) use console::Home;
 
 enum Observation {
     Status(String),
@@ -195,7 +151,7 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
                         let message = error.to_string();
                         if message != last_error {
                             if updates
-                                .send(Observation::Status("Disconnected · Reconnecting…".into()))
+                                .send(Observation::Status("Reconnecting…".into()))
                                 .is_err()
                             {
                                 break;
@@ -218,14 +174,14 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
     };
     let mut console = Console::open()?;
     console.status(status_line);
-    console.write(&opening)?;
+    console.opening(&opening)?;
     let prefix = api
         .shared
         .as_ref()
         .map(|route| route.command_prefix())
         .unwrap_or_else(|| "origo".into());
     console.write(&format!(
-        "/goal  ·  /status  ·  /results  ·  /help  ·  /exit to detach\nReturn on the same host with {prefix} resume --session {}",
+        "Type / for commands  ·  /exit to detach\nReturn with {prefix} resume --session {}",
         display::plain(&args.session)
     ))?;
     let mut recipient = args.to;
@@ -295,11 +251,11 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
             .map(|name| format!("You → {name}"))
             .unwrap_or_else(|| "You".into());
         let prompt = if actions.outstanding > 0 {
-            format!("{label} (working)> ")
+            format!(" {label} (sending) › ")
         } else {
-            format!("{label}> ")
+            format!(" {label} › ")
         };
-        let line = match console.chat_input(&prompt)? {
+        let line = match console.read(&prompt)? {
             Input::Waiting => continue,
             Input::Exit => {
                 closing = true;

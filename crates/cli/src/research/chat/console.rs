@@ -1,13 +1,14 @@
+mod menu;
+mod welcome;
 use super::super::{display, Result};
 use crossterm::{
-    cursor::{MoveToColumn, MoveUp},
+    cursor::{MoveTo, MoveToColumn, MoveUp},
     event::{
         self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind,
         KeyModifiers,
     },
     execute, queue,
-    style::{Attribute, SetAttribute},
-    terminal::{self, Clear, ClearType},
+    terminal::{self, Clear, ClearType, LeaveAlternateScreen},
 };
 use std::{
     io::{self, BufRead, IsTerminal, Write},
@@ -16,6 +17,9 @@ use std::{
     time::Duration,
 };
 use unicode_width::UnicodeWidthChar;
+pub(in crate::research) use welcome::Home;
+
+use super::super::terminal::{clip, paint, Tone};
 
 pub(super) enum Input {
     Waiting,
@@ -30,7 +34,7 @@ fn cells(ch: char) -> usize {
     }
 }
 
-fn width(chars: &[char]) -> usize {
+fn width_of(chars: &[char]) -> usize {
     chars.iter().copied().map(cells).sum()
 }
 
@@ -59,14 +63,33 @@ impl View {
     fn layout(&mut self, text: &[char], cursor: usize, cols: usize, height: usize) {
         self.rows.clear();
         let (mut start, mut used) = (0, 0);
+        let mut boundary = 0;
         for (i, &ch) in text.iter().enumerate() {
             if ch == '\n' {
                 self.rows.push(start..i);
                 start = i + 1;
                 used = 0;
-            } else if advance(&mut used, ch, cols) {
-                self.rows.push(start..i);
-                start = i;
+            } else {
+                if advance(&mut used, ch, cols) {
+                    // Keep short words intact. Long paths and text without spaces still wrap by cell.
+                    let split =
+                        if boundary > start && !ch.is_whitespace() && i - boundary < cols / 2 {
+                            let word_width = width_of(&text[boundary..=i]);
+                            if word_width <= cols {
+                                used = word_width;
+                                boundary
+                            } else {
+                                i
+                            }
+                        } else {
+                            i
+                        };
+                    self.rows.push(start..split);
+                    start = split;
+                }
+                if ch.is_whitespace() {
+                    boundary = i + 1;
+                }
             }
         }
         self.rows.push(start..text.len());
@@ -88,7 +111,7 @@ impl View {
         let start = self.rows[self.row].start;
         let goal = *self
             .column
-            .get_or_insert_with(|| width(&text[start..cursor]));
+            .get_or_insert_with(|| width_of(&text[start..cursor]));
         let mut used = 0;
         let mut next = row.start;
         while next < row.end && used + cells(text[next]) <= goal {
@@ -154,7 +177,7 @@ fn write_chunk(
 ) -> io::Result<usize> {
     let (mut column, text) = match previous {
         None => {
-            write!(out, "{}\r\n", display::plain(actor))?;
+            write!(out, "{}\r\n", paint(Tone::Accent, display::plain(actor)))?;
             (0, text)
         }
         Some(column) if column < cols => {
@@ -189,6 +212,11 @@ pub(super) struct Console {
     draft: (Vec<char>, usize),
     view: View,
     live: Option<(String, usize)>,
+    home: Option<welcome::Welcome>,
+    last_header: Vec<u8>,
+    anchor: usize,
+    menu: menu::Menu,
+    saved: Option<(Vec<char>, usize)>,
 }
 
 impl Console {
@@ -225,6 +253,11 @@ impl Console {
             draft: Default::default(),
             view: View::default(),
             live: None,
+            home: None,
+            last_header: Vec::new(),
+            anchor: usize::MAX,
+            menu: menu::Menu::default(),
+            saved: None,
         })
     }
 
@@ -233,13 +266,60 @@ impl Console {
         self.dirty = true;
     }
 
+    pub(super) fn opening(&mut self, text: &str) -> Result<()> {
+        if !self.interactive {
+            return self.write(text);
+        }
+        let text = display::plain(text);
+        let (metadata, history) = text.split_once("\n\n").unwrap_or((&text, ""));
+        let mut out = io::stdout().lock();
+        let mut lines = metadata.lines();
+        let heading = lines.next().unwrap_or_default();
+        let (id, state) = heading.split_once(" · ").unwrap_or((heading, ""));
+        write!(
+            out,
+            "\r\n  {}  {}   {}\r\n",
+            paint(Tone::Accent, "✦"),
+            paint(Tone::Title, id),
+            paint(Tone::Accent, state)
+        )?;
+        if let Some(title) = lines.next() {
+            write!(out, "  {}\r\n", paint(Tone::Title, title))?;
+        }
+        for line in lines {
+            write!(out, "  {}\r\n", paint(Tone::Muted, line))?;
+        }
+        write!(out, "\r\n")?;
+        out.flush()?;
+        drop(out);
+        if !history.is_empty() {
+            self.write(history)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn write(&mut self, text: &str) -> Result<()> {
         let text = display::plain(text);
         let mut output = io::stdout().lock();
         let live = self.live.take().is_some();
         if self.interactive {
             self.view.erase(&mut output)?;
-            write!(output, "{}\r\n\r\n", text.replace('\n', "\r\n"))?;
+            for line in text.split('\n') {
+                if matches!(
+                    line,
+                    "You" | "Spirit" | "Orchestrator" | "Preceptor" | "Constructor" | "Actuator"
+                ) {
+                    write!(output, "{}\r\n", paint(Tone::Accent, line))?;
+                } else if line.starts_with("Use /history ")
+                    || line.starts_with("Return with ")
+                    || line.starts_with("Type / for ")
+                {
+                    write!(output, "{}\r\n", paint(Tone::Muted, line))?;
+                } else {
+                    write!(output, "{line}\r\n")?;
+                }
+            }
+            write!(output, "\r\n")?;
         } else {
             if live {
                 writeln!(output)?;
@@ -308,67 +388,185 @@ impl Console {
             return Ok(());
         }
         let (cols, lines) = display::terminal_size();
-        let cols = usize::from(cols);
-        let height = usize::from(lines.saturating_sub(2)).clamp(1, 8);
-        let prompt = if self.prompt.chars().map(cells).sum::<usize>() + 3 < cols {
+        let (width, lines) = (usize::from(cols.saturating_sub(1)), usize::from(lines));
+        let home = self.home.is_some();
+        let options = self.menu.options(home, &self.text);
+        if self.menu.index >= options.len() {
+            self.menu.index = 0;
+        }
+        let footer = usize::from(lines >= 3 && width >= 10);
+        let rules = usize::from(lines >= 6 && width >= 18);
+        let available = lines - footer - (if home { 2 } else { 1 }) * rules;
+        let menu = self
+            .menu
+            .rows(&options, width, available.saturating_sub(1).min(7));
+        let reserved = self
+            .home
+            .as_ref()
+            .map_or(0, |home| home.note.lines().count());
+        let height = (available - menu.len())
+            .saturating_sub(reserved)
+            .clamp(1, if home { 12 } else { 8 });
+        let prompt = if self.prompt.chars().map(cells).sum::<usize>() + 2 < width {
             &self.prompt
-        } else if cols >= 5 {
-            "> "
+        } else if width >= 4 {
+            "› "
         } else {
             ""
         };
         let prefix = prompt.chars().map(cells).sum::<usize>();
         let mut frame = Vec::new();
         let view = &mut self.view;
-        view.erase(&mut frame)?;
         view.layout(
             &self.text,
             self.cursor,
-            cols.saturating_sub(prefix + 1).max(1),
+            width.saturating_sub(prefix).max(1),
             height,
         );
-        let indent = " ".repeat(prefix);
         let end = (view.top + height).min(view.rows.len());
+        let visible = end - view.top;
+        let rule = paint(Tone::Muted, "─".repeat(width));
+        if let Some(welcome) = &self.home {
+            let start = available - menu.len() - visible;
+            let notes = welcome.notes(width, start.saturating_sub(1));
+            let heading = welcome.header(width, start.saturating_sub(notes.len() + 1));
+            let offset = usize::from(start > heading.len() + notes.len() + 1);
+            let mut top = Vec::new();
+            for (i, row) in heading.iter().enumerate() {
+                queue!(top, MoveTo(0, (offset + i) as u16))?;
+                write!(top, "{row}")?;
+            }
+            if top != self.last_header || self.anchor == usize::MAX {
+                queue!(frame, MoveTo(0, 0), Clear(ClearType::All))?;
+                frame.extend_from_slice(&top);
+                self.last_header = top;
+            }
+            queue!(
+                frame,
+                MoveTo(0, self.anchor.min(start - notes.len()) as u16),
+                Clear(ClearType::FromCursorDown)
+            )?;
+            self.anchor = start - notes.len();
+            queue!(frame, MoveTo(0, self.anchor as u16))?;
+            for row in notes {
+                write!(frame, "{row}\r\n")?;
+            }
+            for row in &menu {
+                write!(frame, "{row}\r\n")?;
+            }
+            if rules != 0 {
+                write!(frame, "{rule}\r\n")?;
+            }
+        } else {
+            view.erase(&mut frame)?;
+        }
+        let indent = " ".repeat(prefix);
         for (i, row) in view.rows[view.top..end].iter().enumerate() {
             if i == 0 {
-                write!(frame, "{prompt}")?;
+                write!(frame, "{}", paint(Tone::Accent, prompt))?;
             } else {
                 write!(frame, "\r\n{indent}")?;
             }
-            for &ch in &self.text[row.clone()] {
-                write!(frame, "{}", if ch == '\t' { '⇥' } else { ch })?;
+            let line = &self.text[row.clone()];
+            if line.starts_with(&['#']) && home {
+                write!(
+                    frame,
+                    "{}",
+                    paint(
+                        Tone::Title,
+                        line.iter().collect::<String>().replace('\t', "⇥")
+                    )
+                )?;
+            } else {
+                for &ch in line {
+                    write!(frame, "{}", if ch == '\t' { '⇥' } else { ch })?;
+                }
             }
         }
+        if self.text.is_empty() {
+            let hint = if home {
+                "Research goal: describe the objective or paste a brief"
+            } else {
+                "Send a message or type / for commands"
+            };
+            write!(
+                frame,
+                "{}",
+                paint(Tone::Muted, clip(hint, width.saturating_sub(prefix)))
+            )?;
+        }
         let mut below = end - 1 - view.row;
-        if lines >= 4 && cols >= 16 && !self.status.is_empty() {
-            write!(frame, "\r\n")?;
-            queue!(frame, SetAttribute(Attribute::Dim))?;
-            let mut room = cols - 1;
-            for ch in self.status.chars().filter(|ch| !ch.is_control()) {
-                let Some(left) = room.checked_sub(cells(ch)) else {
-                    break;
-                };
-                write!(frame, "{ch}")?;
-                room = left;
+        if rules != 0 {
+            write!(frame, "\r\n{rule}")?;
+            below += 1;
+        }
+        if !home {
+            for row in &menu {
+                write!(frame, "\r\n{row}")?;
             }
-            queue!(frame, SetAttribute(Attribute::Reset))?;
+            below += menu.len();
+        }
+        if footer != 0 {
+            let mut hint = if !menu.is_empty() {
+                let keys = if width >= 58 {
+                    "↑↓ select   Enter choose   Tab complete   Esc close"
+                } else {
+                    "↑↓  Enter  Tab  Esc"
+                };
+                format!("{}/{}  {keys}", self.menu.index + 1, options.len())
+            } else if let Some(welcome) = &self.home {
+                let mut hints = vec![];
+                if welcome.materials > 0 {
+                    hints.push(format!("{} attached", welcome.materials));
+                }
+                if self.saved.is_some() {
+                    hints.push("Esc back to draft".into());
+                }
+                if self.text.is_empty() {
+                    hints.push("/ commands".into());
+                    hints.push("Ctrl+R resume".into());
+                } else if self.text.first() != Some(&'/') {
+                    hints.push("Ctrl+O commands".into());
+                }
+                hints.push("Enter submit".into());
+                hints.push("Alt+Enter newline".into());
+                hints.join("   ")
+            } else {
+                if unicode_width::UnicodeWidthStr::width(self.status.as_str()) + 2 > width {
+                    let state = self.status.split(" · ").next().unwrap_or_default();
+                    if let Some(step) = self.status.split(" · ").find(|s| s.starts_with("Step ")) {
+                        format!("{step} · {state}")
+                    } else {
+                        state.to_owned()
+                    }
+                } else {
+                    self.status.clone()
+                }
+            };
+            if view.rows.len() > visible {
+                hint = format!("Line {}/{}   {hint}", view.row + 1, view.rows.len());
+            }
+            write!(
+                frame,
+                "\r\n  {}",
+                paint(Tone::Muted, clip(&hint, width.saturating_sub(2)))
+            )?;
             below += 1;
         }
         if below > 0 {
             queue!(frame, MoveUp(below as u16))?;
         }
-        let column = prefix + width(&self.text[view.rows[view.row].start..self.cursor]);
-        queue!(
-            frame,
-            MoveToColumn(column.min(cols.saturating_sub(1)) as u16)
-        )?;
+        let column = prefix + width_of(&self.text[view.rows[view.row].start..self.cursor]);
+        queue!(frame, MoveToColumn(column.min(width) as u16))?;
         let mut output = io::stdout().lock();
         output.write_all(&frame)?;
         output.flush()?;
-        view.drawn = Some(Frame {
-            indent: prefix,
-            above: view.row - view.top,
-        });
+        if !home {
+            view.drawn = Some(Frame {
+                indent: prefix,
+                above: view.row - view.top,
+            });
+        }
         self.dirty = false;
         Ok(())
     }
@@ -427,34 +625,16 @@ impl Console {
         i
     }
 
-    fn complete(&mut self) -> Result<()> {
-        let options = super::completions(&self.text);
-        if let Some(first) = options.first() {
-            let prefix: Vec<_> = first
-                .chars()
-                .enumerate()
-                .take_while(|&(i, ch)| options.iter().all(|s| s.chars().nth(i) == Some(ch)))
-                .map(|(_, ch)| ch)
-                .collect();
-            if prefix.len() > self.text.len() {
-                self.text = prefix;
-                self.cursor = self.text.len();
-            } else if options.len() > 1 {
-                self.write(&options.join("  "))?;
-            }
+    fn restore_draft(&mut self) {
+        if let Some((text, cursor)) = self.saved.take() {
+            self.text = text;
+            self.cursor = cursor;
         }
-        Ok(())
+        self.menu = menu::Menu::default();
+        self.dirty = true;
     }
 
-    pub(super) fn input(&mut self, prompt: &str) -> Result<Input> {
-        self.read(prompt, false)
-    }
-
-    pub(super) fn chat_input(&mut self, prompt: &str) -> Result<Input> {
-        self.read(prompt, true)
-    }
-
-    fn read(&mut self, prompt: &str, commands: bool) -> Result<Input> {
+    pub(super) fn read(&mut self, prompt: &str) -> Result<Input> {
         if let Some(pipe) = &self.pipe {
             return match pipe.recv_timeout(Duration::from_millis(50)) {
                 Ok(line) => Ok(Input::Line(line?)),
@@ -472,6 +652,7 @@ impl Console {
         }
         match event::read()? {
             Event::Resize(_, _) => {
+                self.anchor = usize::MAX;
                 self.view.resize(
                     &self.text,
                     self.cursor,
@@ -482,6 +663,7 @@ impl Console {
             }
             Event::Paste(text) => {
                 self.view.column = None;
+                self.menu = menu::Menu::default();
                 let chars: Vec<_> = text
                     .replace("\r\n", "\n")
                     .replace('\r', "\n")
@@ -499,13 +681,63 @@ impl Console {
                 if !matches!(key.code, KeyCode::Up | KeyCode::Down) {
                     self.view.column = None;
                 }
+                self.dirty = true;
+                let options = self.menu.options(self.home.is_some(), &self.text);
+                match key.code {
+                    KeyCode::Char('o' | 'r')
+                        if control && self.home.is_some() && self.saved.is_none() =>
+                    {
+                        if key.code == KeyCode::Char('r') {
+                            return Ok(Input::Line("/resume".into()));
+                        }
+                        self.saved = Some((std::mem::take(&mut self.text), self.cursor));
+                        self.menu = menu::Menu::default();
+                        self.text.push('/');
+                        self.cursor = 1;
+                        return Ok(Input::Waiting);
+                    }
+                    KeyCode::Esc if self.saved.is_some() => {
+                        self.restore_draft();
+                        return Ok(Input::Waiting);
+                    }
+                    KeyCode::Esc if !options.is_empty() => {
+                        if self.text == ['/'] {
+                            self.text.clear();
+                            self.cursor = 0;
+                        }
+                        self.menu.hidden = true;
+                        return Ok(Input::Waiting);
+                    }
+                    KeyCode::Up | KeyCode::Down if !options.is_empty() => {
+                        let delta = if key.code == KeyCode::Up {
+                            options.len() - 1
+                        } else {
+                            1
+                        };
+                        self.menu.index = (self.menu.index + delta) % options.len();
+                        return Ok(Input::Waiting);
+                    }
+                    KeyCode::Tab | KeyCode::Enter
+                        if !options.is_empty() && !alt && self.cursor == self.text.len() =>
+                    {
+                        let choice = options[self.menu.index].0;
+                        let complete = choice.trim_end().chars().eq(self.text.iter().copied());
+                        self.text = choice.chars().collect();
+                        self.cursor = self.text.len();
+                        self.menu.hidden = true;
+                        if key.code == KeyCode::Tab
+                            || choice.ends_with(' ')
+                            || (!complete && self.home.is_none() && menu::changes_study(choice))
+                        {
+                            return Ok(Input::Waiting);
+                        }
+                    }
+                    _ => self.menu = menu::Menu::default(),
+                }
                 match key.code {
                     KeyCode::Char('c') if control => return Ok(Input::Exit),
                     KeyCode::Char('d') if control && self.text.is_empty() => {
                         return Ok(Input::Exit)
-                    }
-                    KeyCode::Tab if commands && self.cursor == self.text.len() => {
-                        self.complete()?
                     }
                     KeyCode::Enter if alt => {
                         self.text.insert(self.cursor, '\n');
@@ -521,9 +753,19 @@ impl Console {
                         }
                         self.text.clear();
                         self.cursor = 0;
+                        if self.saved.is_some()
+                            && (!line.starts_with('/') || line.starts_with("//"))
+                        {
+                            self.restore_draft();
+                            return Ok(Input::Waiting);
+                        }
+                        self.restore_draft();
                         self.history_index = None;
                         self.draft = Default::default();
                         self.dirty = true;
+                        if self.home.is_some() {
+                            return Ok(Input::Line(line));
+                        }
                         let mut output = io::stdout().lock();
                         self.view.erase(&mut output)?;
                         output.flush()?;
@@ -601,7 +843,11 @@ impl Drop for Console {
     fn drop(&mut self) {
         if self.interactive {
             let mut output = io::stdout().lock();
-            let _ = self.view.erase(&mut output);
+            if self.home.is_some() {
+                let _ = execute!(output, LeaveAlternateScreen);
+            } else {
+                let _ = self.view.erase(&mut output);
+            }
             let _ = execute!(output, DisableBracketedPaste);
             let _ = terminal::disable_raw_mode();
         }

@@ -22,7 +22,11 @@ The prebuilt package runs on Linux x86-64 with glibc 2.35 or later and OpenSSL 3
 
 ## Start a study
 
-Run `origo` and paste your research goal. Press Alt+Enter to add a line. Use the arrow keys to edit the draft and Enter to submit. On first use, select a model when prompted. For a longer study, put the primary objective, constraints, methods and deliverables in a Markdown file.
+Run `origo` to open the terminal. Paste the objective, constraints and deliverables, or type `/goal-file goal.md` to edit a file before submitting. Use Alt+Enter for a new line and Enter to start. On first use, choose a model when prompted.
+
+Type `/` to see commands. Use ↑↓ to choose, Tab to complete and Esc to close. While drafting, press Ctrl+O to add a reference, copy a local file or attach a source selection. Ctrl+R opens recent studies. Esc returns to the draft.
+
+To start directly from a file, run
 
 ```bash
 origo --goal-file goal.md

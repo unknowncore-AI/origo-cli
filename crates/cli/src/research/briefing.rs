@@ -17,13 +17,13 @@ pub struct GoalInput {
     goal_file: Option<PathBuf>,
     /// Reference a workspace URI, URL or execution host path in place. Repeat as needed.
     #[arg(long, value_name = "LOCATION", value_parser = clap::builder::NonEmptyStringValueParser::new())]
-    reference: Vec<String>,
+    pub(super) reference: Vec<String>,
     /// Attach a Knowledge or Universe selection. Repeat for more files, or use '-' for stdin.
     #[arg(long, value_name = "FILE")]
-    sources_file: Vec<PathBuf>,
+    pub(super) sources_file: Vec<PathBuf>,
     /// Copy a file or a directory's contents into briefing/. Repeat for more paths.
     #[arg(long, value_name = "PATH")]
-    briefing: Vec<PathBuf>,
+    pub(super) briefing: Vec<PathBuf>,
 }
 
 impl GoalInput {
@@ -188,7 +188,12 @@ pub(super) struct Materials {
 impl Materials {
     pub(super) fn create(&self, api: &ResearchApi, mut body: Value, id: &str) -> Result<Value> {
         if !self.files.is_empty() {
-            body["briefing_files"] = self.files.keys().map(String::as_str).collect::<Vec<_>>().into();
+            body["briefing_files"] = self
+                .files
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .into();
         }
         if self.references.is_empty() {
             return api.command(&["sessions"], body, Some(id.into()));

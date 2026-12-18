@@ -2,7 +2,7 @@ use super::{checked, endpoint, field, input_text, ResearchApi, Result, Value};
 use aros_protocol::ResearchMessageSourceInput;
 use clap::Args;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -88,6 +88,7 @@ pub(super) fn sources(
         return Err("Use stdin for either text or a single source selection. Supply the other inputs as files.".into());
     }
     let mut selected = Vec::new();
+    let mut seen = HashSet::new();
     for path in paths {
         let selection = if path == Path::new("-") {
             serde_json::from_reader(std::io::stdin().lock())?
@@ -102,7 +103,13 @@ pub(super) fn sources(
             return Err(format!("No sources selected in {}.", path.display()).into());
         }
         for source in records {
-            if !selected.contains(&source) {
+            let identity = (
+                &source.scope,
+                &source.r#ref,
+                &source.location,
+                &source.anchor,
+            );
+            if seen.insert(serde_json::to_vec(&identity)?) {
                 selected.push(source);
             }
         }
@@ -120,10 +127,15 @@ fn parse_selection(selection: Value) -> Result<Vec<ResearchMessageSourceInput>> 
     items
         .iter()
         .map(|item| {
-            let mut source = serde_json::json!({"ref": item["ref"], "scope": item["scope"]});
-            if let Some(location) = item.get("excerpt_location") {
-                source["location"] = location.clone();
-            }
+            let excerpt = item
+                .get("excerpt_location")
+                .filter(|value| !value.is_null());
+            let source = serde_json::json!({
+                "ref": excerpt.map_or(&item["ref"], |location| &location["ref"]),
+                "scope": item["scope"],
+                "location": excerpt.unwrap_or(&item["location"]),
+                "anchor": item["anchor"],
+            });
             serde_json::from_value(source).map_err(Into::into)
         })
         .collect()
@@ -208,5 +220,39 @@ impl Materials {
             checked(response).map_err(|e| format!("Could not upload {name}: {e}"))?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sources;
+    use serde_json::json;
+    use std::fs;
+
+    #[test]
+    fn selections_keep_the_matched_version_and_each_distinct_passage_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = dir.path().join("query.json");
+        let picked = dir.path().join("picked.json");
+        let scope = json!({"user_id": "local", "workspace_id": "lab"});
+        let original = json!({"origin": "lab", "object_id": "paper", "version_id": "v1"});
+        let overview = json!({"origin": "lab", "object_id": "summary", "version_id": "v2"});
+        let location = json!({"ref": overview, "pointer": "/overview", "offset": 714});
+        let hit = json!({"ref": original, "scope": scope, "excerpt_location": location});
+        let first = json!({"ref": overview, "scope": scope, "location": location});
+        let mut alias = first.clone();
+        alias["title"] = json!("Another label");
+        let mut next = first.clone();
+        next["location"]["offset"] = json!(720);
+        let mut anchored = next.clone();
+        anchored["anchor"] = json!("result");
+        fs::write(&page, json!({"items": [hit, anchored]}).to_string()).unwrap();
+        fs::write(&picked, json!([alias, next]).to_string()).unwrap();
+
+        let selected = sources(vec![page.clone(), picked, page], false).unwrap();
+        assert_eq!(
+            serde_json::to_value(selected).unwrap(),
+            json!([first, anchored, next])
+        );
     }
 }

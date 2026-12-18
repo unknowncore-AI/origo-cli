@@ -519,9 +519,7 @@ impl LocalExecutor {
                 _resources: resources,
             }))
         } else {
-            receipt.status = ExecutionStatus::Cancelled;
-            receipt.completed_at = Some(now());
-            storage::write_json(&dir.join("receipt.json"), receipt)?;
+            crate::job_control::cancel_before_start(dir, receipt)?;
             Ok(None)
         }
     }
@@ -553,7 +551,7 @@ impl LocalExecutor {
         self.apply_resource_environment(&b, &mut r, receipt);
         match &b {
             BackendConfig::Local { .. } => {
-                crate::process::supervise(&r, &self.workspace, cwd, dir, receipt, None, self.process_owner.as_deref())
+                crate::process::supervise(&r, &self.workspace, cwd, dir, receipt, crate::process::ProcessMode::Local, self.process_owner.as_deref())
             }
             BackendConfig::Container { .. } => {
                 container::run(self, &b, &r, cwd, dir, receipt, admission.slot)

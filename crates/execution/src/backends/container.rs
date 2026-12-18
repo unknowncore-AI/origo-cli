@@ -202,7 +202,7 @@ pub(super) fn run(
         e.workspace().root(),
         dir,
         receipt,
-        Some(b),
+        crate::process::ProcessMode::Container(b),
         e.process_owner.as_deref(),
     );
     if let Err(error) = outcome {

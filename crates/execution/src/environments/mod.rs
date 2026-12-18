@@ -617,8 +617,9 @@ impl LocalExecutor {
             return Ok(None);
         }
         let mut reserved = None;
+        let cancel = directory.join("cancel");
         let checked = validation::installed(
-            &self.state_root, &definition, self.workspace.root(), false, true,
+            &self.state_root, &definition, self.workspace.root(), false, true, Some(&cancel),
             |materials| {
                 reserved = self.reserve_capacity(backend, request, directory, receipt)?;
                 if reserved.is_none() {
@@ -637,9 +638,14 @@ impl LocalExecutor {
                 Ok(installed)
             },
         );
-        if receipt.status != aros_protocol::ExecutionStatus::Cancelled {
-            checked?;
+        if receipt.status == aros_protocol::ExecutionStatus::Cancelled {
+            return Ok(None);
         }
+        if cancel.exists() {
+            crate::job_control::cancel_before_start(directory, receipt)?;
+            return Ok(None);
+        }
+        checked?;
         Ok(reserved)
     }
 
@@ -649,12 +655,18 @@ impl LocalExecutor {
         directory: &Path,
         request: &ExecutionRequest,
     ) -> Result<()> {
-        use crate::process::{new_receipt, supervise, ExecutionIo};
+        use crate::process::{new_receipt, supervise, ExecutionIo, ProcessMode};
         let scratch = tempfile::tempdir_in(directory)?;
         let path = scratch.path();
         storage::write_json(&path.join("io.json"), &ExecutionIo::Pipes)?;
         let mut receipt = new_receipt(probe);
-        supervise(probe, &self.workspace, self.workspace.root(), path, &mut receipt, None, None)?;
+        supervise(
+            probe, &self.workspace, self.workspace.root(), directory, &mut receipt,
+            ProcessMode::Preparation { scratch: path }, self.process_owner.as_deref(),
+        )?;
+        if receipt.status == aros_protocol::ExecutionStatus::Cancelled {
+            return Err(backends::invalid("Python activation cancelled"));
+        }
         if receipt.status != aros_protocol::ExecutionStatus::Completed || receipt.exit_code != Some(0) {
             let error = std::fs::read(path.join("stderr"))?;
             let length = request.max_output_bytes.unwrap_or(u64::MAX).min(error.len() as u64);

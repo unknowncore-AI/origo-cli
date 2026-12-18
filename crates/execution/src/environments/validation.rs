@@ -169,6 +169,7 @@ pub(super) fn installed<T: Serialize + DeserializeOwned>(
     workspace: &Path,
     confined: bool,
     reuse: bool,
+    cancel: Option<&Path>,
     verify: impl FnOnce(&mut Materials) -> Result<T>,
 ) -> Result<T> {
     let reference = definition.reference()?;
@@ -185,7 +186,22 @@ pub(super) fn installed<T: Serialize + DeserializeOwned>(
     // activation takes no lock and never waits for another environment.
     let lock =
         crate::process::open_lock(&directory.join(format!("{}.lock", reference.manifest_sha256)))?;
-    fs2::FileExt::lock_exclusive(&lock)?;
+    if let Some(cancel) = cancel {
+        loop {
+            if cancel.exists() {
+                return Err(invalid("environment activation cancelled"));
+            }
+            match fs2::FileExt::try_lock_exclusive(&lock) {
+                Ok(()) => break,
+                Err(error) if crate::platform::lock_is_contended(&error) => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    } else {
+        fs2::FileExt::lock_exclusive(&lock)?;
+    }
     if reuse {
         if let Some(value) = cached() {
             return Ok(value);

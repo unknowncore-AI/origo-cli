@@ -143,6 +143,12 @@ impl LocalExecutor {
     }
 }
 
+pub(crate) fn cancel_before_start(directory: &Path, receipt: &mut ExecutionReceipt) -> Result<()> {
+    receipt.status = ExecutionStatus::Cancelled;
+    receipt.completed_at = Some(crate::process::now());
+    storage::write_json(&directory.join("receipt.json"), receipt)
+}
+
 /// A queued job can pause before crossing its backend's native launch boundary.
 pub(crate) fn await_admission(directory: &Path, receipt: &mut ExecutionReceipt) -> Result<()> {
     while !directory.join("cancel").exists() && pause_requested(directory)? {

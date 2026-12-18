@@ -71,6 +71,10 @@ pub(super) fn actor(name: &str) -> &str {
 }
 
 pub(super) fn message(message: &Value) -> String {
+    render_message(message, false)
+}
+
+fn render_message(message: &Value, skip_goal: bool) -> String {
     let mut actor = actor(field(message, "actor")).to_owned();
     if field(message, "actor") == "human" {
         if let Some(human) = message["human_user_id"].as_str() {
@@ -81,6 +85,7 @@ pub(super) fn message(message: &Value) -> String {
         .as_array()
         .into_iter()
         .flatten()
+        .skip(usize::from(skip_goal))
         .filter_map(|block| match field(block, "type") {
             "text" => Some(plain(field(block, "text"))),
             "image" | "audio" | "file" => Some(format!(
@@ -108,6 +113,9 @@ pub(super) fn message(message: &Value) -> String {
             plain(field(&source["ref"], "object_id")),
             plain(field(&source["ref"], "version_id"))
         ));
+    }
+    if skip_goal && content.is_empty() {
+        return String::new();
     }
     format!("{}\n{}", plain(&actor), content.join("\n"))
 }
@@ -370,11 +378,14 @@ pub(super) fn usage(session: &Value) -> String {
             continue;
         }
         if let Some(count) = budget[used].as_u64() {
-            let limit = budget[maximum]
-                .as_u64()
-                .map(|n| format!("/{n}"))
-                .unwrap_or_default();
-            parts.push(format!("{label} {count}{limit}"));
+            let limit = budget[maximum].as_u64();
+            if used == "steps_used" && super::wait::outcome(session) == Some("completed") {
+                let cap = limit.map(|n| format!(" (limit {n})")).unwrap_or_default();
+                parts.push(format!("Steps used {count}{cap}"));
+            } else {
+                let cap = limit.map(|n| format!("/{n}")).unwrap_or_default();
+                parts.push(format!("{label} {count}{cap}"));
+            }
         }
     }
     parts.join(" · ")
@@ -433,19 +444,16 @@ fn session_text(session: &Value, status: &str, recent: bool) -> String {
         if recent && item["kind"] == "original_goal" {
             continue;
         }
-        if item["kind"] == "original_goal"
+        let first = &item["content"][0];
+        let repeated_goal = item["kind"] == "original_goal"
             && item["actor"] == "human"
-            && item["sources"].as_array().is_none_or(Vec::is_empty)
-            && item["content"].as_array().is_some_and(|blocks| {
-                blocks.len() == 1
-                    && blocks[0]["type"] == "text"
-                    && field(&blocks[0], "text").trim() == goal
-            })
-        {
-            continue;
+            && first["type"] == "text"
+            && field(first, "text").trim() == goal;
+        let rendered = render_message(item, repeated_goal);
+        if !rendered.is_empty() {
+            text.push_str("\n\n");
+            text.push_str(&rendered);
         }
-        text.push_str("\n\n");
-        text.push_str(&message(item));
     }
     if recent
         && (session["conversation_has_more"] == true

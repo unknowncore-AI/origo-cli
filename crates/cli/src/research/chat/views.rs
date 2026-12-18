@@ -3,6 +3,43 @@ use super::{display, field, ResearchApi, Result, Value};
 use aros_protocol::{DirectoryListing, EntryKind};
 use std::time::Duration;
 
+pub(super) fn status_line(session: &Value, status: &str) -> String {
+    let mut line = status.lines().next().unwrap_or_default().to_owned();
+    let main = &session["main_run"];
+    let actor = field(main, "actor");
+    if !actor.is_empty() && matches!(field(main, "status"), "running" | "ready" | "waiting") {
+        line.push_str(&format!(" · {}", display::actor(actor)));
+    }
+    line
+}
+
+fn activity(session: &Value) -> String {
+    let mut rows = Vec::new();
+    for run in session["runs"].as_array().into_iter().flatten() {
+        let status = field(run, "status");
+        if !matches!(
+            status,
+            "running" | "waiting" | "ready" | "pending_create" | "paused" | "cancelling"
+        ) {
+            continue;
+        }
+        let mut row = format!(
+            "{} · {}",
+            display::actor(field(run, "actor")),
+            status.replace('_', " ")
+        );
+        let reason = field(run, "waiting_reason");
+        if status == "waiting" && !reason.is_empty() {
+            row.push_str(&format!(" ({})", reason.replace('_', " ")));
+        }
+        if let Some(title) = run["title"].as_str().filter(|t| !t.is_empty()) {
+            row.push_str(&format!(" · {title}"));
+        }
+        rows.push(row);
+    }
+    rows.join("\n")
+}
+
 pub(super) enum View {
     Status,
     Goal,
@@ -140,11 +177,15 @@ impl View {
                 }
                 text
             }
-            Self::Status => [api.conversation_status(&session), decisions()]
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n"),
+            Self::Status => [
+                api.conversation_status(&session),
+                activity(&session),
+                decisions(),
+            ]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
             Self::Files { area, path } => return files(api, &session, area, &path),
             Self::History(_) => unreachable!(),
         })

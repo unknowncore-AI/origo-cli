@@ -530,11 +530,11 @@ impl ResearchApi {
         let events = page
             .as_array()
             .ok_or("research events must be a JSON array")?;
+        let before = cursor.events;
         for event in events {
             let seq = number(event, "seq")?;
             if seq > through {
-                cursor.more_events = false;
-                return Ok(());
+                break;
             }
             if seq <= cursor.events {
                 return Err("research event cursor did not advance".into());
@@ -542,7 +542,17 @@ impl ResearchApi {
             emit(event)?;
             cursor.events = seq;
         }
-        cursor.more_events = events.len() == 200 && cursor.events < through;
+        // A short page can precede the snapshot's final event.
+        cursor.more_events = if through == u64::MAX {
+            events.len() == 200
+        } else {
+            if cursor.events < through && cursor.events == before {
+                return Err(format!(
+                    "Missing research events after {} through {through}.", cursor.events
+                ).into());
+            }
+            cursor.events < through
+        };
         Ok(())
     }
 

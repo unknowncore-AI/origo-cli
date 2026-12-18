@@ -2,6 +2,8 @@
 set -euo pipefail
 
 release=0.1.0-preview.1
+archive=origo-cli-linux-x64-preview.tgz
+url="https://github.com/unknowncore-AI/origo-cli/releases/download/v$release/$archive"
 prefix=${PREFIX:-"$HOME/.local"}
 [[ $prefix = /* ]] || prefix="$PWD/$prefix"
 root="$prefix/share/origo-cli"
@@ -22,6 +24,12 @@ install_origo() (
         exit 1
     fi
     mkdir -p "$prefix/share"
+    # Several scripts can start the first local session at the same time.
+    exec 8>>"$prefix/share/.origo-install.lock"
+    flock 8
+    if [[ $mode == --npm && $# == 1 && -x $native && -f $root/install.sh && ! $bundle/bin/origo -nt $native ]]; then
+        exit 0
+    fi
     stage=$(mktemp -d "$prefix/share/.origo-XXXXXXXX")
     trap 'rm -rf "$stage"' EXIT
     if [[ -d $root ]]; then
@@ -38,12 +46,11 @@ install_origo() (
             packages=(./contracts/generated/python ./extensions ./research)
             ;;
         --npm|download|--local)
-            if [[ -n $bundle && -d $bundle/wheels ]]; then
+            if [[ -n $bundle && -d $bundle/wheels && $# == 1 ]]; then
                 cd "$bundle"
             else
-                url="https://github.com/unknowncore-AI/origo-cli/releases/download/v$release"
-                echo "Downloading Origo CLI $release" >&2
-                curl -fsSL "$url/origo-cli-linux-x64.tgz" | tar -xz -C "$stage"
+                echo "Downloading Origo CLI" >&2
+                curl -fsSL "${2:-$url}" | tar -xz -C "$stage"
                 cd "$stage/package"
             fi
             binaries=bin
@@ -98,11 +105,33 @@ elif [[ ${BASH_SOURCE[0]} == "$0" ]]; then
         prefix=$(dirname "$(dirname "$bundle")")
         mode=--npm
         if [[ $prefix/bin/origo -ef $bundle/bin/origo ]]; then mode=download; fi
-        latest=$(curl -fsSL https://raw.githubusercontent.com/unknowncore-AI/origo-cli/main/install.sh)
-        if grep -Fxq "release=$release" <<<"$latest"; then
+        latest=$(curl -fsSL https://api.github.com/repos/unknowncore-AI/origo-cli/releases |
+            "$bundle/venv/bin/python" -c '
+import datetime, json, os, sys
+current, installed = sys.argv[1:]
+for release in json.load(sys.stdin):
+    packages = [a for a in release["assets"] if a["state"] == "uploaded"
+                and a["name"].startswith("origo-cli-linux-x64") and a["name"].endswith(".tgz")]
+    if packages:
+        package = max(packages, key=lambda a: a["created_at"])
+        published = datetime.datetime.fromisoformat(package["created_at"]).timestamp()
+        if published > os.path.getmtime(installed) or (
+            any(a["browser_download_url"] == current for a in packages) and
+            package["browser_download_url"] != current
+        ):
+            print(package["browser_download_url"])
+        break
+else:
+    sys.exit("No Linux x86-64 package is published.")
+' "$url" "$native")
+        if [[ -z $latest ]]; then
             echo "Origo CLI $release is up to date."
         else
-            PREFIX="$prefix" bash -s -- "$mode" <<<"$latest"
+            root="$bundle"
+            entry="$prefix/bin/origo"
+            native="$root/bin/origo"
+            install_origo "$mode" "$latest"
+            echo "Origo CLI updated."
         fi
     elif [[ $# == 0 && -d $bundle/wheels ]]; then
         install_origo --local

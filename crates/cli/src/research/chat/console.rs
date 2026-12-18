@@ -6,6 +6,7 @@ use crossterm::{
         KeyModifiers,
     },
     execute, queue,
+    style::{Attribute, SetAttribute},
     terminal::{self, Clear, ClearType},
 };
 use std::{
@@ -181,6 +182,7 @@ pub(super) struct Console {
     text: Vec<char>,
     cursor: usize,
     prompt: String,
+    status: String,
     dirty: bool,
     history: Vec<Vec<char>>,
     history_index: Option<usize>,
@@ -216,6 +218,7 @@ impl Console {
             text: Vec::new(),
             cursor: 0,
             prompt: String::new(),
+            status: String::new(),
             dirty: true,
             history: Vec::new(),
             history_index: None,
@@ -223,6 +226,11 @@ impl Console {
             view: View::default(),
             live: None,
         })
+    }
+
+    pub(super) fn status(&mut self, text: String) {
+        self.status = text;
+        self.dirty = true;
     }
 
     pub(super) fn write(&mut self, text: &str) -> Result<()> {
@@ -331,7 +339,21 @@ impl Console {
                 write!(frame, "{}", if ch == '\t' { '⇥' } else { ch })?;
             }
         }
-        let below = end - 1 - view.row;
+        let mut below = end - 1 - view.row;
+        if lines >= 4 && cols >= 16 && !self.status.is_empty() {
+            write!(frame, "\r\n")?;
+            queue!(frame, SetAttribute(Attribute::Dim))?;
+            let mut room = cols - 1;
+            for ch in self.status.chars().filter(|ch| !ch.is_control()) {
+                let Some(left) = room.checked_sub(cells(ch)) else {
+                    break;
+                };
+                write!(frame, "{ch}")?;
+                room = left;
+            }
+            queue!(frame, SetAttribute(Attribute::Reset))?;
+            below += 1;
+        }
         if below > 0 {
             queue!(frame, MoveUp(below as u16))?;
         }

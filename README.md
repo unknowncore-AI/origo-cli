@@ -7,14 +7,14 @@ Give Origo a research question in your terminal. It can search papers, run code,
 ## Install
 
 ```bash
-npm install -g https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64.tgz
+npm install -g https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-preview.tgz
 ```
 
-The package includes the Linux binaries and sets up Python on first use. To install without Node.js, extract the same archive and run its installer.
+Run `origo -h` for a short guide or `origo --help` for every command. The npm package can show help and connect with `origo --host URL` immediately. It sets up Python on the first local run. To install without Node.js, extract the same archive and run its installer.
 
 ```bash
 dir=$(mktemp -d)
-curl -fsSL https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64.tgz | tar -xz -C "$dir"
+curl -fsSL https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-preview.tgz | tar -xz -C "$dir"
 "$dir/package/install.sh"
 ```
 
@@ -75,7 +75,7 @@ origo resume --pick
 
 `status` and `resume` use the newest unarchived session. In the picker, type part of the title, objective or ID, move with ↑ and ↓, and press Enter to open a study. Tab loads older sessions. To select a known study directly, use `origo resume --session ID`. A paused study stays paused when you reconnect.
 
-Inside a session, Tab completes commands. Ctrl+P and Ctrl+N recall earlier inputs and return to your draft.
+The line below your draft shows the current activity and participant. Use `/status` to see individual tasks and what they are waiting for. Tab completes commands. Ctrl+P and Ctrl+N recall earlier inputs and return to your draft.
 
 | To inspect | Commands |
 | --- | --- |
@@ -104,7 +104,7 @@ origo --goal-file goal.md --print > conclusion.md
 origo run --goal-file goal.md --wait --json
 ```
 
-`--jsonl` writes a session record with `id` immediately, then one record per event, then a result. Save the last processed `event.seq`. After a disconnect, read only the remaining events from the same study.
+`--jsonl` writes a session record with `id` immediately, then one record per event, then a result. Save the last processed `event.seq`. If the connection drops, the CLI prints a command to continue from the last event it wrote. After a disconnect, read only the remaining events from the same study.
 
 ```bash
 origo session wait "$ID" --jsonl --after "$SEQ"
@@ -122,7 +122,9 @@ Run `origo service status` to locate your workspace. Sessions and settings live 
 
 ## Update
 
-Use `origo update` for a new release. To refresh an earlier build of this same preview, repeat the install command above using your original installation method. Let active work finish and run `origo service down` first. Sessions and model connections stay in the data directory.
+Run `origo update` to check the published Linux packages, including updates within this preview. If the service is running, let active work finish and run `origo service down` before installing. Sessions and model connections stay in the data directory.
+
+If you installed an earlier build of this preview, repeat the install command above once using the same method.
 
 ## Build from source
 

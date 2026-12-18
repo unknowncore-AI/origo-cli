@@ -489,7 +489,15 @@ pub(super) fn subject(session: &Value) -> String {
     label
 }
 
+// Keep redirected output tab-separated. In a terminal, wrap between the
+// session state and the subject instead of splitting the subject mid-word.
 pub(super) fn sessions(sessions: &Value) -> String {
+    use std::io::{self, IsTerminal};
+    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+    let columns = io::stdout()
+        .is_terminal()
+        .then(|| usize::from(terminal_size().0));
     let items = sessions
         .as_array()
         .or_else(|| sessions["items"].as_array())
@@ -503,13 +511,34 @@ pub(super) fn sessions(sessions: &Value) -> String {
             } else {
                 ""
             };
-            format!(
-                "{}\t{}{}\t{}",
-                field(session, "id"),
-                progress(session),
-                visibility,
-                subject(session)
-            )
+            let id = field(session, "id");
+            let state = progress(session);
+            let title = subject(session);
+            let Some(width) = columns else {
+                return format!("{id}\t{state}{visibility}\t{title}");
+            };
+            let heading = format!("{id}  {state}{visibility}");
+            if title.is_empty() {
+                return heading;
+            }
+            if heading.width() + title.width() + 3 <= width {
+                return format!("{heading}   {title}");
+            }
+            let mut text = format!("{heading}\n  ");
+            if title.width() + 2 <= width {
+                text.push_str(&title);
+            } else {
+                let mut remaining = width.saturating_sub(3);
+                for ch in title.chars() {
+                    let Some(left) = remaining.checked_sub(ch.width().unwrap_or(0)) else {
+                        break;
+                    };
+                    text.push(ch);
+                    remaining = left;
+                }
+                text.push('…');
+            }
+            text
         })
         .collect::<Vec<_>>();
     if items.is_empty() {

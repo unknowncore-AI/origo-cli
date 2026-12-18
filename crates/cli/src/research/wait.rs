@@ -147,18 +147,79 @@ pub(super) fn finish(
         events: after,
         ..Default::default()
     };
-    let mut previous = String::new();
     if output.jsonl {
         line(&json!({"type":"session","id":id,"after":after}))?;
     }
+    let command = api
+        .shared
+        .as_ref()
+        .map(|route| route.command_prefix())
+        .unwrap_or_else(|| "origo".into());
+    let (session, result) =
+        follow(api, id, json, &output, &mut cursor, initial).map_err(|error| {
+            if error.is::<io::Error>() {
+                return error;
+            }
+            let mode = if output.jsonl {
+                format!(" --jsonl --after {}", cursor.events)
+            } else if output.print {
+                " --print".into()
+            } else if json {
+                " --json".into()
+            } else {
+                String::new()
+            };
+            format!("{error}\nOn the same host, resume with {command} session wait {id}{mode}")
+                .into()
+        })?;
+    if output.jsonl {
+        let mut data = summary(api, &session)?;
+        data["type"] = json!("result");
+        line(&data)?;
+    } else if output.print {
+        if result == "completed" {
+            let data = summary(api, &session)?;
+            let text = data["answer"].as_str().ok_or_else(|| {
+                format!("No closing text was recorded. Inspect {command} session history {id}.")
+            })?;
+            writeln!(io::stdout().lock(), "{}", display::plain(text))?;
+        }
+    } else {
+        report(api, &session, json, true)?;
+    }
+    if result != "completed" {
+        let action = match result {
+            "budget_exhausted" => format!("View limits with {command} session budget {id}"),
+            "paused" => format!("Resume with {command} session control {id} resume"),
+            "needs_input" => format!("Answer in {command} chat --session {id}"),
+            _ => format!("Inspect with {command} session show {id}"),
+        };
+        let prefix = if json || output.jsonl || output.print {
+            format!("{}\n", display::status(&session))
+        } else {
+            String::new()
+        };
+        return Err(format!("{prefix}{action}").into());
+    }
+    Ok(())
+}
+
+fn follow(
+    api: &ResearchApi,
+    id: &str,
+    json: bool,
+    output: &Output,
+    cursor: &mut Cursor,
+    initial: Option<&Value>,
+) -> Result<(Value, &'static str)> {
+    let mut previous = String::new();
     let mut compact = initial.is_some_and(|s| s.get("handoff_status").is_some());
-    let (session, result) = loop {
+    loop {
         let mut progress = if compact {
             api.request(&["sessions", id], &[("view", "progress".into())], None)
         } else {
             api.workspace(id)
-        }
-        .map_err(|e| format!("{e}\nResume waiting with origo session wait {id}"))?;
+        }?;
         if compact && outcome(&progress).is_some() {
             progress = api.workspace(id)?;
         }
@@ -171,7 +232,7 @@ pub(super) fn finish(
                 u64::MAX
             };
             while cursor.events < end {
-                api.event_page(id, &mut cursor, end, |event| {
+                api.event_page(id, cursor, end, |event| {
                     line(&json!({"type":"event","event":event}))
                 })?;
                 if !cursor.more_events || stopped.is_none() {
@@ -180,7 +241,7 @@ pub(super) fn finish(
             }
         }
         if let Some(done) = stopped {
-            break (progress, done);
+            return Ok((progress, done));
         }
         if cursor.more_events {
             continue;
@@ -193,39 +254,7 @@ pub(super) fn finish(
             }
         }
         std::thread::sleep(Duration::from_secs(1));
-    };
-    if output.jsonl {
-        let mut data = summary(api, &session)?;
-        data["type"] = json!("result");
-        line(&data)?;
-    } else if output.print {
-        if result == "completed" {
-            let data = summary(api, &session)?;
-            let text = data["answer"].as_str().ok_or_else(|| {
-                format!(
-                "No closing text was recorded for this study. Inspect origo session history {id}."
-            )
-            })?;
-            writeln!(io::stdout().lock(), "{}", display::plain(text))?;
-        }
-    } else {
-        report(api, &session, json, true)?;
     }
-    if result != "completed" {
-        let action = match result {
-            "budget_exhausted" => format!("View limits with origo session budget {id}"),
-            "paused" => format!("Resume with origo session control {id} resume"),
-            "needs_input" => format!("Answer in origo chat --session {id}"),
-            _ => format!("Inspect with origo session show {id}"),
-        };
-        let prefix = if json || output.jsonl || output.print {
-            format!("{}\n", display::status(&session))
-        } else {
-            String::new()
-        };
-        return Err(format!("{prefix}{action}").into());
-    }
-    Ok(())
 }
 
 pub(super) fn report(

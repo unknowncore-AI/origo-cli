@@ -64,21 +64,27 @@ impl Streams {
     /// same authored text twice when its live response was already displayed.
     pub fn message(&self, message: &Value) -> Option<String> {
         let id = field(message, "source_run_id");
-        let text = message["content"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|block| field(block, "type") == "text")
-            .map(|block| field(block, "text"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        if !id.is_empty() && field(message, "actor") != "human" {
+        // Decisions and progress messages share a run with its later response.
+        if !id.is_empty() && matches!(field(message, "kind"), "response" | "branch_result") {
             let mut replies = self.replies.lock().unwrap();
             let reply = replies.entry(id.into()).or_default();
-            let duplicate = !reply.text.is_empty() && reply.text == text;
             reply.canonical = true;
+            let streamed = std::mem::take(&mut reply.text);
             let _ = self.updates.send(Observation::StreamEnd(id.to_owned()));
-            if duplicate {
+            drop(replies);
+            let blocks = message["content"].as_array().map_or(&[][..], Vec::as_slice);
+            if !streamed.is_empty()
+                && !message["sources"]
+                    .as_array()
+                    .is_some_and(|sources| !sources.is_empty())
+                && blocks.iter().all(|b| b["type"] == "text")
+                && blocks
+                    .iter()
+                    .map(|b| field(b, "text"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    == streamed
+            {
                 return None;
             }
         }

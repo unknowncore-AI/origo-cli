@@ -77,6 +77,7 @@ pub(super) fn read_goal() -> Result<Option<String>> {
 }
 
 enum Observation {
+    Status(String),
     Text(Vec<String>),
     Error(String),
     Delta {
@@ -147,6 +148,8 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
     let poll_api = api.clone();
     let session_id = args.session.clone();
     let opening = display::opening(&snapshot, &status);
+    let status_line = views::status_line(&snapshot, &status);
+    let mut last_status = status_line.clone();
     let initial = snapshot;
     let poller = Poller {
         stop,
@@ -165,8 +168,19 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
                             .filter_map(|message| streams.message(message))
                             .collect();
                         lines.extend(update.lines);
+                        let mut refresh = !last_error.is_empty();
                         if let Some(snapshot) = &update.snapshot {
                             streams.observe(snapshot);
+                            let status = views::status_line(snapshot, &next.status);
+                            refresh |= last_status != status;
+                            last_status = status;
+                        }
+                        if refresh
+                            && updates
+                                .send(Observation::Status(last_status.clone()))
+                                .is_err()
+                        {
+                            break;
                         }
                         if !last_error.is_empty() {
                             lines.insert(0, "Conversation updates resumed.".into());
@@ -180,6 +194,12 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
                     Err(error) => {
                         let message = error.to_string();
                         if message != last_error {
+                            if updates
+                                .send(Observation::Status("Disconnected · Reconnecting…".into()))
+                                .is_err()
+                            {
+                                break;
+                            }
                             if updates
                                 .send(Observation::Error(reply::observation_error(error.as_ref())))
                                 .is_err()
@@ -197,9 +217,15 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
         }),
     };
     let mut console = Console::open()?;
+    console.status(status_line);
     console.write(&opening)?;
+    let prefix = api
+        .shared
+        .as_ref()
+        .map(|route| route.command_prefix())
+        .unwrap_or_else(|| "origo".into());
     console.write(&format!(
-        "/goal  ·  /results  ·  /help  ·  /exit to detach  ·  Return with origo resume --session {}",
+        "/goal  ·  /status  ·  /results  ·  /help  ·  /exit to detach\nReturn on the same host with {prefix} resume --session {}",
         display::plain(&args.session)
     ))?;
     let mut recipient = args.to;
@@ -212,6 +238,7 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
     loop {
         for update in receiver.try_iter() {
             match update {
+                Observation::Status(text) => console.status(text),
                 Observation::Text(lines) => {
                     for text in lines {
                         console.write(&text)?;
@@ -230,6 +257,8 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
                     pending.retain(|old| old.body["command_id"] != request.body["command_id"]);
                     if request.reply.is_some() {
                         console.write("Continuing the current reply.")?;
+                    } else if request.path.first().is_some_and(|part| part == "decisions") {
+                        console.write(&format!("Answer recorded for {}.", field(&value, "id")))?;
                     } else if request.path.last().is_some_and(|part| part != "messages") {
                         console.write(&display::status(&value))?;
                     }

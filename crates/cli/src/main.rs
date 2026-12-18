@@ -26,7 +26,23 @@ mod universe;
 #[command(
     name = "origo",
     display_name = "Origo CLI",
-    about = "Origo CLI  ·  Preview\n\n  origo                      Enter a research goal\n  origo \"goal\"               Start a study\n  origo --goal-file goal.md  Read a full research brief\n  origo resume               Return to your latest session\n  origo resume --pick        Find and open a study\n  origo status               See progress and results\n  origo sessions             List your sessions\n  origo update               Update the local installation\n\n  origo run - --jsonl < goal.md",
+    about = r#"Origo CLI  ·  Preview
+
+Start a study
+  origo                          Enter a research objective
+  origo "goal"                   Start with a quoted objective
+  origo --goal-file goal.md      Use a complete research brief
+  origo run - --jsonl < goal.md  Stream events to a script
+
+Return to work
+  origo status                   See progress and results
+  origo sessions                 List recent studies
+  origo resume                   Open the latest study
+  origo resume --pick            Search and open a study
+
+  origo update                   Update the local installation
+  origo --help                   Show all commands and options"#,
+    long_about = "Start, follow and resume research from the terminal. Run origo -h for a short guide.",
     override_usage = "origo [OPTIONS] [GOAL]\n       origo [OPTIONS] <COMMAND>",
     version
 )]
@@ -285,6 +301,9 @@ fn update() -> Result<(), Box<dyn Error>> {
 fn run() -> Result<(), Box<dyn Error>> {
     service::prepare_cli_stdio()?;
     let mut cli = Args::command();
+    if std::env::args_os().skip(1).eq(["-h"]) {
+        cli = cli.help_template("{about}");
+    }
     let matches = cli.get_matches_mut();
     // A goal and a subcommand are separate entry points. Global connection options apply to both.
     if matches.subcommand().is_some() && cli.get_arguments().any(|arg| {
@@ -643,6 +662,12 @@ pub(crate) fn checked(response: Response) -> Result<Response, Box<dyn Error>> {
         return Ok(response);
     }
     let status = response.status();
+    if response.headers().get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|mime| mime.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("text/html"))
+    {
+        return Err(format!("HTTP {status} at {}", response.url().path()).into());
+    }
     let body = response.text()?;
     let value: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({"message": body}));
     Err(format!(

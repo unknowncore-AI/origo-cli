@@ -7,7 +7,7 @@ Run an autonomous research session from your terminal. Give Origo a question and
 ## Install
 
 ```bash
-npm install -g github:unknowncore-AI/origo-cli
+npm install -g https://github.com/unknowncore-AI/origo-cli/archive/refs/heads/main.tar.gz
 ```
 
 Run `origo` to download the Linux runtime and connect your model. If you prefer to install without Node.js, use Bash.
@@ -16,7 +16,7 @@ Run `origo` to download the Linux runtime and connect your model. If you prefer 
 curl -fsSL https://raw.githubusercontent.com/unknowncore-AI/origo-cli/main/install.sh | bash
 ```
 
-The prebuilt runtime targets Linux x86-64 with glibc 2.39 or later and OpenSSL 3. Both methods use `curl` and `tar`. The installer sets up Python and its dependencies. The Bash installer places `origo` in `~/.local/bin`.
+The prebuilt runtime targets Linux x86-64 with glibc 2.39 or later and OpenSSL 3. Both methods use `curl`, `tar`, and `flock`. The installer sets up Python and its dependencies. The Bash installer places `origo` in `~/.local/bin`.
 
 ## Start a study
 

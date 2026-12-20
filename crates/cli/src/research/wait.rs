@@ -56,21 +56,23 @@ pub(super) fn outcome(session: &Value) -> Option<&'static str> {
 }
 
 fn closing_message(messages: &Value, step: &Value) -> Option<String> {
-    // Follow-up dialogue may have arrived after the final step.
     let step_id = step["id"].as_str()?;
-    let messages = messages.as_array()?;
-    let message = messages
-        .iter()
-        .rev()
-        .find(|m| m["step_id"] == step_id && m["kind"] == "response" && m["actor"] != "human")?;
-    let text = message["content"]
+    // A handoff can add an empty response after the researcher's answer.
+    messages
         .as_array()?
         .iter()
-        .filter(|b| b["type"] == "text")
-        .filter_map(|b| b["text"].as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    (!text.trim().is_empty()).then_some(text)
+        .rev()
+        .filter(|m| m["step_id"] == step_id && m["kind"] == "response" && m["actor"] != "human")
+        .find_map(|m| {
+            let text = m["content"]
+                .as_array()?
+                .iter()
+                .filter(|b| b["type"] == "text")
+                .filter_map(|b| b["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            (!text.trim().is_empty()).then_some(text)
+        })
 }
 
 fn answer(api: &ResearchApi, session: &Value, step: &Value) -> Result<Option<String>> {
@@ -308,6 +310,24 @@ pub(super) fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_message_skips_empty_handoffs_without_crossing_steps() {
+        let step = json!({"id": "final"});
+        let messages = json!([
+            {"step_id":"final", "actor":"Agent1", "kind":"response", "content":[
+                {"type":"text", "text":"result"}, {"type":"text", "text":"details"}
+            ]},
+            {"step_id":"final", "actor":"SessionSpirit", "kind":"response", "content":[]},
+            {"step_id":"final", "actor":"human", "kind":"response", "content":[{"type":"text", "text":"follow-up"}]},
+            {"step_id":"other", "actor":"Agent1", "kind":"response", "content":[{"type":"text", "text":"unrelated"}]}
+        ]);
+        assert_eq!(
+            closing_message(&messages, &step).as_deref(),
+            Some("result\ndetails")
+        );
+        assert_eq!(closing_message(&messages, &json!({"id":"empty"})), None);
+    }
 
     #[test]
     fn resume_targets_the_original_service_path_and_project() {

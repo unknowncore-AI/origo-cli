@@ -63,6 +63,10 @@ impl Fixture {
     }
 
     fn submit(&self, harness: &Harness, url: &str) {
+        self.submit_with_scope(harness, url, None);
+    }
+
+    fn submit_with_scope(&self, harness: &Harness, url: &str, write_scope: Option<WorkspaceWriteScope>) {
         harness
             .submit_run(RunSpec {
                 run_id: RUN.into(),
@@ -91,6 +95,7 @@ impl Fixture {
                 )],
                 workspace_root: self.executor.workspace().root().to_string_lossy().into_owned(),
                 working_directory: "Sessions/main/workspace".into(),
+                write_scope,
                 tools: crate::builtin_tools(),
                 ..Default::default()
             })
@@ -957,4 +962,55 @@ async fn same_turn_dependencies_stay_unexecuted_across_reopen_until_explicit_res
     assert_eq!(executions, [receipt]);
     assert_eq!(shell_results(&reopened).len(), 1);
     assert_eq!(model.finish().await.len(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_scoped_shell_leaves_unrelated_input_readable_in_the_same_turn() {
+    let fixture = Fixture::new();
+    if !fixture.executor.backend_capabilities().unwrap()[0].write_scope {
+        return;
+    }
+    let harness = fixture.open();
+    fs::create_dir(fixture.file("inputs")).unwrap();
+    fs::write(fixture.file("inputs/table.txt"), b"original table").unwrap();
+    fs::create_dir(fixture.file("out")).unwrap();
+    fs::write(fixture.file("out/summary"), b"stale").unwrap();
+    fixture.occupy_cpu().await;
+    let mut model = Model::serve(2, |turn, _| {
+        let tool = |id: &str, name: &str, args: Value| json!({
+            "id":id, "type":"function", "function":{"name":name,"arguments":args.to_string()}
+        });
+        let calls = if turn == 0 {
+            vec![
+                tool("analyze", "shell", json!({
+                    "command":["/bin/sh","-c","cat inputs/table.txt > out/summary"],
+                    "resources":{"cpu_millis":1000,"memory_bytes":MEMORY},"timeout_ms":60_000
+                })),
+                tool("table", "read_file", json!({"path":"inputs/table.txt"})),
+                tool("inputs", "list_files", json!({"path":"inputs"})),
+                tool("summary", "read_file", json!({"path":"out/summary"})),
+                tool("parent", "list_files", json!({"path":"."})),
+            ]
+        } else {
+            vec![tool("question", "ask", json!({"question":"Continue?"}))]
+        };
+        json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":calls},
+            "finish_reason":"tool_calls"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}})
+    }).await;
+    fixture.submit_with_scope(&harness, &model.url, Some(WorkspaceWriteScope {
+        roots: vec!["Sessions/main/workspace/out".into()],
+    }));
+    let snapshot = timeout(WAIT, harness.drive(RUN)).await.unwrap().unwrap();
+    assert_eq!(snapshot.waiting_reason.as_deref(), Some("human"));
+    let id = assert_queued(&fixture, &harness, &shell_call(&harness));
+    let requests = model.finish().await;
+    let next = &requests[1];
+    assert_dependency(&model_tool_value(next, "summary"), &id);
+    assert_dependency(&model_tool_value(next, "parent"), &id);
+    assert_eq!(model_tool_value(next, "table")["text"], "original table");
+    assert!(model_tool_value(next, "inputs").to_string().contains("table.txt"));
+    assert_eq!(fs::read(fixture.file("out/summary")).unwrap(), b"stale");
+    fixture.release_cpu().await;
+    fixture.wait_status(&id, ExecutionStatus::Completed).await;
+    assert_eq!(fs::read(fixture.file("out/summary")).unwrap(), b"original table");
 }

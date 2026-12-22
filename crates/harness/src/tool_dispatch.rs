@@ -21,6 +21,8 @@ const MAX_LONG_WAITERS: usize = 4;
 #[derive(Clone)]
 enum Resource {
     File(PathBuf),
+    ReadOutsideScope(PathBuf),
+    Shell,
     RemoteFile(crate::remote_tool::FileLocation),
     Job(String),
     Mcp(String),
@@ -36,7 +38,10 @@ impl Claim {
             return false;
         }
         match (&self.resource, &other.resource) {
-            (Resource::File(a), Resource::File(b)) => a.starts_with(b) || b.starts_with(a),
+            (Resource::Shell, Resource::Shell | Resource::File(_))
+            | (Resource::File(_), Resource::Shell) => true,
+            (Resource::File(a) | Resource::ReadOutsideScope(a),
+             Resource::File(b) | Resource::ReadOutsideScope(b)) => overlaps(a, b),
             (Resource::RemoteFile(a), Resource::RemoteFile(b)) => a.overlaps(b),
             (Resource::Job(a), Resource::Job(b)) | (Resource::Mcp(a), Resource::Mcp(b)) => a == b,
             _ => false,
@@ -60,17 +65,27 @@ struct Entry {
 
 /// Resolve aliases without creating paths. Pending claims are recomputed after
 /// earlier mutations, so a shell that changes a symlink cannot leave stale locks.
-fn canonical_prefix(path: &Path) -> PathBuf {
-    if let Ok(path) = path.canonicalize() {
-        return path;
+fn canonical_prefix(path: &Path) -> (PathBuf, bool) {
+    if let Ok(resolved) = path.canonicalize() {
+        let direct = resolved == path;
+        return (resolved, direct);
     }
-    match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => canonical_prefix(parent).join(name),
+    let prefix = match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => canonical_prefix(parent).0.join(name),
         _ => path.to_owned(),
-    }
+    };
+    (prefix, false)
 }
+
+fn overlaps(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
 fn claim_path(path: &Path) -> PathBuf {
-    let path = canonical_prefix(path);
+    path_key(canonical_prefix(path).0)
+}
+
+fn path_key(path: PathBuf) -> PathBuf {
     #[cfg(any(windows, target_os = "macos"))]
     {
         use unicode_normalization::UnicodeNormalization;
@@ -81,7 +96,26 @@ fn claim_path(path: &Path) -> PathBuf {
     #[cfg(not(any(windows, target_os = "macos")))]
     path
 }
-fn claims(harness: &Harness, id: &str, directory: &str, call: &ToolCall) -> Result<Vec<Claim>> {
+
+fn file_resource(path: &Path, write: bool, shell_roots: Option<&[PathBuf]>) -> Resource {
+    // A scoped process can still read the whole workspace. Only a direct,
+    // existing input outside every writable tree is independent of the shell.
+    let (resolved, direct) = canonical_prefix(path);
+    let key = path_key(resolved);
+    if !write && direct && shell_roots.is_some_and(|roots| !roots.iter().any(|root| overlaps(root, &key))) {
+        Resource::ReadOutsideScope(key)
+    } else {
+        Resource::File(key)
+    }
+}
+
+fn claims(
+    harness: &Harness,
+    id: &str,
+    directory: &str,
+    call: &ToolCall,
+    shell_roots: Option<&[PathBuf]>,
+) -> Result<Vec<Claim>> {
     let workspace = harness.inner.executor.workspace();
     let root = workspace.root();
     let broad = || {
@@ -122,7 +156,7 @@ fn claims(harness: &Harness, id: &str, directory: &str, call: &ToolCall) -> Resu
             return broad();
         };
         vec![Claim {
-            resource: Resource::File(claim_path(&root.join(path))),
+            resource: file_resource(&root.join(path), write, shell_roots),
             write,
         }]
     };
@@ -139,9 +173,7 @@ fn claims(harness: &Harness, id: &str, directory: &str, call: &ToolCall) -> Resu
             Some("move") => [file("source", true), file("destination", true)].concat(),
             _ => broad(),
         },
-        // Arbitrary programs can write beyond cwd. Keep their declared order
-        // relative to workspace I/O; independent computation uses background jobs.
-        "shell" => broad(),
+        "shell" => vec![Claim { resource: Resource::Shell, write: true }],
         "job" if matches!(args["action"].as_str(), Some("start" | "environment_prepare")) => broad(),
         "job" => args["execution_id"]
             .as_str()
@@ -187,7 +219,7 @@ mod tests {
         let harness = Harness::open(temp.path().join("harness.sqlite"), executor).unwrap();
         let claim = |name: &str, arguments: Value| claims(&harness, "unused", ".", &ToolCall {
             name: name.into(), arguments, ..Default::default()
-        }).unwrap();
+        }, None).unwrap();
         let conflicts = |a: &[Claim], b: &[Claim]| a.iter().any(|a| b.iter().any(|b| a.conflicts(b)));
         let a = claim("write_file", json!({"path":"simulation/a.txt"}));
         let b = claim("write_file", json!({"path":"simulation/b.txt"}));
@@ -203,6 +235,38 @@ mod tests {
             &claim("read_file", json!({"path":"paper.pdf"})),
         ));
         assert!(conflicts(&a, &claim("shell", json!({"command":["python","analysis.py"],"cwd":"other"}))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scoped_shell_orders_aliases_writes_and_other_processes() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let input = root.join("input");
+        let out = root.join("out");
+        let other = root.join("other");
+        std::fs::create_dir(&out).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(&input, b"source").unwrap();
+        symlink(&input, out.join("link")).unwrap();
+        symlink(out.join("link"), root.join("via-out")).unwrap();
+        symlink(other.join("new"), root.join("pending")).unwrap();
+
+        let roots = [path_key(out.clone()), path_key(other)];
+        let shell = Claim { resource: Resource::Shell, write: true };
+        let claim = |path: &Path, write| Claim {
+            resource: file_resource(path, write, Some(&roots)), write,
+        };
+        let read = claim(&input, false);
+        assert!(!shell.conflicts(&read));
+        assert!(!read.conflicts(&shell));
+        assert!(read.conflicts(&claim(&input, true)));
+        assert!(shell.conflicts(&claim(&input, true)));
+        assert!(shell.conflicts(&shell));
+        for path in [root.clone(), out.join("link"), root.join("via-out"), root.join("pending")] {
+            assert!(shell.conflicts(&claim(&path, false)), "{}", path.display());
+        }
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -264,12 +328,12 @@ fn load(harness: &Harness, id: &str) -> Result<Vec<Entry>> {
 fn unfinished_shell_dependency(
     harness: &Harness,
     id: &str,
-    directory: &str,
     current_claims: &[Claim],
     turn: &str,
     position: i64,
 ) -> Result<Option<String>> {
-    if position == 0 || !current_claims.iter().any(|claim| matches!(&claim.resource, Resource::File(_))) {
+    let shell = Claim { resource: Resource::Shell, write: true };
+    if position == 0 || !current_claims.iter().any(|claim| shell.conflicts(claim)) {
         return Ok(None);
     }
     let rows = {
@@ -286,10 +350,7 @@ fn unfinished_shell_dependency(
     };
     for (raw, execution_id) in rows {
         let call: ToolCall = serde_json::from_str(&raw)?;
-        if call.name != "shell"
-            || !claims(harness, id, directory, &call)?.iter()
-                .any(|prior| current_claims.iter().any(|current| prior.conflicts(current)))
-        {
+        if call.name != "shell" {
             continue;
         }
         if !harness.inner.executor.receipt_snapshot(&execution_id)?
@@ -437,6 +498,10 @@ pub(super) async fn process(harness: &Harness, id: &str) -> Result<bool> {
     }
     let context = harness.blocking_run(id, Harness::tool_context).await?;
     let directory = crate::scope_paths::directory(&context.working_directory)?;
+    let shell_roots = context.write_scope.map(|scope| {
+        let root = harness.inner.executor.workspace().root();
+        scope.roots.iter().map(|path| path_key(root.join(path))).collect::<std::sync::Arc<[_]>>()
+    });
     let mut workers = JoinSet::new();
     let mut fatal = None;
     loop {
@@ -472,9 +537,10 @@ pub(super) async fn process(harness: &Harness, id: &str) -> Result<bool> {
                 .filter(|(_, entry)| matches!(entry.state, State::Queued | State::Suspended(_)))
                 .map(|(index, entry)| (index, entry.call.clone())).collect::<Vec<_>>();
             let directory = directory.clone();
+            let shell_roots = shell_roots.clone();
             match harness.blocking_run(id, move |harness, id| {
                 pending.into_iter().map(|(index, call)| {
-                    Ok((index, claims(harness, id, &directory, &call)?))
+                    Ok((index, claims(harness, id, &directory, &call, shell_roots.as_deref())?))
                 }).collect::<Result<Vec<_>>>()
             }).await {
                 Ok(claims) => {
@@ -513,11 +579,9 @@ pub(super) async fn process(harness: &Harness, id: &str) -> Result<bool> {
                 let turn = entries[index].turn.clone();
                 let position = entries[index].position;
                 let current_claims = entries[index].claims.clone();
-                let directory = directory.clone();
                 let admission = harness
                     .blocking_run(id, move |harness, id| {
-                        let dependency = unfinished_shell_dependency(harness, id, &directory,
-                            &current_claims, &turn, position)?;
+                        let dependency = unfinished_shell_dependency(harness, id, &current_claims, &turn, position)?;
                         let admitted = admit(harness, id, &call, &turn, position, dependency.as_deref())?;
                         Ok((admitted, call))
                     })

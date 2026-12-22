@@ -56,16 +56,16 @@ def spirit_text(text):
     return _spirit_record(text, unwrap=True) or text
 
 
-def _clip(value, limit=TEXT_LIMIT):
+def _clip(value, limit=TEXT_LIMIT, *, marker=EXCERPT):
     text = _render(value)
     if len(text) <= limit:
         return text
     # Conclusions and qualifications often follow long working notes. Keep
     # both ends, and retain the exact source for a complete read.
-    room = max(0, limit - len(EXCERPT))
+    room = max(0, limit - len(marker))
     head = (room + 1) // 2
     tail = room - head
-    return text[:head] + EXCERPT + (text[-tail:] if tail else "")
+    return text[:head] + marker + (text[-tail:] if tail else "")
 
 
 def queue_item(item):
@@ -159,19 +159,25 @@ def _support_preview(content):
     if len(text) <= TEXT_LIMIT or len(branches) < 2:
         return text
 
-    parts = [_render(branch) for branch in branches]
+    parts = [branch["text"] if branch.keys() == {"text"} else _render(branch) for branch in branches]
     other = {key: value for key, value in content.items() if key != "branches"}
-    if other:
-        parts.append(_render(other))
-    remaining = TEXT_LIMIT - len(parts) + 1
-    if remaining <= len(parts) * len(EXCERPT):
+    shared = _render(other) if other else ""
+    # Reserve up to half for the combined result. Mark the whole excerpt once.
+    available = TEXT_LIMIT - len(EXCERPT)
+    remaining = available - len(parts) + 1
+    if shared:
+        remaining -= min(len(shared), available // 2) + 1
+    if remaining < 3 * len(parts):  # One character on each side of an ellipsis.
         return text
     # Short contributions leave their unused space to the others. Keep the
     # published order and the original source reference for an exact read.
     for rank, index in enumerate(sorted(range(len(parts)), key=lambda i: len(parts[i]))):
-        parts[index] = _clip(parts[index], remaining // (len(parts) - rank))
+        parts[index] = _clip(parts[index], remaining // (len(parts) - rank), marker="…")
         remaining -= len(parts[index])
-    return "\n".join(parts)
+    reports = "\n".join(parts)
+    if shared:
+        reports = _clip(shared, available - len(reports) - 1, marker="…") + "\n" + reports
+    return reports + EXCERPT
 
 
 class _Sources:

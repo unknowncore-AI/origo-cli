@@ -141,6 +141,8 @@ origo session wait "$ID" --jsonl --after "$SEQ"
 
 `--print` writes only the closing text. `--wait --json` writes one summary with the outcome, last step, budget, pending decisions, answer and results directory. These modes follow scheduled report writing and exit successfully on completion. If research pauses for a decision or runs out of budget, use `origo status "$ID" --json` to see what it needs. Use `origo session budget "$ID" --max-steps N` to change the total step limit.
 
+`--max-total-tokens` counts usage across runs in the same budget group. If earlier runs used 80,000 tokens, `origo session budget "$ID" --max-total-tokens 100000` leaves 20,000. Without prior usage data to estimate its first request, a new run can exceed that balance. Further requests then wait. The token budget cannot enforce a hard spending cap.
+
 For a shared project, pass `--project-owner OWNER --shared-project PROJECT --model-file model.json`. The model configuration belongs to the project owner.
 
 ## Local runtime

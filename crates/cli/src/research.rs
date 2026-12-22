@@ -47,6 +47,12 @@ use std::{
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+const SESSION_TOKEN_HELP: &str = "Set the total token budget across runs in the same group.\n\
+    Previous usage still counts when you change the limit.\n\n\
+    Without a usage estimate, a run's first request can exceed the\n\
+    remaining budget. Further requests then wait. The token budget\n\
+    cannot enforce a hard spending cap.";
+
 #[derive(Args, Default)]
 pub struct Goal {
     #[command(flatten)]
@@ -75,8 +81,8 @@ pub struct Goal {
     /// Limit the number of research steps.
     #[arg(long)]
     max_steps: Option<u64>,
-    /// Set a token budget for the session.
-    #[arg(long)]
+    /// Set a cumulative token budget for the session.
+    #[arg(long, long_help = SESSION_TOKEN_HELP)]
     max_total_tokens: Option<u64>,
     /// Read additional instructions from a file.
     #[arg(long)]
@@ -177,7 +183,7 @@ pub enum SessionCommand {
         #[arg(long, value_parser=clap::value_parser!(u64).range(1..))]
         max_steps: Option<u64>,
         /// New session-wide token limit, including tokens already used.
-        #[arg(long, value_parser=clap::value_parser!(u64).range(1..))]
+        #[arg(long, long_help = SESSION_TOKEN_HELP, value_parser=clap::value_parser!(u64).range(1..))]
         max_total_tokens: Option<u64>,
         /// New step limit for the current unfinished loop.
         #[arg(long, value_parser=clap::value_parser!(u64).range(1..))]
@@ -253,7 +259,8 @@ pub enum SessionCommand {
         step_id: String,
         #[arg(long)]
         max_steps: Option<u64>,
-        #[arg(long)]
+        /// Set a cumulative token budget for the new session.
+        #[arg(long, long_help = SESSION_TOKEN_HELP)]
         max_total_tokens: Option<u64>,
         #[arg(long)]
         new_session_id: Option<String>,

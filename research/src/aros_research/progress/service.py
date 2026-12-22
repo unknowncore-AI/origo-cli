@@ -475,6 +475,10 @@ def advance(service, job_id):
                 failure = {"message": str(exc)}
         elif outcome["status"] == "cancelled" and not budget_error:
             failure = {"code": "cancelled", "message": "The Step Summary rewrite was cancelled."}
+        # Each requested page now has its own outcome, even if the original
+        # response had no parseable array at all.
+        if keys:
+            explanation_error = None
         for key in keys:
             if key in revised:
                 narratives[key] = revised[key]
@@ -483,8 +487,11 @@ def advance(service, job_id):
 
     invalid = {key: {"message": problem} for key, text in narratives.items()
                if (problem := slide_issue(text)) is not None}
-    if output_error and not rewrite:
-        invalid.update({(target["step_id"], language): explanation_error or output_error
+    if not rewrite and not explanations_only and source["status"] == "completed":
+        # A valid overview may be the last update. Include missing pages in
+        # the same single correction as malformed pages, using the original budget.
+        missing = explanation_error or output_error or {"message": "The requested Step Summary was omitted."}
+        invalid.update({(target["step_id"], language): missing
                         for target in request.get("step_explanations", []) for language in target["languages"]
                         if (target["step_id"], language) not in narratives})
     if (invalid or output_error) and not rewrite:

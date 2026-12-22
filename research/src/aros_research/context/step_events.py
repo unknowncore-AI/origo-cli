@@ -33,10 +33,6 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
-def _size(text):
-    return text_size(text)
-
-
 def _ref(run, snapshot, message, index, origin):
     result = {"run_id": run["id"], "revision": snapshot["revision"],
               "message_id": message["message_id"], "message_index": index, **origin}
@@ -220,7 +216,9 @@ def read_steps(service, session, *, visible_conversation_ids, excluded_run_ids=(
 def _reference(event, *, arguments=True):
     result = {key: deepcopy(value) for key, value in event.items()
               if key not in {"content", "call", "tool_calls", "selection"}}
-    result.update(selection="reference_only", body_bytes=event.get("body_bytes", len(_json(event).encode("utf-8"))))
+    result["selection"] = "reference_only"
+    if "body_bytes" not in result:
+        result["body_bytes"] = len(_json(event).encode("utf-8"))
     if event.get("call"):
         call = event["call"]
         result["call"] = {"source": deepcopy(call["source"]),
@@ -232,6 +230,16 @@ def _reference(event, *, arguments=True):
     return result
 
 
+def _candidates(event):
+    yield event
+    if event["selection"] == "complete":
+        event = _reference(event)
+        yield event
+    if "arguments" in event.get("call", {}).get("request", {}) or any(
+            "arguments" in item for item in event.get("tool_calls", [])):
+        yield _reference(event, arguments=False)
+
+
 def _model_header(header):
     view = {key: deepcopy(header[key]) for key in ("kind", "ordinal", "role", "phase", "events_available") if key in header}
     view["runs"] = [{key: run[key] for key in ("actor", "kind", "working_directory") if key in run}
@@ -239,14 +247,14 @@ def _model_header(header):
     return view
 
 
-def _model_event(event, call_ids, *, requests=None):
-    view = deepcopy(event)
+def _model_event(event, call_ids):
+    view = dict(event)
 
     def source(value):
         return {key: value[key] for key in ("read_ref", "message_index") if key in value}
 
     def call(value, origin):
-        result = deepcopy(value)
+        result = dict(value)
         arguments = result.get("arguments")
         if (result.get("name") == "session" and isinstance(arguments, dict)
                 and arguments.get("action") in ("start_loop", "start_cycle", "continue_research")):
@@ -266,17 +274,22 @@ def _model_event(event, call_ids, *, requests=None):
         view["tool_call_id"] = call_ids[(origin.get("run_id"), event["tool_call_id"])]
     if "tool_calls" in view:
         view["tool_calls"] = [call(item, origin) for item in event["tool_calls"]]
-        if requests is not None and event["selection"] == "complete":
-            for item in event["tool_calls"]:
-                if "arguments" in item:
-                    requests[(origin.get("run_id"), item["tool_call_id"])] = (origin, item)
     if "call" in view:
         saved = event["call"]
         view["call"] = {"source": source(saved["source"]), "request": call(saved["request"], saved["source"])}
-        key = (saved["source"].get("run_id"), saved["request"]["tool_call_id"])
-        if requests is not None and requests.get(key) == (saved["source"], saved["request"]):
-            view["call"]["request"].pop("arguments", None)
     return view
+
+
+def _repeated_arguments(event, requests):
+    if event["selection"] == "complete":
+        for item in event.get("tool_calls", []):
+            if "arguments" in item:
+                requests[(event["source"].get("run_id"), item["tool_call_id"])] = (event["source"], item)
+    saved = event.get("call")
+    if not saved or "arguments" not in saved["request"]:
+        return False
+    key = (saved["source"].get("run_id"), saved["request"]["tool_call_id"])
+    return requests.get(key) == (saved["source"], saved["request"])
 
 
 def select_events(session, messages, history, source, *, actor):
@@ -319,19 +332,23 @@ def select_events(session, messages, history, source, *, actor):
     reserved = intro + _json(footer) + "\n"
     # Include the transport's JSON string escaping and the extra message, not
     # just the unescaped reading text, when planning against native capacity.
-    wrapper = _size(_json({"message_id": "context-step-events", "role": "user",
-                          "content": [{"type": "text", "text": ""}]})) + 1
+    wrapper = text_size(_json({"message_id": "context-step-events", "role": "user",
+                               "content": [{"type": "text", "text": ""}]})) + 1
     def wire_size(text):
-        return _size(_json(text)) - 2
+        return text_size(_json(text)) - 2
+
+    def line(value):
+        text = _json(value) + "\n"
+        return text, wire_size(text)
 
     used, chars = wrapper + wire_size(reserved), len(reserved)
     selected = []
 
-    def fits(text):
-        return ((available is None or used + wire_size(text) <= available)
+    def fits(text, size):
+        return ((available is None or used + size <= available)
                 and (char_limit is None or chars + len(text) <= char_limit))
 
-    if fits(""):
+    if fits("", wire_size("")):
         inherited_view = history.payload.get("inherited_context") or {}
         visible = ({m["message_id"] for m in messages}
                    | {m["id"] for m in inherited_view.get("conversation", [])})
@@ -343,11 +360,11 @@ def select_events(session, messages, history, source, *, actor):
             header, events = next(iterator, (None, None))
             if header is None:
                 break
-            line = _json(_model_header(header)) + "\n"
-            if not fits(line):
+            heading, size = line(_model_header(header))
+            if not fits(heading, size):
                 break
-            used += wire_size(line)
-            chars += len(line)
+            used += size
+            chars += len(heading)
             chosen = []
             call_ids = {}
             for event in events:
@@ -357,32 +374,31 @@ def select_events(session, messages, history, source, *, actor):
                         key = (event["source"].get("run_id"), call["tool_call_id"])
                         call_ids.setdefault(key, f"call-{len(call_ids) + 1}")
             for index in range(len(events) - 1, -1, -1):
-                event = events[index]
-                text = _json(_model_event(event, call_ids)) + "\n"
-                if not fits(text):
-                    event = _reference(event)
-                    text = _json(_model_event(event, call_ids)) + "\n"
-                    if not fits(text):
-                        event = _reference(events[index], arguments=False)
-                        text = _json(_model_event(event, call_ids)) + "\n"
-                if fits(text):
-                    used += wire_size(text)
-                    chars += len(text)
-                    chosen.append((index, event, text))
+                for event in _candidates(events[index]):
+                    view = _model_event(event, call_ids)
+                    text, size = line(view)
+                    if fits(text, size):
+                        used += size
+                        chars += len(text)
+                        chosen.append((index, event, view, text, size))
+                        break
             chosen.reverse()
             rendered, requests = [], {}
-            for _, event, text in chosen:
-                reduced = _json(_model_event(event, call_ids, requests=requests)) + "\n"
-                used -= wire_size(text) - wire_size(reduced)
-                chars -= len(text) - len(reduced)
-                rendered.append(reduced)
-            selected.append(line + "".join(rendered))
+            for _, event, view, text, size in chosen:
+                if _repeated_arguments(event, requests):
+                    del view["call"]["request"]["arguments"]
+                    reduced, new_size = line(view)
+                    used += new_size - size
+                    chars += len(reduced) - len(text)
+                    text = reduced
+                rendered.append(text)
+            selected.append(heading + "".join(rendered))
             bucket = "dialogues" if header["kind"] == "dialogue_source" else "steps"
             checkpoint[bucket].append({"source": header, "selected": [
                 {"source": event["source"], "kind": event["kind"], "selection": event["selection"],
                  **({"represented_by": event["represented_by"]} if "represented_by" in event else {}),
                  "projection_sha256": hashlib.sha256(_json(events[index]).encode("utf-8")).hexdigest()}
-                for index, event, _ in chosen],
+                for index, event, *_ in chosen],
                                          "omitted_events": len(events) - len(chosen)})
     checkpoint["steps"].reverse()
     checkpoint["earlier_steps_not_selected"] = count - len(checkpoint["steps"])

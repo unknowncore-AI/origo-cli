@@ -273,11 +273,15 @@ fn status_label(session: &Value) -> &str {
         if reason == "output_limit" {
             return "Model stopped at its output limit";
         }
-        if status == "waiting" && matches!(reason, "budget" | "budget_group") {
-            match field(&main["error"], "code") {
-                "budget_headroom_reserved" => return "Waiting for reserved tokens to be released",
-                "invalid_request" if reason == "budget_group" => return "Shared token limit reached",
-                "invalid_request" => return "Run budget limit reached",
+        if status == "waiting" {
+            match (reason, field(&main["error"], "code")) {
+                ("budget_group", "budget_headroom_reserved") => {
+                    return "Waiting for reserved tokens to be released"
+                }
+                ("budget_group", "invalid_request") => return "Shared token limit reached",
+                ("budget", "budget_headroom_reserved" | "invalid_request") => {
+                    return "Run budget limit reached"
+                }
                 _ => {}
             }
         }
@@ -752,12 +756,18 @@ mod status_tests {
     }
 
     #[test]
-    fn reservations_are_not_exhaustion_or_model_failures() {
+    fn only_shared_reservations_wait_for_release() {
         let mut session = json!({"status":"waiting_for_condition","main_run":{
             "status":"waiting", "waiting_reason":"budget_group",
             "error":{"code":"budget_headroom_reserved"}
         }});
         assert_eq!(status_label(&session), "Waiting for reserved tokens to be released");
+        assert_eq!(super::super::wait::outcome(&session), None);
+        session["status"] = json!("budget_exhausted");
+        session["main_run"]["waiting_reason"] = json!("budget");
+        assert_eq!(status_label(&session), "Run budget limit reached");
+        assert_eq!(super::super::wait::outcome(&session), Some("budget_exhausted"));
+        session["main_run"]["waiting_reason"] = json!("budget_group");
         session["main_run"]["error"]["code"] = json!("invalid_request");
         assert_eq!(status_label(&session), "Shared token limit reached");
         session["main_run"]["error"]["code"] = json!("authentication");

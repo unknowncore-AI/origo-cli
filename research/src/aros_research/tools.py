@@ -291,7 +291,7 @@ class ResearchTools:
             if readable and action in {"status", "wait"} and "receipt_id" not in task:
                 value = status_view(task)
             else:
-                value = model_result("ttcs", task, service=self.research) if readable else task
+                value = model_result("ttcs", task, spec=spec, service=self.research) if readable else task
             materials = task.get("result", task).get("materials")
             if readable and materials and (materials["sources"] or materials["state"] != "ready"):
                 value.get("result", value)["materials"] = material_view(materials)
@@ -363,8 +363,10 @@ class ResearchTools:
                 saved = report_ttcs(self.research, task_id, branch_id, spec["run_id"], call["tool_call_id"], args["text"])
                 return tool_result(call, {"task_id": task_id, "branch_id": branch_id, "result_id": saved["id"]})
             if action == "read":
+                from .ttcs.read_scope import check_branch_read
                 if args.get("run_id") and args.get("source_id"):
                     raise ValueError("Select a Run record or a source material, not both")
+                check_branch_read(service.path, spec, args)
                 if args.get("run_id"):
                     value = service.read_run(task_id, args["run_id"], record=args.get("record", "snapshot"),
                         revision=args.get("revision"), event_cursor=args.get("event_cursor"), pointer=args.get("pointer"),

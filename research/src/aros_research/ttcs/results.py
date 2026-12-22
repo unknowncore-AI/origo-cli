@@ -115,7 +115,7 @@ def trace_ref(task_id, value):
 
 def result_view(task_id, value, *, preserve_empty_text=False, compact_assets=True, directories=None):
     result = {key: deepcopy(value[key]) for key in (
-        "branch_id", "role", "stage", "status", "content", "error", "partial",
+        "branch_id", "role", "stage", "status", "content", "preview", "error", "partial",
         "waiting_reason", "events_complete", "native_created", "working_directory",
     ) if key in value}
     if not preserve_empty_text and "content" in result:
@@ -205,6 +205,59 @@ def task_view(value, *, preserve_empty_text=False, compact_assets=True, director
                            if value.get("integration") else None,
             "runs": [result_view(task_id, run, **options)
                      for run in value.get("runs", [])]}
+
+
+def first_delivery(view):
+    """Share the initial text allowance across independent answers, never the saved records."""
+    from aros_research.context.measurement import text_size
+
+    task = view.get("result", view)
+    branches = task["branches"]
+    if not task.get("terminal") or task.get("integration") or len(branches) < 2:
+        return view
+
+    # Partial work can come from messages rather than the final result.
+    texts = []
+    for branch in branches:
+        blocks = branch.get("content", [])
+        if (branch.get("status") == "completed" and not branch.get("partial") and branch.get("trace_ref")
+                and len(blocks) == 1 and blocks[0].get("type") == "text"):
+            texts.append((branch, blocks[0]["text"]))
+
+    remaining = 2000
+    projected = any("preview" in branch for branch in branches)
+    if not projected and sum(len(text.encode()) for _, text in texts) > remaining:
+        refs = {item["trace_ref"]["run_id"]: item["trace_ref"] for item in task["runs"] if item.get("trace_ref")}
+        sizes = sorted(((text_size(text), branch, text) for branch, text in texts), key=lambda item: item[0])
+        for index, (size, branch, text) in enumerate(sizes):
+            share = remaining // (len(sizes) - index)
+            if size <= share:
+                remaining -= size
+                continue
+            # Show whole passages as a preview. Leave an indivisible argument inline.
+            body = text.strip()
+            divider = "\n\n" if body.count("\n\n") >= 2 else "\n"
+            opening, _, rest = body.partition(divider)
+            middle, _, closing = rest.rpartition(divider)
+            if not middle:
+                continue
+            excerpt_size = text_size(opening) + text_size(closing)
+            if excerpt_size > share:
+                continue
+            ref = branch["trace_ref"]
+            branch["trace_ref"] = refs.get(ref["run_id"], ref)
+            branch["preview"] = {"opening": opening, "closing": closing, "characters": len(text)}
+            del branch["content"]
+            projected = True
+            remaining -= share
+    if projected:
+        task["expand"] = ("Previews omit part of the argument. Before relying on one, use ttcs(action=read) with its "
+                          "trace_ref, record=snapshot and pointer=/result/content. Follow next_offset.")
+        # The answer Run is already identified on the branch. Keep distinct material partitions.
+        answers = {branch["trace_ref"]["run_id"] for branch in branches if branch.get("trace_ref")}
+        task["runs"] = [item for item in task["runs"] if item.get("stage") != "answer"
+                        or (item.get("trace_ref") or {}).get("run_id") not in answers]
+    return view
 
 
 def evidence(task_id, value, contribution, *, directories=None, compact_assets=True):

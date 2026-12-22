@@ -303,8 +303,9 @@ def _ttcs_directories(service, result):
 def model_result(kind, result, *, working_directory=None, catalog=True, spec=None, service=None):
     task = result.get("result", result) if isinstance(result, dict) else None
     if kind == "ttcs" and isinstance(task, dict) and "task_id" in task and "branches" in task:
-        from .ttcs.results import task_view
-        return task_view(result, directories=_ttcs_directories(service, result) if service else None)
+        from .ttcs.results import first_delivery, has_run_reader, task_view
+        view = task_view(result, directories=_ttcs_directories(service, result) if service else None)
+        return first_delivery(view) if spec and has_run_reader(spec) else view
     if kind == "knowledge" and isinstance(result, dict) and "task_id" in result:
         from .knowledge.model_view import result_view
         from .knowledge.task_catalog import for_model

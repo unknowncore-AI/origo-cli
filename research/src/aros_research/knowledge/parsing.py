@@ -105,8 +105,8 @@ def descriptor(path: Path, filename: str, media_type: str, limits: AcquisitionLi
         version = importlib.metadata.version(package) if package else None
     except importlib.metadata.PackageNotFoundError:
         version = None
-    details = {"format": format, "implementation": {"html": "6", "pdf": "3"}.get(format, PARSER_VERSION), "package": package,
-               "package_version": version, "media_type": media_type,
+    details = {"format": format, "implementation": {"html": "6", "pdf": "3", "xlsx": "3"}.get(format, PARSER_VERSION),
+               "package": package, "package_version": version, "media_type": media_type,
                "max_chars": limits.max_chars, "max_units": limits.max_units, "source_ranges": 1}
     if format == "epub":
         details["implementation"] = "epub-1"
@@ -122,9 +122,9 @@ def descriptor(path: Path, filename: str, media_type: str, limits: AcquisitionLi
     profile = identity({name: value for name, value in details.items() if name not in {"max_chars", "max_units"}})
     if cursor is not None:
         cursor = validate_cursor(cursor)
-    if cursor is not None and format in {"html", "wikidata"}:
         # Existing windows retain the text and metadata profile they started with.
-        for implementation in {"html": ("3", "4", "5"), "wikidata": ("wikimedia-1",)}[format]:
+        versions = {"html": ("3", "4", "5"), "wikidata": ("wikimedia-1",), "xlsx": ("2",)}
+        for implementation in versions.get(format, ()):
             legacy = {**details, "implementation": implementation}
             legacy_profile = identity({name: value for name, value in legacy.items()
                                        if name not in {"max_chars", "max_units"}})
@@ -157,7 +157,7 @@ class _Text:
         self.next_position = {"unit": unit, "character": character}
         return False
 
-    def add(self, text, locator):
+    def add(self, text, locator, *, trim=True):
         number = self.seen
         self.seen += 1
         if number < self.start["unit"]:
@@ -165,7 +165,8 @@ class _Text:
         character = self.start["character"] if number == self.start["unit"] else 0
         if len(self.units) >= self.unit_limit:
             return self.stop(number, character)
-        text = text.strip()
+        if trim or text.isspace():
+            text = text.strip()
         if character > len(text):
             raise InvalidParseCursor("Parsing cursor exceeds its source unit")
         return self.append(text[character:], locator, number, character)

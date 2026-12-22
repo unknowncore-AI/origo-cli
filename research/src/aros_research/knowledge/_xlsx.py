@@ -95,10 +95,11 @@ def _build(path, target):
 
 
 def parse(path, parser, view, cache_dir=None):
+    trim = parser["implementation"] == "2"
     if cache_dir is None:
         with closing(_rows(path)) as rows:
             for locator, text in rows:
-                if not view.add(text, locator):
+                if not view.add(text, locator, trim=trim):
                     break
         return view.result(parser, note=NOTE)
 
@@ -116,7 +117,7 @@ def parse(path, parser, view, cache_dir=None):
         rows = db.execute("SELECT locator,text FROM rows WHERE unit>=? ORDER BY unit LIMIT ?",
                           (view.start["unit"], view.unit_limit + 1))
         for locator, text in rows:
-            if not view.add(text, locator):
+            if not view.add(text, locator, trim=trim):
                 return view.result(parser, note=NOTE)
         result = view.result(parser, note=NOTE if error is None else None)
         if error is not None:

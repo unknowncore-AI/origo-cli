@@ -214,6 +214,12 @@ def first_delivery(view):
 
     task = view.get("result", view)
     branches = task["branches"]
+    # Material answers may retain a short Run link. Resolve it against the
+    # same collection so Main can pass this exact observation to a reviewer.
+    refs = {item["trace_ref"]["run_id"]: item["trace_ref"] for item in task["runs"] if item.get("trace_ref")}
+    for item in [*branches, task.get("integration")]:
+        if item and (ref := item.get("trace_ref")) and ref["kind"] == "run":
+            item["trace_ref"] = refs.get(ref["run_id"], ref)
     if not task.get("terminal") or task.get("integration") or len(branches) < 2:
         return view
 
@@ -228,7 +234,6 @@ def first_delivery(view):
     remaining = 2000
     projected = any("preview" in branch for branch in branches)
     if not projected and sum(len(text.encode()) for _, text in texts) > remaining:
-        refs = {item["trace_ref"]["run_id"]: item["trace_ref"] for item in task["runs"] if item.get("trace_ref")}
         sizes = sorted(((text_size(text), branch, text) for branch, text in texts), key=lambda item: item[0])
         for index, (size, branch, text) in enumerate(sizes):
             share = remaining // (len(sizes) - index)
@@ -245,8 +250,6 @@ def first_delivery(view):
             excerpt_size = text_size(opening) + text_size(closing)
             if excerpt_size > share:
                 continue
-            ref = branch["trace_ref"]
-            branch["trace_ref"] = refs.get(ref["run_id"], ref)
             branch["preview"] = {"opening": opening, "closing": closing, "characters": len(text)}
             del branch["content"]
             projected = True
@@ -276,7 +279,7 @@ def legacy_evidence(value, contribution):
 def read_run(path, task_id, run_id, *, record="snapshot", revision=None, event_cursor=None,
              pointer=None, offset=0, limit=16384):
     """Page stored JSON directly, or select a node from just the requested record."""
-    if record not in {"snapshot", "observations", "spec"}:
+    if record not in ("snapshot", "observations", "spec"):
         raise ValueError("record must be snapshot, observations or spec")
     if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 65536:
         raise ValueError("offset must be nonnegative and limit between 1 and 65536")
@@ -286,12 +289,16 @@ def read_run(path, task_id, run_id, *, record="snapshot", revision=None, event_c
     if pointer is not None and (not isinstance(pointer, str) or pointer and not pointer.startswith("/")):
         raise ValueError("pointer must be an empty string or a JSON Pointer starting with /")
     selection = record if pointer else f"substr({record},:start,:length)"
+    # Both stores cap text below the signed 32-bit end position used by substr.
+    # Past that point still check ownership and version, then return an empty page.
+    end = 2**31 - 1
+    start = min(offset + 1, end)
     with transaction(path) as db:
         row = db.execute(f"""SELECT run_id,cursor,
             {json_int(db.dialect, 'control_data', 'snapshot', 'revision')} AS revision,
             length({record}) AS size,{selection} AS text
             FROM auxiliary_runs WHERE owner=:owner AND run_id=:run""",
-            {"owner": "ttcs:" + task_id, "run": run_id, "start": offset + 1, "length": limit}).fetchone()
+            {"owner": "ttcs:" + task_id, "run": run_id, "start": start, "length": min(limit, end - start)}).fetchone()
     if row is None:
         raise KeyError(run_id)
     if revision is not None and revision != (row["revision"] or 0):

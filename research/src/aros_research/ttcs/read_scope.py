@@ -51,13 +51,20 @@ def check_branch_read(path, spec, args):
         if local and args.get("run_id") and _assigned_run(db, task_id, branch_id, args["run_id"]):
             return
 
-        source_id = args.get("source_id") if local else None
+        # Most pages name the branch's frozen source directly. Use its primary key
+        # before looking for a reference that Main supplied through another source.
         unassigned = None
+        if local and args.get("source_id") and db.execute(
+                "SELECT 1 FROM ttcs_material_sources WHERE task_id=:task AND source_id=:source",
+                {"task": task_id, "source": args["source_id"]}).fetchone():
+            unassigned = _unassigned_sources(db, task_id, branch_id)
+            if args["source_id"] not in unassigned:
+                return
+
         for row in db.execute(f"""SELECT source_id,reference FROM ttcs_material_sources
-                WHERE task_id=:task AND (source_id=:source OR {json_text(db.dialect, 'reference', 'task_id')}=:target)""",
-                {"task": task_id, "source": source_id, "target": args["task_id"]}):
-            ref = json.loads(row["reference"])
-            if row["source_id"] != source_id and not _supplied(ref, args):
+                WHERE task_id=:task AND {json_text(db.dialect, 'reference', 'task_id')}=:target""",
+                {"task": task_id, "target": args["task_id"]}):
+            if not _supplied(json.loads(row["reference"]), args):
                 continue
             if unassigned is None:
                 unassigned = _unassigned_sources(db, task_id, branch_id)

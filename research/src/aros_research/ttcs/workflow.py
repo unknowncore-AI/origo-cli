@@ -7,7 +7,7 @@ from aros_research.loop_compat import metadata
 import base64
 from uuid import uuid4
 
-from aros_research.storage.sql import json_array_length, json_bool, json_text
+from aros_research.storage.sql import json_bool, json_text
 from aros_research.context.contribution import closing_policy
 from ._runs import Conflict, RunBindings, TERMINAL, digest, encode, project_run, transaction, usage_sum
 from .run_projection import uncreated_projection
@@ -36,6 +36,35 @@ it as the entire source bundle. Original sources and prior analyses remain retai
 def empty_run(status="pending", error=None):
     return dict(run_id=None, status=status, content=[], assets=[], tool_results=[], messages=[],
                 usage={}, events_complete=status in TERMINAL, error=error, partial=status != "completed")
+
+
+def _block_count(dialect):
+    # PostgreSQL can count JSON elements without decoding strings containing NUL.
+    content = "CAST(content AS json)" if dialect == "postgresql" else "content"
+    return f"json_array_length({content})"
+
+
+def _source_block(db, values, where, block, escaped):
+    # SQL text slicing stops at NUL on SQLite. PostgreSQL jsonb rejects it.
+    if escaped is not None:
+        item = content_block(json.loads(escaped)[block], f"{values['source']}[{block}]")
+        if item["type"] != "text":
+            return item, None
+        start = values["start"] - 1
+        text = item["text"]
+        return {"type": "text", "text": text[start:start + values["length"]]}, len(text)
+
+    expression = f"CAST(content AS jsonb)->{block}" if db.dialect == "postgresql" else f"json_extract(content,'$[{block}]')"
+    type_expr, text_expr = json_text(db.dialect, expression, "type"), json_text(db.dialect, expression, "text")
+    text_type = (f"jsonb_typeof(({expression})->'text')" if db.dialect == "postgresql"
+                 else f"json_type({expression},'$.text')")
+    kind = db.execute(f"SELECT {type_expr} AS kind,{text_type} AS text_type,length({text_expr}) AS size " + where, values).fetchone()
+    if kind["kind"] in {None, "text"} and kind["text_type"] in {"text", "string"}:
+        text = (db.execute(f"SELECT substr({text_expr},:start,:length) " + where, values).fetchone()[0]
+                if values["start"] <= kind["size"] else "")
+        return {"type": "text", "text": text}, kind["size"]
+    item = db.execute(f"SELECT {expression} " + where, values).fetchone()[0]
+    return content_block(json.loads(item) if isinstance(item, str) else item, f"{values['source']}[{block}]"), None
 
 
 class MaterialWorkflow:
@@ -179,10 +208,17 @@ class MaterialWorkflow:
             raise ValueError("source offset must be nonnegative and limit between 1 and 65536")
         if type(block) is not int or block < 0:
             raise ValueError("block must be a nonnegative integer")
+        if type(original) is not bool:
+            raise ValueError("original must be a boolean")
         values = {"task": task_id, "source": source_id, "start": offset + 1, "length": limit}
         where = "FROM ttcs_material_sources WHERE task_id=:task AND source_id=:source"
         with transaction(self.path) as db:
-            row = db.execute(f"SELECT reference,{json_array_length(db.dialect, 'content')} AS blocks,length(original) AS size " + where, values).fetchone()
+            fields = "reference,length(original) AS size"
+            if not original:
+                find = "strpos" if db.dialect == "postgresql" else "instr"
+                fields += fr""",{_block_count(db.dialect)} AS blocks,
+                    CASE WHEN {find}(content,'\u0000')>0 THEN content END AS escaped"""
+            row = db.execute(f"SELECT {fields} " + where, values).fetchone()
             if row is None:
                 raise KeyError(source_id)
             result = {"ref": {"kind": "ttcs_material", "task_id": task_id, "source_id": source_id},
@@ -193,30 +229,19 @@ class MaterialWorkflow:
             if original:
                 if row["size"] is None:
                     raise ValueError("This source consists of native blocks, not a captured file")
-                data = db.execute("SELECT substr(original,:start,:length) " + where, values).fetchone()[0]
+                data = (db.execute("SELECT substr(original,:start,:length) " + where, values).fetchone()[0]
+                        if offset < row["size"] else b"")
                 result.update(data_base64=base64.b64encode(bytes(data)).decode("ascii"),
                               range_unit="bytes", next_offset=offset + limit if offset + limit < row["size"] else None)
             else:
                 if block >= row["blocks"]:
                     raise KeyError(block)
-                expression = f"CAST(content AS jsonb)->{block}" if db.dialect == "postgresql" else f"json_extract(content,'$[{block}]')"
-                type_expr, text_expr = json_text(db.dialect, expression, "type"), json_text(db.dialect, expression, "text")
-                text_type = (f"jsonb_typeof(({expression})->'text')" if db.dialect == "postgresql"
-                             else f"json_type({expression},'$.text')")
-                kind = db.execute(f"SELECT {type_expr} AS kind,{text_type} AS text_type,length({text_expr}) AS size " + where, values).fetchone()
-                is_text = kind["kind"] in {None, "text"} and kind["text_type"] in {"text", "string"}
-                if is_text:
-                    text = db.execute(f"SELECT substr({text_expr},:start,:length) " + where, values).fetchone()[0]
-                    content = [{"type": "text", "text": text}]
-                    next_offset = offset + limit if offset + limit < kind["size"] else None
-                else:
-                    if offset:
-                        raise ValueError("Native media blocks are indivisible")
-                    item = db.execute(f"SELECT {expression} " + where, values).fetchone()[0]
-                    content = [content_block(json.loads(item) if isinstance(item, str) else item, f"{source_id}[{block}]")]
-                    next_offset = None
-                result.update(block=block, blocks=row["blocks"], content=content, next_offset=next_offset,
-                              range_unit="characters" if is_text else "native_block")
+                item, size = _source_block(db, values, where, block, row["escaped"])
+                if size is None and offset:
+                    raise ValueError("Native media blocks are indivisible")
+                result.update(block=block, blocks=row["blocks"], content=[item],
+                              next_offset=offset + limit if size is not None and offset + limit < size else None,
+                              range_unit="characters" if size is not None else "native_block")
         return result
 
     def _root_result(self, db, task_id, unit_id):
@@ -261,7 +286,7 @@ class MaterialWorkflow:
             "SELECT branch_id,count(*) AS count FROM ttcs_work_units WHERE task_id=:task GROUP BY branch_id",
             {"task": task_id})}
         sources = [] if summary else db.execute(f"""SELECT source_id,reference,
-            {json_array_length(db.dialect, 'content')} AS blocks FROM ttcs_material_sources
+            {_block_count(db.dialect)} AS blocks FROM ttcs_material_sources
             WHERE task_id=:task ORDER BY position""", {"task": task_id}).fetchall()
         branches = []
         for branch_id, role in roles.items():

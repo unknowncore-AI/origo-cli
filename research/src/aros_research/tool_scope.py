@@ -25,6 +25,8 @@ def check(spec, name, arguments):
             actions = tool.get("input_schema", {}).get("properties", {}).get("action", {}).get("enum")
             if actions is not None and arguments.get("action") not in actions:
                 raise ValueError(f"{name}({arguments.get('action')}) is not available in this Run's tool catalog.")
+            if name == "ttcs" and arguments.get("action") == "report":
+                return  # Feedback goes to the owner of this Run and writes no shared files.
             break
     shared_write = (name in READ_ACTIONS and arguments.get("action") not in READ_ACTIONS[name]) or (
         name == "files" and arguments.get("action") == "upload") or (

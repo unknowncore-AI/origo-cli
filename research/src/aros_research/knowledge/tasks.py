@@ -106,11 +106,14 @@ class KnowledgeTasks:
 
     def _event(self, task_id, kind, payload, command_id):
         event_id = identity([task_id, kind, command_id])
-        self.db.execute("""INSERT INTO knowledge_task_events(event_id,task_id,kind,payload_json,created_at)
+        body = encoded(payload)
+        written = self.db.execute("""INSERT INTO knowledge_task_events(event_id,task_id,kind,payload_json,created_at)
             VALUES(:id,:task,:kind,:payload,:now) ON CONFLICT(event_id) DO NOTHING""",
-            dict(id=event_id, task=task_id, kind=kind, payload=encoded(payload), now=now()))
+            dict(id=event_id, task=task_id, kind=kind, payload=body, now=now())).rowcount
+        if written == 1:
+            return
         saved = self.db.execute("SELECT payload_json FROM knowledge_task_events WHERE event_id=:id", {"id": event_id}).fetchone()
-        if saved[0] != encoded(payload):
+        if saved[0] != body:
             raise Conflict("Task command already has different content")
 
     def prepare(self, task_id, spec, *, operation_id, actor="Knowledge", own_workspace=True):
@@ -124,7 +127,7 @@ class KnowledgeTasks:
             self.db.execute("""INSERT INTO knowledge_agent_tasks(task_id,scope_json,session_id,current_task_id,created_at,updated_at)
                 VALUES(:task,:scope,:session,:task,:now,:now) ON CONFLICT(task_id) DO NOTHING""",
                 dict(task=task_id, scope=encoded(scope), session=session_id, now=timestamp))
-            self._row(task_id, scope, session_id)
+            self._row(task_id, scope, session_id, include_result=False)
             self._bind(task_id, task_id)
             self._event(task_id, "prepared", {"run_id": spec["run_id"], "actor": actor}, operation_id)
         return self.get(task_id, scope=scope, session_id=session_id)
@@ -244,6 +247,55 @@ class KnowledgeTasks:
         return read(self, task_id, scope=scope, session_id=session_id, source_run_id=source_run_id,
                     section=section, offset=offset, limit=limit)
 
+    def _status_columns(self):
+        dialect = self.db.dialect
+
+        def field(name):
+            saved = json_text(dialect, "t.result_json", name)
+            active = json_text(dialect, "r.control_data", "snapshot", name)
+            if name == "error":
+                return f"CASE WHEN t.result_json IS NOT NULL THEN {saved} ELSE {active} END"
+            return f"COALESCE({saved},{active})"
+
+        loop = json_text(dialect, "n.spec_json", "domain", "loop_id")
+        uncreated = json_bool(dialect, "t.result_json", "native_created")
+        planned = json_text(dialect, "t.result_json", "planned_run_id")
+        return f"""t.task_id,CASE WHEN {uncreated} IS FALSE THEN NULL ELSE n.run_id END AS run_id,
+            {planned} AS planned_run_id,COALESCE({field('status')},'pending') AS status,t.session_id,
+            {loop} AS loop_id,{field('waiting_reason')} AS waiting_reason,{field('error')} AS error_json,
+            {_tool_projections(dialect)},t.result_json IS NOT NULL AS has_result"""
+
+    def status(self, task_id, *, scope, session_id=None):
+        dialect = self.db.dialect
+        observed = json_bool(dialect, "r.control_data", "observations", "has_usage")
+        usage = json_text(dialect, "r.control_data", "observations", "usage")
+        final = json_text(dialect, "r.control_data", "snapshot", "result_usage")
+        saved = json_text(dialect, "t.result_json", "usage")
+        row = self.db.execute(f"""SELECT {self._status_columns()},t.current_task_id,
+            {json_text(dialect, 't.result_json', 'result_ref')} AS result_ref_json,
+            (SELECT c.operation FROM auxiliary_commands c WHERE c.owner=r.owner AND c.branch_id=r.branch_id
+             AND c.delivered=0 AND c.operation IN ('pause','resume','cancel')
+             ORDER BY c.ordinal DESC LIMIT 1) AS pending_control,
+            CASE WHEN {observed} THEN {usage} ELSE COALESCE({saved},{final}) END AS usage_json
+            FROM knowledge_agent_tasks t JOIN knowledge_tasks n ON n.task_id=t.current_task_id
+            LEFT JOIN auxiliary_runs r ON r.run_id=n.run_id
+            WHERE t.task_id=:task AND t.scope_json=:scope""",
+            {"task": task_id, "scope": encoded(normalize_scope(scope))}).fetchone()
+        if row is None or row["session_id"] != session_id:
+            raise KeyError(task_id)
+        value = {key: row[key] for key in ("task_id", "run_id", "loop_id", "status", "waiting_reason")}
+        value["error"] = self._error(row, published=row["has_result"])
+        value["pending_input_count"] = self._pending_input_count(row["current_task_id"])
+        if row["planned_run_id"]:
+            value.update(planned_run_id=row["planned_run_id"], native_created=False)
+        if row["result_ref_json"]:
+            value["result_ref"] = json.loads(row["result_ref_json"])
+        elif row["pending_control"]:
+            value["pending_control"] = row["pending_control"]
+        if row["usage_json"] and (known := json.loads(row["usage_json"])):
+            value["run_usage"] = known
+        return value
+
     def list(self, *, scope, session_id=UNSET, before=None, limit=50):
         if type(limit) is not int or not 1 <= limit <= 100 or (before is not None and (type(before) is not int or before < 1)):
             raise ValueError("Use limit 1..100 and a positive before cursor")
@@ -264,19 +316,9 @@ class KnowledgeTasks:
         if before is not None:
             conditions.append("e.sequence<:before")
             values["before"] = before
-        status = f"COALESCE({json_text(self.db.dialect, 't.result_json', 'status')},{json_text(self.db.dialect, 'r.control_data', 'snapshot', 'status')},'pending')"
-        waiting = f"COALESCE({json_text(self.db.dialect, 't.result_json', 'waiting_reason')},{json_text(self.db.dialect, 'r.control_data', 'snapshot', 'waiting_reason')})"
-        error = (f"CASE WHEN t.result_json IS NOT NULL THEN {json_text(self.db.dialect, 't.result_json', 'error')} "
-                 f"ELSE {json_text(self.db.dialect, 'r.control_data', 'snapshot', 'error')} END")
-        loop = json_text(self.db.dialect, "n.spec_json", "domain", "loop_id")
-        uncreated = json_bool(self.db.dialect, "t.result_json", "native_created")
-        planned = json_text(self.db.dialect, "t.result_json", "planned_run_id")
         result_ref = json_text(self.db.dialect, "t.result_json", "result_ref")
         question = first_input(self.db.dialect, "original.spec_json")
-        rows = self.db.execute(f"""SELECT t.task_id,CASE WHEN {uncreated} IS FALSE THEN NULL ELSE n.run_id END AS run_id,
-            {planned} AS planned_run_id,{status} AS status,t.session_id,
-            {loop} AS loop_id,t.created_at,t.updated_at,{waiting} AS waiting_reason,{error} AS error_json,
-            {_tool_projections(self.db.dialect)},t.result_json IS NOT NULL AS has_result,
+        rows = self.db.execute(f"""SELECT {self._status_columns()},t.created_at,t.updated_at,
             COALESCE({result_ref},n.result_ref_json) AS result_ref_json,e.sequence,{question} AS question
             FROM knowledge_agent_tasks t JOIN knowledge_tasks n ON n.task_id=t.current_task_id
             JOIN knowledge_tasks original ON original.task_id=t.task_id
@@ -312,13 +354,13 @@ class KnowledgeTasks:
         if not isinstance(command_id, str) or not command_id.strip():
             raise ValueError("command_id must be nonempty text")
         with self.db.transaction(write=True, owner=("knowledge-task", task_id)):
-            row = self._row(task_id, scope, session_id)
+            row = self._row(task_id, scope, session_id, include_result=False)
             existing = self._command_event(task_id, command_id)
             if existing:
                 if existing["kind"] != action + "_requested" or json.loads(existing["payload_json"]) != payload:
                     raise Conflict("Task command already has different content")
                 return self.get(task_id, scope=scope, session_id=session_id)
-            if row["result_json"]:
+            if row["has_result"]:
                 raise Conflict("Task has a published result; new work needs an explicit continuation")
             RunBindings.enqueue(self.db, self._owner(row["current_task_id"]), row["current_task_id"], action, payload, command_id)
             self._event(task_id, action + "_requested", payload, command_id)
@@ -331,31 +373,35 @@ class KnowledgeTasks:
 
     def has_continuation(self, task_id, command_id, *, scope, session_id=None):
         """Check saved command identity; continue_task still verifies its content."""
-        self._row(task_id, scope, session_id)
+        self._row(task_id, scope, session_id, include_result=False)
         event = self._command_event(task_id, command_id)
         return bool(event and event["kind"] == "continuation_requested")
 
     def dispatch(self, task_id, *, scope, session_id=None):
         """Deliver saved commands in order; no tool handlers or model execution here."""
-        row = self._row(task_id, scope, session_id)
-        if row["result_json"]:
-            return self.get(task_id, scope=scope, session_id=session_id)
+        self._dispatch(task_id, scope, session_id)
+        return self.get(task_id, scope=scope, session_id=session_id)
+
+    def _dispatch(self, task_id, scope, session_id):
+        row = self._row(task_id, scope, session_id, include_result=False)
+        if row["has_result"]:
+            return
         outcome = self.db.execute("SELECT outcome_json IS NOT NULL FROM knowledge_tasks WHERE task_id=:task",
                                   {"task": row["current_task_id"]}).fetchone()
         if outcome[0]:
-            return self.get(task_id, scope=scope, session_id=session_id)
+            return
         from .task_cancellation import reconcile
         with self.knowledge._submission_lock(row["current_task_id"]) as check:
-            current = self._row(task_id, scope, session_id)
-            if current["result_json"] or current["current_task_id"] != row["current_task_id"]:
-                return self.get(task_id, scope=scope, session_id=session_id)
+            current = self._row(task_id, scope, session_id, include_result=False)
+            if current["has_result"] or current["current_task_id"] != row["current_task_id"]:
+                return
             if reconcile(self, task_id, current, check):
-                return self.get(task_id, scope=scope, session_id=session_id)
+                return
             task = self.knowledge.get_task(row["current_task_id"], include_spec=False)
             snapshot = self.knowledge._dispatch_submission(task, check=check, observe=False)
             check()
         if snapshot is None and not task["acknowledged"]:
-            return self.get(task_id, scope=scope, session_id=session_id)
+            return
         if snapshot is not None:
             with self.db.transaction(write=True, owner=("knowledge-task", task_id)):
                 RunBindings._snapshot(self.db, snapshot["spec"]["run_id"], snapshot)
@@ -363,25 +409,28 @@ class KnowledgeTasks:
         pending = self.db.execute("""SELECT 1 FROM auxiliary_commands
             WHERE owner=:owner AND branch_id=:branch AND delivered=0 AND operation!='trace_export' LIMIT 1""",
             {"owner": owner, "branch": row["current_task_id"]}).fetchone()
-        if pending and self._row(task_id, scope, session_id)["current_task_id"] == row["current_task_id"]:
+        if pending:
+            current = self._row(task_id, scope, session_id, include_result=False)
+            if current["current_task_id"] != row["current_task_id"] or current["has_result"]:
+                return
             state = self.knowledge.gateway.state(task["run_id"])
             if state["status"] not in {"completed", "failed", "cancelled"}:
                 RunBindings(self.knowledge.state_path, self.knowledge.gateway).flush(owner)
-        return self.get(task_id, scope=scope, session_id=session_id)
 
     def advance(self, task_id, *, scope, session_id=None, include_receipt=False):
         """Deliver commands and observe once; optionally return that full receipt."""
-        self.dispatch(task_id, scope=scope, session_id=session_id)
-        row = self._row(task_id, scope, session_id)
-        if row["result_json"] and not include_receipt:
-            value = json.loads(row["result_json"])
-            if value.get("native_created") is False and value["result_ref"] is None:
-                self.current_receipt(task_id, scope=scope, session_id=session_id)
+        self._dispatch(task_id, scope, session_id)
+        if include_receipt:
+            return self.current_receipt(task_id, scope=scope, session_id=session_id)
+        row = self._row(task_id, scope, session_id, include_result=False)
+        if row["has_result"]:
+            value = self.get(task_id, scope=scope, session_id=session_id)
+            if value.get("native_created") is not False or value["result_ref"] is not None:
+                return value
+        elif self._observation_current(row):
             return self.get(task_id, scope=scope, session_id=session_id)
-        if not include_receipt and self._observation_current(row):
-            return self.get(task_id, scope=scope, session_id=session_id)
-        receipt = self.current_receipt(task_id, scope=scope, session_id=session_id)
-        return receipt if include_receipt else self.get(task_id, scope=scope, session_id=session_id)
+        self.current_receipt(task_id, scope=scope, session_id=session_id)
+        return self.get(task_id, scope=scope, session_id=session_id)
 
     def _observation_current(self, row):
         from ..auxiliary_recovery import at_capacity
@@ -439,19 +488,21 @@ class KnowledgeTasks:
                 self.db.execute("UPDATE auxiliary_runs SET control_data=:control WHERE run_id=:run",
                                 {"control": encoded(control), "run": snapshot["spec"]["run_id"]})
             if value is not None:
-                current = self._row(task_id, json.loads(row["scope_json"]), row["session_id"])
-                if current["current_task_id"] != row["current_task_id"]:
-                    return None
                 value["pending_input_count"] = self._pending_input_count(row["current_task_id"])
-                self.db.execute("UPDATE knowledge_agent_tasks SET result_json=:result,updated_at=:now WHERE task_id=:task AND current_task_id=:native AND result_json IS NULL",
-                                dict(task=task_id, native=row["current_task_id"], result=encoded(value), now=now()))
-                saved = json.loads(self.db.execute("SELECT result_json FROM knowledge_agent_tasks WHERE task_id=:task", {"task": task_id}).fetchone()[0])
-                self._event(task_id, "result", saved, row["current_task_id"])
-                return saved
+                written = self.db.execute("""UPDATE knowledge_agent_tasks SET result_json=:result,updated_at=:now
+                    WHERE task_id=:task AND current_task_id=:native AND result_json IS NULL""",
+                    dict(task=task_id, native=row["current_task_id"], result=encoded(value), now=now())).rowcount
+                if written != 1:
+                    current = self._row(task_id, json.loads(row["scope_json"]), row["session_id"])
+                    if current["current_task_id"] != row["current_task_id"]:
+                        return None
+                    value = json.loads(current["result_json"])
+                self._event(task_id, "result", value, row["current_task_id"])
+                return value
         return None
 
     def events(self, task_id, *, scope, session_id=None, after=0, limit=50):
-        self._row(task_id, scope, session_id)
+        self._row(task_id, scope, session_id, include_result=False)
         if type(after) is not int or after < 0 or type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("Use a nonnegative event cursor and limit between 1 and 100")
         rows = self.db.execute("""SELECT * FROM knowledge_task_events WHERE task_id=:task AND sequence>:after

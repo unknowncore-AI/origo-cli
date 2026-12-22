@@ -8,10 +8,10 @@ from ..context.contribution import closing_policy
 def backend_tools(tools):
     """Restore Knowledge's internal tools from the Main delegation interface."""
     from ..tools import KNOWLEDGE_TOOL
+    from .request_tool import request_fields
     result = deepcopy(tools)
     for index, tool in enumerate(result):
-        properties = tool.get("input_schema", {}).get("properties", {})
-        if tool["name"] == "knowledge" and "request" in properties and "action" not in properties:
+        if request_fields(tool):
             result[index] = deepcopy(KNOWLEDGE_TOOL)
     return result
 

@@ -73,10 +73,10 @@ def _entries(overview, request, manifest):
 def _retain(overview, request, records):
     session = request["spec"]["domain"].get("session_id")
     if session:
-        from .session_sources import _bind
-        for record in records:
-            _bind(overview.db, request["spec"]["scope"], session, record["ref"], record["scope"],
-                  {"kind": "collection_overview", "material_ref": request["material_ref"]})
+        from .session_sources import _bind_many
+        _bind_many(overview.db, request["spec"]["scope"], session,
+                   ((record["ref"], record["scope"]) for record in records),
+                   {"kind": "collection_overview", "material_ref": request["material_ref"]})
 
 
 def _finish(manifest):

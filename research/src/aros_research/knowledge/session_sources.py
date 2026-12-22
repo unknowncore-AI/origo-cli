@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 from contextlib import closing
+from itertools import islice
 
 from ..database import connect
 from ..storage.sql import json_text
@@ -29,6 +30,13 @@ def source_scope(knowledge, scope, session_id, ref):
     return json.loads(row[0]) if row else None
 
 
+def _retained(db, keys):
+    parameters = {f"key_{index}": key for index, key in enumerate(keys)}
+    placeholders = ",".join(":" + key for key in parameters)
+    return db.execute(f"""SELECT ref_json,scope_json FROM knowledge_session_sources
+        WHERE key IN ({placeholders})""", parameters).fetchall()
+
+
 def resolve_scopes(db, universe, spec, refs, *, tool_call_id=None):
     """Reuse proven owners; read missing exact versions in the caller's scope."""
     scope, session_id = spec["scope"], spec.get("domain", {}).get("session_id")
@@ -39,11 +47,7 @@ def resolve_scopes(db, universe, spec, refs, *, tool_call_id=None):
     values = list(refs.values())
     if session_id:
         for start in range(0, len(values), 100):
-            parameters = {"key_" + str(index): _key(scope, session_id, ref)
-                          for index, ref in enumerate(values[start:start + 100])}
-            placeholders = ",".join(":" + key for key in parameters)
-            rows = db.execute(f"""SELECT ref_json,scope_json FROM knowledge_session_sources
-                WHERE key IN ({placeholders})""", parameters).fetchall()
+            rows = _retained(db, (_key(scope, session_id, ref) for ref in values[start:start + 100]))
             owners.update((row["ref_json"], json.loads(row["scope_json"])) for row in rows)
     pending = [ref for key, ref in refs.items() if key not in owners]
     source = {"run_id": spec["run_id"]}
@@ -61,24 +65,41 @@ def resolve_scopes(db, universe, spec, refs, *, tool_call_id=None):
                     pages.append(universe.read(ref, scope=scope, limit=1))
                 except UniverseNotFound:
                     continue
-        for page in pages:
-            record = page["object"]
-            owners[encoded(record["ref"])] = record["scope"]
-            if session_id:
-                _bind(db, scope, session_id, record["ref"], record["scope"], source)
+        records = [(page["object"]["ref"], page["object"]["scope"]) for page in pages]
+        owners.update((encoded(ref), saved) for ref, saved in records)
+        if session_id:
+            _bind_many(db, scope, session_id, records, source, known_missing=True)
     return owners
 
 
 def _bind(db, scope, session_id, ref, source_scope, source):
-    if not isinstance(ref, dict) or set(ref) != {"origin", "object_id", "version_id"}:
-        return
-    if not _same_owner(scope, source_scope):
-        return
-    key = _key(scope, session_id, ref)
-    with db.transaction(write=True, owner=("knowledge-session-source", key)):
-        db.execute("""INSERT INTO knowledge_session_sources(key,ref_json,scope_json,source_json)
-            VALUES(:key,:ref,:scope,:source) ON CONFLICT(key) DO NOTHING""",
-            dict(key=key, ref=encoded(ref), scope=encoded(source_scope), source=encoded(source)))
+    _bind_many(db, scope, session_id, [(ref, source_scope)], source)
+
+
+def _bind_many(db, scope, session_id, records, source, *, known_missing=False):
+    records = iter(records)
+    bound = set()
+    provenance = encoded(source)
+    while batch := list(islice(records, 100)):
+        pending = {}
+        for ref, saved in batch:
+            if not isinstance(ref, dict) or set(ref) != {"origin", "object_id", "version_id"}:
+                continue
+            name = encoded(ref)
+            if name in bound or not _same_owner(scope, saved):
+                continue
+            bound.add(name)
+            pending[name] = dict(key=_key(scope, session_id, ref), ref=name, scope=encoded(saved), source=provenance)
+        if pending and not known_missing:
+            for row in _retained(db, (item["key"] for item in pending.values())):
+                pending.pop(row["ref_json"], None)
+        if not pending:
+            continue
+        owners = (("knowledge-session-source", item["key"]) for item in pending.values())
+        with db.transaction(write=True, owners=owners):
+            db.executemany("""INSERT INTO knowledge_session_sources(key,ref_json,scope_json,source_json)
+                VALUES(:key,:ref,:scope,:source) ON CONFLICT(key) DO NOTHING""", pending.values())
+    return bound
 
 
 def _matches(dialect, column, path):
@@ -238,16 +259,17 @@ def record_result(state_path, spec, call, value, *, universe=None):
     if not records:
         return
     with closing(connect(state_path)) as db:
-        for ref, source_scope in records:
-            _bind(db, spec["scope"], session_id, ref, source_scope or spec["scope"],
-                  {"run_id": spec["run_id"], "tool_call_id": call["tool_call_id"]})
+        bound = _bind_many(db, spec["scope"], session_id,
+                           ((ref, owner or spec["scope"]) for ref, owner in records),
+                           {"run_id": spec["run_id"], "tool_call_id": call["tool_call_id"]})
         if universe is not None:
             from .task_results import material_references
             refs = list(material_references(action, value))
             if action == "query":
                 refs.extend(item["excerpt_location"]["ref"] for item in value["items"]
                             if item.get("excerpt_location", {}).get("ref"))
-            resolve_scopes(db, universe, spec, refs, tool_call_id=call["tool_call_id"])
+            resolve_scopes(db, universe, spec, (ref for ref in refs if encoded(ref) not in bound),
+                           tool_call_id=call["tool_call_id"])
 
 
 def _recover_context_maps(knowledge, research, scope, session_id):
@@ -267,9 +289,8 @@ def _recover_context_maps(knowledge, research, scope, session_id):
             continue
         source = {"kind": "context_knowledge_map",
                   **{key: row[key] for key in ("step_id", "run_id") if row[key] is not None}}
-        for ref, saved_scope in _records("map", snapshot):
-            if saved_scope is not None:
-                _bind(knowledge.db, scope, session_id, ref, saved_scope, source)
+        records = ((ref, saved) for ref, saved in _records("map", snapshot) if saved is not None)
+        _bind_many(knowledge.db, scope, session_id, records, source)
 
 
 def _recover_runs(knowledge, research, scope, session_id):
@@ -313,9 +334,9 @@ def _recover_runs(knowledge, research, scope, session_id):
                 arguments = receipt_arguments(call, message, value)
                 if arguments is None:
                     continue
-                for ref, source_scope in _records(arguments.get("action"), value):
-                    _bind(knowledge.db, scope, session_id, ref, source_scope or saved_scope,
-                          {"run_id": spec["run_id"], "tool_call_id": call["tool_call_id"]})
+                records = _records(arguments.get("action"), value)
+                _bind_many(knowledge.db, scope, session_id, ((ref, owner or saved_scope) for ref, owner in records),
+                           {"run_id": spec["run_id"], "tool_call_id": call["tool_call_id"]})
         # An old Run's acquisition can finish after its last observation (or
         # cancellation). Resolve that exact native operation, not a project list.
         acquisitions = []
@@ -350,10 +371,9 @@ def _recover_acquisitions(knowledge, scope, session_id, acquisitions):
             continue
         items = knowledge.db.execute("SELECT result_json FROM knowledge_acquisition_items WHERE task_key=:key AND result_json IS NOT NULL",
                                      {"key": operation["key"]}).fetchall()
-        for item in items:
-            for ref, source_scope in _records("acquire", {"items": [json.loads(item[0])]}):
-                _bind(knowledge.db, scope, session_id, ref, source_scope or operation["scope"],
-                      {key: operation[key] for key in ("run_id", "tool_call_id")})
+        records = ((ref, saved or operation["scope"]) for item in items
+                   for ref, saved in _records("acquire", {"items": [json.loads(item[0])]}))
+        _bind_many(knowledge.db, scope, session_id, records, {key: operation[key] for key in ("run_id", "tool_call_id")})
 
 
 def read_source(knowledge, research, ref, *, scope, session_id, offset=0, limit=65536, pointer=None):

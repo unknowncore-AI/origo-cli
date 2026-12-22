@@ -9,6 +9,7 @@ from .support_parent import MAIN_WORK, MEMORY_ACTORS
 from .preparatory_work import includes, loop_filter
 
 TERMINAL = {"completed", "failed", "cancelled"}
+TTCS_REPORT = "ttcs-report:"
 
 
 def model_blocker(snapshot):
@@ -20,6 +21,15 @@ def model_blocker(snapshot):
         return None
     return {"run_id": snapshot.get("run_id") or snapshot["spec"]["run_id"],
             "waiting_reason": snapshot["waiting_reason"], "error": deepcopy(error)}
+
+
+def report_ttcs(service, task_id, branch_id, run_id, call_id, text):
+    result = {"task_id": task_id, "branch_id": branch_id, "run_id": run_id, "terminal": False,
+              "content": [{"type": "text", "text": text}]}
+    row = publish(service, "ttcs", task_id, result, source_version=TTCS_REPORT + encode([run_id, call_id]))
+    if row is None:
+        raise ValueError("This Scaling task has no registered Main")
+    return row
 
 
 def publish_ttcs(service, collection):
@@ -246,6 +256,7 @@ def outstanding(service, session_id, loop_id):
     return service.store.all(f"""SELECT w.id,w.kind,w.task_id,
         CASE WHEN r.id IS NULL THEN 'working' ELSE 'awaiting_main' END AS state
         FROM research_support_work w LEFT JOIN research_support_results r ON r.work_id=w.id
+            AND r.source_version NOT LIKE '{TTCS_REPORT}%'
         WHERE w.session_id=:session AND {selected} AND {MAIN_WORK}
         AND (r.id IS NULL OR r.observed_at IS NULL) ORDER BY w.created_at,w.id""",
         {"session": session_id, "loop": loop_id})
@@ -255,7 +266,8 @@ def ready(service, session_id, loop_id):
     selected = loop_filter(service, session_id, loop_id)
     return not service.store.one(f"""SELECT w.id FROM research_support_work w
         WHERE w.session_id=:session AND {selected} AND {MAIN_WORK}
-        AND NOT EXISTS(SELECT 1 FROM research_support_results r WHERE r.work_id=w.id) LIMIT 1""",
+        AND NOT EXISTS(SELECT 1 FROM research_support_results r WHERE r.work_id=w.id
+            AND r.source_version NOT LIKE '{TTCS_REPORT}%') LIMIT 1""",
         {"session": session_id, "loop": loop_id})
 
 
@@ -345,11 +357,14 @@ def _tool_result_matches(kind, value, expected, directory, *, original=None, spe
 
 
 def _message(service, row, run_id, working_directory=None, *, catalog=True, spec=None):
+    result = json.loads(row["result"])
+    intro = ("A Scaling branch reported this finding while the assignment was still in progress.\n"
+             if row.get("kind") == "ttcs" and result.get("terminal") is False else
+             "Completed delegated work for this research task. Read the result and its source references; "
+             "these operations already occurred and are not commands to repeat.\n")
     return {"message_id": "support-result:" + row["id"] + ":" + run_id,
             "role": "user", "content": [{"type": "text", "text":
-                "Completed delegated work for this research task. Read the result and its source references; "
-                "these operations already occurred and are not commands to repeat.\n"
-                + encode(model_result(row.get("kind"), json.loads(row["result"]),
+                intro + encode(model_result(row.get("kind"), result,
                                       working_directory=working_directory, catalog=catalog, spec=spec, service=service)) }]}
 
 

@@ -39,7 +39,7 @@ RUN_READ_INSTRUCTION = ("Use ttcs(action=read) with task_id, run_id, revision an
     "record is snapshot, observations or spec. Page with offset/limit and next_offset, keeping the same reference.")
 
 
-def reader_tool(tool, actions=("read",)):
+def reader_tool(tool, actions=("read",), *, report=False):
     from aros_research.tool_projection import project
     fields = {
         "read": {"task_id", "source_id", *RUN_READ_PROPERTIES, "block", "offset", "limit", "original"},
@@ -52,7 +52,28 @@ def reader_tool(tool, actions=("read",)):
     if {"status", "wait"}.intersection(result["input_schema"]["properties"]["action"]["enum"]):
         result["description"] += " status and wait retrieve an existing task using task_id."
     result["input_schema"]["required"] = ["action", "task_id"]
+    if report:
+        schema = result["input_schema"]
+        schema["properties"]["action"]["enum"].append("report")
+        schema["properties"]["text"] = {"type": "string", "minLength": 1,
+            "description": "For report, send a new finding, useful interim result or blocker to Main. Include conditions and evidence locations."}
+        schema["required"] = ["action"]
+        result["description"] += (" Report with text when Main can act on a finding before you finish. Your task is implicit. "
+                                  "Continue the assignment within its scope. Omit routine progress and repeated findings.")
     return result
+
+
+def report_origin(path, spec):
+    """Resolve a physical Run, including a material partition, to its own contribution."""
+    with transaction(path) as db:
+        row = db.execute("""SELECT r.owner,r.branch_id,unit.branch_id AS logical_id
+            FROM auxiliary_runs r LEFT JOIN ttcs_work_units unit
+              ON r.owner='ttcs:' || unit.task_id AND r.branch_id=unit.unit_id
+            WHERE r.run_id=:run""", {"run": spec["run_id"]}).fetchone()
+    if (row is None or not row["owner"].startswith("ttcs:")
+            or spec["domain"]["id"] != row["owner"] + ":" + row["branch_id"]):
+        raise ValueError("Only the assigned Scaling branch can report to Main")
+    return row["owner"].removeprefix("ttcs:"), row["logical_id"] or row["branch_id"]
 
 
 def prepare_reader(branch):

@@ -169,6 +169,8 @@ class UserKnowledgeTasks:
                     result = self._child(row).get(self._child_id(row), scope=json.loads(row["scope_json"]))
             except KeyError:
                 pass
+        if result and result["status"] == "ready" and row["status"] in {"pending", "running", "waiting"}:
+            result = None
         return self._project(row, result)
 
     def list(self, *, scope, before=None, limit=50, kind=None, status=None):

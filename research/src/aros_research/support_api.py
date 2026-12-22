@@ -175,7 +175,7 @@ class SupportAPI:
                 payload["write_scope"] = {"roots": [directory]}
 
                 def branch_spec(branch):
-                    tools = ResearchTools._child_tools({**branch, "write_scope": payload["write_scope"]})
+                    tools = ResearchTools._child_tools({**branch, "write_scope": payload["write_scope"]}, scaling=True)
                     names = {tool["name"] for tool in tools}
                     return BranchSpec(**{**branch, "tools": tools,
                         "external_tools": [name for name in branch.get("external_tools", []) if name in names]})

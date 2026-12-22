@@ -8,9 +8,13 @@ def saved(knowledge, native_task_id):
                                {"task": native_task_id}).fetchone()
     if row is None:
         return None
+    outcome = json.loads(row["outcome_json"]) if row["outcome_json"] else None
+    return preparation_receipt(row, outcome)
+
+
+def preparation_receipt(row, outcome):
     if row["cancellation_json"]:
         return json.loads(row["cancellation_json"])
-    outcome = json.loads(row["outcome_json"]) if row["outcome_json"] else None
     return outcome if outcome and outcome.get("native_created") is False else None
 
 

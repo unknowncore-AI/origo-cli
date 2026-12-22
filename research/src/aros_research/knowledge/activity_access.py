@@ -33,15 +33,14 @@ def reference_scope_for_human(application, knowledge, scope, session_id):
 
 
 def entries_for_human(application, knowledge, scope, payload):
-    from .session_sources import _bind, _records
+    from .session_sources import _bind_many, _records
 
     session_id = payload.pop("session_id", None)
     resolve = reference_scope_for_human(application, knowledge, scope, session_id)
     page = knowledge.collection_entries(scope=resolve(payload["ref"]) if resolve else scope, **payload)
     if session_id is not None:
         source = {"kind": "collection_entries", "ref": page["ref"], "path": page["path"]}
-        for ref, owner in _records("entries", page):
-            _bind(knowledge.db, scope, session_id, ref, owner, source)
+        _bind_many(knowledge.db, scope, session_id, _records("entries", page), source)
     return page
 
 

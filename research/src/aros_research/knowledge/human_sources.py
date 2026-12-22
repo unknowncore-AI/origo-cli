@@ -107,24 +107,23 @@ def bind(app, research, session_id, message):
     if not message.get("sources"):
         return
     from . import KnowledgeService
-    from .session_sources import _bind
+    from .session_sources import _bind_many
     scope = json.loads(research.store.require("research_sessions", session_id)["scope"])
     universe = UniverseClient(app.data_dir / "universe", executable=app.universe_executable, storage=app.storage)
     with closing(KnowledgeService(universe, state_path=app.db_target("knowledge"))) as knowledge:
-        for source in message["sources"]:
-            _bind(knowledge.db, scope, session_id, source["ref"], source["scope"],
-                  {"kind": "human_message", "message_id": message["id"]})
+        _bind_many(knowledge.db, scope, session_id, ((item["ref"], item["scope"]) for item in message["sources"]),
+                   {"kind": "human_message", "message_id": message["id"]})
 
 
 def recover(knowledge, research, scope, session_id):
     """Rebuild the receipt index only from verified, committed source metadata."""
-    from .session_sources import _bind
+    from .session_sources import _bind_many
     rows = research.store.all("""SELECT id,sources FROM research_messages
         WHERE session_id=:session AND actor='human' AND sources<>'[]' ORDER BY seq""", {"session": session_id})
     for row in rows:
-        for source in json.loads(row["sources"]):
-            _bind(knowledge.db, scope, session_id, source["ref"], source["scope"],
-                  {"kind": "human_message", "message_id": row["id"]})
+        sources = json.loads(row["sources"])
+        _bind_many(knowledge.db, scope, session_id, ((item["ref"], item["scope"]) for item in sources),
+                   {"kind": "human_message", "message_id": row["id"]})
     from ..storage.sql import json_text
     conversation = json_text(research.db.dialect, "payload", "conversation")
     inherited = research.store.one(f"SELECT {conversation} AS conversation FROM research_inherited_context WHERE session_id=:session",
@@ -136,6 +135,5 @@ def recover(knowledge, research, scope, session_id):
             sources = message.get("sources", [])
             if isinstance(sources, str):
                 sources = json.loads(sources)
-            for source in sources:
-                _bind(knowledge.db, scope, session_id, source["ref"], source["scope"],
-                      {"kind": "inherited_human_message", "message_id": message["id"]})
+            _bind_many(knowledge.db, scope, session_id, ((item["ref"], item["scope"]) for item in sources),
+                       {"kind": "inherited_human_message", "message_id": message["id"]})

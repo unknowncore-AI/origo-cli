@@ -2,6 +2,7 @@
 from copy import deepcopy
 
 from ._storage import identity
+from .request_tool import request_fields
 from .task_catalog import PAGE_SIZE, supported
 
 
@@ -46,8 +47,11 @@ def handle(service, research, spec, call):
     tasks = service.tasks()
     domain = spec["domain"]
     owner = {"scope": spec["scope"], "session_id": domain.get("session_id")}
-    read = tasks.context if action == "result" else tasks.get
-    options = {"catalog_limit": PAGE_SIZE} if action == "status" and supported(spec) else {}
+    direct = call.get("name") == "knowledge" and any(request_fields(tool) for tool in spec.get("tools", []))
+    read = tasks.context
+    if action in {"status", "wait"}:
+        read = tasks.status if direct else tasks.get
+    options = {"catalog_limit": PAGE_SIZE} if action == "status" and not direct and supported(spec) else {}
     try:
         value = read(task_id, **owner, **options)
     except KeyError:
@@ -65,19 +69,30 @@ def handle(service, research, spec, call):
                             limit=arguments.get("limit", 20))
     if action in {"status", "wait"}:
         if value.get("result_ref") is not None:
-            return value
+            return {**value, **owner} if direct and action == "wait" else value
+        if action == "wait" and value.get("pending_control"):
+            return None
         from .dependencies import model_blockers
         blocked = model_blockers(service, value, research=research)
         if blocked:
             return {**value, "blocked": blocked}
+        if direct and (value["status"] == "paused" or value.get("waiting_reason") in {"budget", "budget_group"}):
+            return value
         return value if action == "status" else None
     if not isinstance(call.get("tool_call_id"), str) or not call["tool_call_id"].strip():
         raise ValueError("Task commands require the native tool_call_id")
     command_id = spec["run_id"] + ":" + call["tool_call_id"]
     if action in {"pause", "resume", "cancel"}:
-        return tasks.control(task_id, action, command_id=command_id, **owner)
-    message = _message(task_id, arguments, command_id)
-    if action == "continue":
-        return tasks.continue_task(task_id, message, command_id=command_id,
-                                   source_run_id=arguments.get("source_run_id"), **owner)
-    return tasks.input(task_id, message, command_id=command_id, **owner)
+        result = tasks.control(task_id, action, command_id=command_id, **owner)
+    else:
+        message = _message(task_id, arguments, command_id)
+        if action == "continue":
+            result = tasks.continue_task(task_id, message, command_id=command_id,
+                                         source_run_id=arguments.get("source_run_id"), **owner)
+        else:
+            result = tasks.input(task_id, message, command_id=command_id, **owner)
+    if direct:
+        return {"accepted": action, **{name: result[name] for name in (
+            "task_id", "run_id", "planned_run_id", "status", "waiting_reason", "error", "pending_input_count")
+            if name in result}}
+    return result

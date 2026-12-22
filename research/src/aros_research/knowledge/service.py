@@ -560,24 +560,23 @@ class KnowledgeService:
 
     def collect(self, task_id: str) -> dict[str, Any]:
         """Publish a terminal Harness observation, not a claim of search completeness."""
-        from .task_receipts import publish, saved
-        domain_result = saved(self, task_id)
-        if domain_result is not None:
-            return {**publish(self, task_id), "task_id": task_id}
-        row = self.db.execute("SELECT * FROM knowledge_tasks WHERE task_id=:task_id", {"task_id": task_id}).fetchone()
+        from .task_receipts import preparation_receipt, publish
+        row = self.db.execute("""SELECT run_id,actor,command_id,cancellation_json,outcome_json,coverage_json,
+            result_ref_json,CASE WHEN result_ref_json IS NULL THEN spec_json END AS spec_json
+            FROM knowledge_tasks WHERE task_id=:task_id""", {"task_id": task_id}).fetchone()
         if row is None:
             raise KeyError(task_id)
-        spec = metadata(json.loads(row["spec_json"]))
-        coverage = (json.loads(row["coverage_json"]) if row["coverage_json"] else None) if row["outcome_json"] else self._coverage().for_task(task_id, scope=spec["scope"])
+        snapshot = json.loads(row["outcome_json"]) if row["outcome_json"] else None
+        if preparation_receipt(row, snapshot) is not None:
+            return {**publish(self, task_id), "task_id": task_id}
+        coverage = json.loads(row["coverage_json"]) if row["coverage_json"] else None
         evidence = {"coverage": coverage} if coverage is not None else {}
         if row["result_ref_json"]:
-            snapshot = json.loads(row["outcome_json"])
             self.trace().observe(task_id, snapshot)
             return {"task_id": task_id, "run_id": row["run_id"], "status": snapshot["status"],
                     "result_ref": json.loads(row["result_ref_json"]), "snapshot": snapshot, **evidence}
-        if row["outcome_json"]:
-            snapshot = json.loads(row["outcome_json"])
-        else:
+        spec = metadata(json.loads(row["spec_json"]))
+        if not row["outcome_json"]:
             if self.gateway is None:
                 raise RuntimeError("Knowledge research requires a RunGateway")
             snapshot = self.gateway.get(row["run_id"])
@@ -587,7 +586,10 @@ class KnowledgeService:
             recovery = self.on_run_observed(snapshot, row["actor"]) if self.on_run_observed is not None else None
             self.trace().observe_recovery(task_id, snapshot, recovery)
             if snapshot["status"] not in {"completed", "failed", "cancelled"}:
-                result = {"task_id": task_id, "run_id": row["run_id"], "status": snapshot["status"], "result_ref": None, "snapshot": snapshot, **evidence}
+                result = {"task_id": task_id, "run_id": row["run_id"], "status": snapshot["status"], "result_ref": None, "snapshot": snapshot}
+                coverage = self._coverage().for_task(task_id, scope=spec["scope"])
+                if coverage is not None:
+                    result["coverage"] = coverage
                 if recovery is not None:
                     result["context_recovery"] = recovery
                 return result

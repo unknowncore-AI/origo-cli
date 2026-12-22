@@ -217,17 +217,18 @@ class ResearchTools:
                      tool_call_id=call["tool_call_id"], delivery_mode=mode)
 
     @staticmethod
-    def _child_tools(spec):
+    def _child_tools(spec, *, scaling=False):
         tools = [tool for tool in spec.get("tools", [])
                  if tool["name"] not in {"active", "ask", "session", "ttcs"}]
-        if any(tool["name"] == "ttcs" for tool in spec.get("tools", [])):
-            from .ttcs.results import reader_tool
-            tools.append(reader_tool(TTCS_TOOL))
         from .tool_scope import catalog, restricted
         if restricted(spec):
             from .knowledge.delegation import backend_tools
             tools = backend_tools(tools)
-        return catalog(spec, tools)
+        tools = catalog(spec, tools)
+        if any(tool["name"] == "ttcs" for tool in spec.get("tools", [])):
+            from .ttcs.results import reader_tool
+            tools.append(reader_tool(TTCS_TOOL, report=scaling))
+        return tools
 
     def _branches(self, spec, requests, native):
         from .ttcs import BranchSpec
@@ -317,7 +318,7 @@ class ResearchTools:
             session = self.research.store.require("research_sessions", session_id)
             directory = support_directory(session_id, "scaling", session_root=session["session_directory"])
             write_scope = {"roots": [directory]}
-            native = self._child_tools({**spec, "write_scope": write_scope})
+            native = self._child_tools({**spec, "write_scope": write_scope}, scaling=True)
             external = [tool["name"] for tool in native if tool["name"] in spec.get("external_tools", [])]
             from .ttcs.branches import submission_branches
             branches = self._branches(spec, submission_branches(service.path, spec, args), native)
@@ -340,7 +341,11 @@ class ResearchTools:
                                           if spec["domain"].get(name)})
             self._assignment("ttcs", key, spec, call)
         else:
-            task_id = args["task_id"]
+            if action == "report":
+                from .ttcs.results import report_origin
+                task_id, branch_id = report_origin(service.path, spec)
+            else:
+                task_id = args["task_id"]
             task = service.identity(task_id)
             from .core.run_identity import registered_scope
             session_id = spec["domain"].get("session_id")
@@ -349,6 +354,14 @@ class ResearchTools:
                     or (task["scope"] != spec["scope"] and (
                     not session_id or not registered_scope(self.research, session_id, task["scope"])))):
                 raise ValueError("This task belongs to another research scope")
+            if action == "report":
+                from .support_results import report_ttcs
+                if args.get("task_id", task_id) != task_id:
+                    raise ValueError("A branch can report only on its own task")
+                if args.keys() - {"action", "text", "task_id"} or not isinstance(args.get("text"), str) or not args["text"].strip():
+                    raise ValueError("Report requires text and goes directly to Main")
+                saved = report_ttcs(self.research, task_id, branch_id, spec["run_id"], call["tool_call_id"], args["text"])
+                return tool_result(call, {"task_id": task_id, "branch_id": branch_id, "result_id": saved["id"]})
             if action == "read":
                 if args.get("run_id") and args.get("source_id"):
                     raise ValueError("Select a Run record or a source material, not both")
@@ -378,7 +391,7 @@ class ResearchTools:
                     raise ValueError("Continue the task in its owning Agent Loop")
                 evidence = {name: args[name] for name in ("context", "context_files", "materials") if name in args}
                 if args.get("branches"):
-                    native = self._child_tools({**spec, "write_scope": {"roots": []}})
+                    native = self._child_tools({**spec, "write_scope": {"roots": []}}, scaling=True)
                     task = service.extend(task_id, branches=self._branches(spec, args["branches"], native),
                                           command_id=key, feedback=args.get("text", ""), **evidence)
                 else:
@@ -433,9 +446,10 @@ class ResearchTools:
         return reply(task, blocked)
 
     def knowledge(self, run, call):
-        from .knowledge.request_tool import is_request, delegated_call, contribution
-        if is_request(run["spec"]):
-            return contribution(self._knowledge_call(run, delegated_call(call)), run["spec"])
+        from .knowledge.request_tool import request_fields, delegated_call, contribution
+        for tool in run["spec"].get("tools", []):
+            if fields := request_fields(tool):
+                return contribution(self._knowledge_call(run, delegated_call(call, fields)), run["spec"])
         return self._knowledge_call(run, call)
 
     def _knowledge_call(self, run, call):

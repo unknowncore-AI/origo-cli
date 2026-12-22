@@ -220,20 +220,33 @@ class MaterialWorkflow:
         return result
 
     def _root_result(self, db, task_id, unit_id):
-        row = db.execute("""SELECT run_id,cursor,snapshot,observations FROM auxiliary_runs
-            WHERE owner=:owner AND branch_id=:unit""", {"owner": "ttcs:" + task_id, "unit": unit_id}).fetchone()
-        snapshot = json.loads(row["snapshot"] or "{}")
-        final = snapshot.get("result") or {}
-        content = final.get("content", [])
-        if not content:
-            partial = project_run(row)
+        values = {"owner": "ttcs:" + task_id, "unit": unit_id}
+        if db.dialect == "postgresql":
+            result = "CAST(CAST(snapshot AS json)->'result' AS TEXT)"
+            assets = """SELECT CAST(json_agg(t.value->'assets' ORDER BY t.ordinality) AS TEXT)
+                        FROM json_each(CAST(observations AS json)->'tools') WITH ORDINALITY t"""
+            readable = r"AND strpos(snapshot, '\u0000')=0 AND strpos(observations, '\u0000')=0"
+        else:
+            result = "json_extract(snapshot,'$.result')"
+            assets = """SELECT json_group_array(json_extract(t.value,'$.assets'))
+                        FROM json_each(observations,'$.tools') t"""
+            readable = ""
+        has_assets = json_bool(db.dialect, "control_data", "observations", "has_assets")
+        error = json_text(db.dialect, "control_data", "snapshot", "error")
+        row = db.execute(f"""SELECT {result} AS result,{error} AS error,
+            CASE WHEN {has_assets} THEN ({assets}) END AS tool_assets
+            FROM auxiliary_runs WHERE owner=:owner AND branch_id=:unit {readable}""", values).fetchone()
+        final = json.loads(row["result"]) if row and row["result"] else None
+        if not final or not final.get("content"):
+            partial = project_run(db.execute("""SELECT run_id,cursor,snapshot,observations FROM auxiliary_runs
+                WHERE owner=:owner AND branch_id=:unit""", values).fetchone())
             return {key: partial[key] for key in ("content", "assets", "error")}
         assets = list(final.get("assets", []))
-        for tool in json.loads(row["observations"]).get("tools", {}).values():
-            for asset in tool.get("assets", []):
+        for group in json.loads(row["tool_assets"] or "[]"):
+            for asset in group or ():
                 if asset not in assets:
                     assets.append(asset)
-        return {"content": content, "assets": assets, "error": snapshot.get("error")}
+        return {"content": final["content"], "assets": assets, "error": json.loads(row["error"]) if row["error"] else None}
 
     def view(self, db, task_id, plan, *, summary):
         request, record = plan["request"], plan["record"]

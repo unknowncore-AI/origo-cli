@@ -189,16 +189,15 @@ pub(super) fn admit(
         pricing: config.pricing.clone(),
         ..Default::default()
     };
-    let estimated = if budget.max_total_tokens.is_some() {
-        crate::budgets::operation_estimate(&tx, &request.budget_group_id, &model, &body(request))?
-    } else { None };
-    if let Some(estimate) = estimated {
-        if let Some(pressure) = crate::budgets::group_reservation_pressure(&tx, &request.budget_group_id, None, estimate)? {
+    let estimated = if let Some(limit) = budget.max_total_tokens {
+        let estimate = crate::budgets::operation_estimate(&tx, &request.budget_group_id, &model, &body(request))?;
+        if let Some(pressure) = crate::budgets::group_reservation_pressure(&tx, &request.budget_group_id, limit, estimate)? {
             let mut error = failure("budget_headroom_reserved", "Workspace allowance is reserved for in-flight requests and retained closing work", true);
             error.details.insert("token_budgets".into(), json!([pressure]));
             return Ok(Err(waiting(request, error)));
         }
-    }
+        estimate
+    } else { None };
     tx.execute(Sql::new("admit embedding attempt",
         "INSERT INTO model_attempts(attempt_id,operation_key,status,started_at,request) VALUES(?1,?2,'requesting',?3,?4)",
         "INSERT INTO model_attempts(attempt_id,operation_key,status,started_at,request) VALUES($1,$2,'requesting',$3,$4)"),

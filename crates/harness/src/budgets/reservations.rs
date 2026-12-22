@@ -106,78 +106,95 @@ fn other_closing(db: &Connection, group: &str, run: &str) -> Result<(u64, u64)> 
         params![group,run], |row| Ok((row.get(0)?, row.get(1)?)))?)
 }
 
-fn observe(db: &Connection, scope: &str, id: &str, run: Option<&str>, limit: u64, group: bool, required: u64) -> Result<Option<Value>> {
-        let (known, unknown, in_flight) = known_usage(db, id, group)?;
-        let provisional = provisional(db, id, group)?;
-        let (reserved, unknown_reservations) = if group { other_closing(db, id, run.unwrap_or(""))? } else { (0, 0) };
-        let occupied = known.saturating_add(provisional).saturating_add(reserved);
-        let remaining = limit.saturating_sub(occupied);
-        if occupied.saturating_add(required) > limit {
-            return Ok(Some(json!({"scope":scope,"budget_group_id":group.then_some(id),"max_total_tokens":limit,
-                "known_total_tokens":known,"provisional_attempt_tokens":provisional,
-                "other_closing_tokens":reserved,"unknown_closing_reservations":unknown_reservations,
-                "remaining_tokens_upper_bound":remaining,"requested_tokens":required,
-                "unknown_attempts":unknown,"in_flight_attempts":in_flight})));
-        }
-        Ok(None)
-}
-
-pub(crate) fn group_pressure(db: &Connection, group: &str, run: Option<&str>, required: u64) -> Result<Option<Value>> {
-    match group_configuration(db, group)?.max_total_tokens {
-        Some(limit) => observe(db, "budget_group", group, run, limit, true, required),
-        None => Ok(None),
+fn observe(
+    db: &Connection,
+    run: &str,
+    group: Option<&str>,
+    limit: u64,
+    required: Option<u64>,
+    competing_only: bool,
+) -> Result<Option<Value>> {
+    let id = group.unwrap_or(run);
+    let provisional = provisional(db, id, group.is_some())?;
+    let (reserved, unknown_reservations) = match group {
+        Some(group) => other_closing(db, group, run)?,
+        None => (0, 0),
+    };
+    if (competing_only || required.is_none()) && provisional == 0 && reserved == 0 {
+        return Ok(None);
     }
+    let (known, unknown, in_flight) = known_usage(db, id, group.is_some())?;
+    let occupied = known.saturating_add(provisional).saturating_add(reserved);
+    let remaining = limit.saturating_sub(occupied);
+    let fits = match required {
+        Some(tokens) => occupied <= limit && tokens <= remaining,
+        None => remaining > 0,
+    };
+    if fits {
+        return Ok(None);
+    }
+    Ok(Some(json!({
+        "scope": if group.is_some() { "budget_group" } else { "run" },
+        "budget_group_id": group, "max_total_tokens": limit,
+        "known_total_tokens": known, "provisional_attempt_tokens": provisional,
+        "other_closing_tokens": reserved, "unknown_closing_reservations": unknown_reservations,
+        "remaining_tokens_upper_bound": remaining, "requested_tokens": required,
+        "unknown_attempts": unknown, "in_flight_attempts": in_flight
+    })))
 }
 
-pub(crate) fn competing_pressure(db: &Connection, snapshot: &RunSnapshot, required: u64) -> Result<Vec<Value>> {
+pub(crate) fn group_pressure(db: &Connection, group: &str, limit: u64, required: Option<u64>) -> Result<Option<Value>> {
+    observe(db, "", Some(group), limit, required, false)
+}
+
+pub(crate) fn competing_pressure(
+    db: &Connection, snapshot: &RunSnapshot, group_limit: Option<u64>, required: Option<u64>,
+) -> Result<Vec<Value>> {
     let mut pressure = Vec::new();
+    let run = &snapshot.spec.run_id;
     if let Some(limit) = snapshot.spec.budget.max_total_tokens {
-        if provisional(db, &snapshot.spec.run_id, false)? > 0 {
-            pressure.extend(observe(db, "run", &snapshot.spec.run_id, None, limit, false, required)?);
-        }
+        pressure.extend(observe(db, run, None, limit, required, true)?);
     }
-    let Some(group) = snapshot.spec.budget_group_id.as_deref() else { return Ok(pressure) };
-    if group_configuration(db, group)?.max_total_tokens.is_none() { return Ok(pressure); }
-    if other_closing(db, group, &snapshot.spec.run_id)?.0 == 0 && provisional(db, group, true)? == 0 {
-        return Ok(pressure);
+    if let Some(limit) = group_limit {
+        pressure.extend(observe(db, run, snapshot.spec.budget_group_id.as_deref(), limit, required, true)?);
     }
-    pressure.extend(group_pressure(db, group, Some(&snapshot.spec.run_id), required)?);
     Ok(pressure)
 }
 
 pub(crate) fn pressure(db: &Connection, snapshot: &RunSnapshot, required: u64) -> Result<Vec<Value>> {
     let mut result = Vec::new();
+    let run = &snapshot.spec.run_id;
     if let Some(limit) = snapshot.spec.budget.max_total_tokens {
-        result.extend(observe(db, "run", &snapshot.spec.run_id, None, limit, false, required)?);
+        result.extend(observe(db, run, None, limit, Some(required), false)?);
     }
     if let Some(group) = &snapshot.spec.budget_group_id {
-        result.extend(group_pressure(db, group, Some(&snapshot.spec.run_id), required)?);
+        if let Some(limit) = group_configuration(db, group)?.max_total_tokens {
+            result.extend(observe(db, run, Some(group), limit, Some(required), false)?);
+        }
     }
     Ok(result)
 }
 
 pub(crate) fn retain(
     db: &Transaction, snapshot: &RunSnapshot, model: &ModelConfig,
-    attempt: &str, forecast: &RequestForecast,
+    attempt: &str, forecast: &RequestForecast, group_limit: Option<u64>,
 ) -> Result<Option<u64>> {
-    if snapshot.spec.budget.max_total_tokens.is_none() && snapshot.spec.budget_group_id.as_deref()
-        .map(|group| group_configuration(db, group).map(|group| group.max_total_tokens.is_none())).transpose()?.unwrap_or(true)
-    {
+    if snapshot.spec.budget.max_total_tokens.is_none() && group_limit.is_none() {
         return Ok(None);
     }
-    db.execute(Sql::new("reserve physical attempt",
-        "UPDATE attempt_usage SET estimated_total_tokens=?2 WHERE attempt_id=?1",
-        "UPDATE attempt_usage SET estimated_total_tokens=$2 WHERE attempt_id=$1"), params![attempt,forecast.request_tokens])?;
-    let group_limit = snapshot.spec.budget_group_id.as_deref()
-        .map(|group| group_configuration(db, group).map(|group| group.max_total_tokens)).transpose()?.flatten();
-    let mut remaining = forecast.remaining_closing_tokens;
-    if let Some(limit) = group_limit {
-        let group = snapshot.spec.budget_group_id.as_deref().unwrap();
-        let occupied = known_usage(db, group, true)?.0.saturating_add(provisional(db, group, true)?)
-            .saturating_add(other_closing(db, group, &snapshot.spec.run_id)?.0);
-        remaining = remaining.map(|tokens| tokens.min(limit.saturating_sub(occupied)));
+    if let Some(request) = forecast.request_tokens {
+        db.execute(Sql::new("reserve physical attempt",
+            "UPDATE attempt_usage SET estimated_total_tokens=?2 WHERE attempt_id=?1",
+            "UPDATE attempt_usage SET estimated_total_tokens=$2 WHERE attempt_id=$1"), params![attempt,request])?;
     }
-    if snapshot.spec.finalization.is_some() && group_limit.is_some() {
+    if let Some(limit) = group_limit.filter(|_| snapshot.spec.finalization.is_some()) {
+        let mut remaining = forecast.remaining_closing_tokens;
+        if let Some(tokens) = remaining.filter(|&tokens| tokens > 0) {
+            let group = snapshot.spec.budget_group_id.as_deref().unwrap();
+            let occupied = known_usage(db, group, true)?.0.saturating_add(provisional(db, group, true)?)
+                .saturating_add(other_closing(db, group, &snapshot.spec.run_id)?.0);
+            remaining = Some(tokens.min(limit.saturating_sub(occupied)));
+        }
         db.execute(Sql::new("retain run closing reservation",
             "INSERT INTO run_closing_reservations(run_id,context_version,model,remaining_tokens) VALUES(?1,?2,?3,?4) ON CONFLICT(run_id) DO UPDATE SET context_version=CASE WHEN excluded.remaining_tokens IS NULL THEN run_closing_reservations.context_version ELSE excluded.context_version END,model=CASE WHEN excluded.remaining_tokens IS NULL THEN run_closing_reservations.model ELSE excluded.model END,remaining_tokens=COALESCE(excluded.remaining_tokens,run_closing_reservations.remaining_tokens)",
             "INSERT INTO run_closing_reservations(run_id,context_version,model,remaining_tokens) VALUES($1,$2,$3,$4) ON CONFLICT(run_id) DO UPDATE SET context_version=CASE WHEN excluded.remaining_tokens IS NULL THEN run_closing_reservations.context_version ELSE excluded.context_version END,model=CASE WHEN excluded.remaining_tokens IS NULL THEN run_closing_reservations.model ELSE excluded.model END,remaining_tokens=COALESCE(excluded.remaining_tokens,run_closing_reservations.remaining_tokens)"),
@@ -380,6 +397,51 @@ mod tests {
             assert_eq!(provisional(&db, "group", true).unwrap(), 1_600);
             assert_eq!(other_closing(&db, "group", "b").unwrap().0, 3_500);
         }
+    }
+
+    #[test]
+    fn first_request_waits_only_while_all_headroom_is_reserved() {
+        let fixture = Fixture::new(Some(1_000));
+        fixture.run("holder");
+        fixture.run("first");
+        let (turn, attempt) = fixture.admit("holder", None, &forecast(700, 300, 300)).unwrap();
+        let unknown = RequestForecast::default();
+        assert!(fixture.admit("first", None, &unknown).is_none());
+        let waiting = fixture.harness.get_run("first").unwrap();
+        assert_eq!(waiting.turn_count, 0);
+        assert_eq!(waiting.waiting_reason.as_deref(), Some("budget_group"));
+        let error = waiting.error.unwrap();
+        assert_eq!(error.code, "budget_headroom_reserved");
+        let pressure = &error.details["token_budgets"][0];
+        assert_eq!(pressure["provisional_attempt_tokens"], 700);
+        assert_eq!(pressure["other_closing_tokens"], 300);
+        assert_eq!(pressure["remaining_tokens_upper_bound"], 0);
+        assert_eq!(pressure.get("requested_tokens"), Some(&Value::Null));
+
+        fixture.settle("holder", &turn, &attempt, Some(699));
+        assert_eq!(fixture.harness.get_run("first").unwrap().status, RunStatus::Ready);
+        assert!(!fixture.harness.should_stop("first").unwrap());
+        assert!(fixture.admit("first", None, &unknown).is_some());
+        let usage = fixture.harness.budget_group("group").unwrap().usage;
+        assert_eq!(usage.known_total_tokens, 699);
+        assert_eq!(usage.in_flight_attempt_ids.len(), 1);
+        assert_eq!(usage.total_tokens, None);
+        assert!(fixture.admit("holder", None, &forecast(300, 0, 300)).is_some());
+    }
+
+    #[test]
+    fn retry_without_a_forecast_can_use_its_own_closing_allowance() {
+        let fixture = Fixture::new(Some(1_000));
+        fixture.run("owner");
+        let (turn, attempt) = fixture.admit("owner", None, &forecast(700, 300, 300)).unwrap();
+        fixture.harness.record_attempt_error("owner", &turn, &attempt,
+            &HarnessError::Provider("lost response".into()), "failed").unwrap();
+        let (retry_turn, _) = fixture.admit("owner", Some(turn.clone()), &RequestForecast::default()).unwrap();
+        assert_eq!(retry_turn, turn);
+        assert_eq!(fixture.harness.get_run("owner").unwrap().turn_count, 1);
+        let db = fixture.harness.inner.store.reader().unwrap();
+        assert_eq!(provisional(&db, "group", true).unwrap(), 700);
+        assert_eq!(other_closing(&db, "group", "").unwrap(), (300, 0));
     }
 
     #[test]
@@ -697,7 +759,8 @@ mod tests {
             assert_eq!(provisional(&db, "group", true).unwrap(), 1_700);
             assert_eq!(known_usage(&db, "group", true).unwrap(), (0, 2, 0));
             assert_eq!(other_closing(&db, "group", "").unwrap(), (1_500, 0));
-            assert!(group_pressure(&db, "group", None, 6_801).unwrap().is_some());
+            let limit = group_configuration(&db, "group").unwrap().max_total_tokens.unwrap();
+            assert!(group_pressure(&db, "group", limit, Some(6_801)).unwrap().is_some());
         }
         fixture.harness.finish_cancel("retained").unwrap();
         let db = fixture.harness.inner.store.reader().unwrap();

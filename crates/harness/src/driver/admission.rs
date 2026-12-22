@@ -53,29 +53,33 @@ impl Harness {
                 emit(transaction,snapshot,RunEventKind::StatusChanged,json!({"status":snapshot.status,"waiting_reason":snapshot.waiting_reason,"error":snapshot.error}))?;
                 return Ok(None);
             }
-            if let Some(request) = forecast.request_tokens {
-                let working = snapshot.finalization.is_none() && pending.is_none();
-                let last_work = pending.is_none() && snapshot.finalization.as_ref().is_some_and(|state|
-                    state.stage == RunFinalizationStage::LastWork && snapshot.turn_count < state.last_work_turn)
-                    && crate::output_continuation::unfinished_response(&snapshot.messages).is_none();
-                let required = if working { request.saturating_add(forecast.remaining_closing_tokens.unwrap_or(0)) }
-                    else if last_work { forecast.last_work_and_answer_tokens.unwrap_or(request) } else { request };
-                let pressure = budgets::competing_pressure(transaction, snapshot, required)?;
-                if !pressure.is_empty() {
-                    if (working || last_work) && snapshot.spec.finalization.is_some()
-                        && budgets::competing_pressure(transaction, snapshot, request)?.is_empty()
-                    {
-                        crate::finalization::budget_closing(transaction, snapshot, &pressure, forecast)?;
-                        return Ok(None);
-                    }
-                    snapshot.status = RunStatus::Waiting;
-                    snapshot.waiting_reason = Some(if pressure.iter().any(|item| item["scope"] == "budget_group") { "budget_group" } else { "budget" }.into());
-                    snapshot.error = Some(ErrorInfo { code: "budget_headroom_reserved".into(),
-                        message: "Available model allowance is reserved for in-flight requests and retained closing work.".into(),
-                        retryable: true, details: [("token_budgets".into(), json!(pressure))].into() });
-                    emit(transaction, snapshot, RunEventKind::StatusChanged, json!({"status":snapshot.status,"waiting_reason":snapshot.waiting_reason,"error":snapshot.error}))?;
+            let group_limit = snapshot.spec.budget_group_id.as_deref()
+                .map(|group| budgets::group_configuration(transaction, group).map(|config| config.max_total_tokens))
+                .transpose()?.flatten();
+            let working = snapshot.finalization.is_none() && pending.is_none();
+            let last_work = pending.is_none() && snapshot.finalization.as_ref().is_some_and(|state|
+                state.stage == RunFinalizationStage::LastWork && snapshot.turn_count < state.last_work_turn)
+                && crate::output_continuation::unfinished_response(&snapshot.messages).is_none();
+            let required = forecast.request_tokens.map(|request| {
+                if working { request.saturating_add(forecast.remaining_closing_tokens.unwrap_or(0)) }
+                else if last_work { forecast.last_work_and_answer_tokens.unwrap_or(request) }
+                else { request }
+            });
+            let pressure = budgets::competing_pressure(transaction, snapshot, group_limit, required)?;
+            if !pressure.is_empty() {
+                if snapshot.spec.finalization.is_some() && required != forecast.request_tokens
+                    && budgets::competing_pressure(transaction, snapshot, group_limit, forecast.request_tokens)?.is_empty()
+                {
+                    crate::finalization::budget_closing(transaction, snapshot, &pressure, forecast)?;
                     return Ok(None);
                 }
+                snapshot.status = RunStatus::Waiting;
+                snapshot.waiting_reason = Some(if pressure.iter().any(|item| item["scope"] == "budget_group") { "budget_group" } else { "budget" }.into());
+                snapshot.error = Some(ErrorInfo { code: "budget_headroom_reserved".into(),
+                    message: "Available model allowance is reserved for in-flight requests and retained closing work.".into(),
+                    retryable: true, details: [("token_budgets".into(), json!(pressure))].into() });
+                emit(transaction, snapshot, RunEventKind::StatusChanged, json!({"status":snapshot.status,"waiting_reason":snapshot.waiting_reason,"error":snapshot.error}))?;
+                return Ok(None);
             }
             let turn_id = pending.unwrap_or_else(||Uuid::new_v4().to_string());
             let exists:bool = transaction.query_row(crate::store::queries::TURN_EXISTS,[&turn_id],|row|row.get(0))?;
@@ -96,7 +100,7 @@ impl Harness {
             transaction.execute(crate::store::queries::INSERT_ATTEMPT_MODEL,params![attempt_id,serde_json::to_string(model)?])?;
             snapshot.waiting_reason = None;
             transaction.execute(crate::store::queries::INSERT_ATTEMPT_USAGE,params![attempt_id,id])?;
-            let allocated = budgets::retain_reservation(transaction, snapshot, model, &attempt_id, forecast)?;
+            let allocated = budgets::retain_reservation(transaction, snapshot, model, &attempt_id, forecast, group_limit)?;
             emit(transaction,snapshot,RunEventKind::TurnStarted,json!({"turn_id":turn_id,"attempt_id":attempt_id,"turn_count":snapshot.turn_count,"model":model,"finalization":snapshot.finalization,
                 "budget_forecast":{"request_tokens":forecast.request_tokens,"remaining_closing_tokens":forecast.remaining_closing_tokens,"allocated_closing_tokens":allocated}}))?;
             Ok(Some((turn_id,attempt_id)))

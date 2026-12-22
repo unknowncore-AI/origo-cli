@@ -246,7 +246,7 @@ async fn embedding_admission_preserves_run_closing_and_keeps_unknown_receipts() 
     h.save_stored_credential("embedding", StoredCredentialWrite {
         label: "local fixture".into(), api_key: Some("fixture-secret".into()),
     }).unwrap();
-    budget(&h, 1_010, "shared");
+    budget(&h, 1_000, "shared");
     h.submit_run(RunSpec { run_id: "parent".into(), scope: scope(), budget_group_id: Some("knowledge".into()),
         workspace_root: executor.workspace().root().to_string_lossy().into(),
         model: ModelConfig { model: "parent".into(), base_url: "http://127.0.0.1:9/v1".into(), ..Default::default() },
@@ -266,7 +266,16 @@ async fn embedding_admission_preserves_run_closing_and_keeps_unknown_receipts() 
     }).unwrap();
     let provider = provider().await;
     provider.release.add_permits(1);
-    assert_eq!(h.embeddings(request(&provider.url, "first")).await.unwrap().status, "completed");
+    let first = request(&provider.url, "first");
+    let blocked = h.embeddings(first.clone()).await.unwrap();
+    assert_eq!(blocked.status, "waiting");
+    assert_eq!(blocked.error.unwrap().code, "budget_headroom_reserved");
+    assert!(blocked.attempt_id.is_none());
+    assert!(provider.requests.lock().unwrap().is_empty());
+    budget(&h, 1_010, "increase");
+    let completed = h.embeddings(first.clone()).await.unwrap();
+    assert_eq!(completed.status, "completed");
+    assert_eq!(h.embeddings(first).await.unwrap().attempt_id, completed.attempt_id);
     let second = request(&provider.url, "second");
     let waiting = h.embeddings(second.clone()).await.unwrap();
     assert_eq!(waiting.status, "waiting");

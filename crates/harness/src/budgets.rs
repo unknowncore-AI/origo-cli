@@ -10,6 +10,8 @@ use aros_storage::{params, Connection, OptionalExtension, Transaction};
 use serde_json::{json, Value};
 
 mod reservations;
+mod settlements;
+pub(crate) use settlements::{Owner as BudgetOwner, Settlements};
 pub(crate) use reservations::{group_pressure as group_reservation_pressure, group_released as group_reservation_released,
     competing_pressure, operation_estimate, pressure as reservation_pressure, provisional as provisional_usage,
     released as reservation_released, request_forecast, retain as retain_reservation,
@@ -470,6 +472,9 @@ impl Harness {
         }
         record(&tx, &request.command_id, &value, &snapshot)?;
         tx.commit()?;
+        if revision > 0 && snapshot.max_total_tokens.is_none() {
+            self.inner.settlements.limit_removed.notify_waiters();
+        }
         self.inner.store.notify_state_change()?;
         Ok(snapshot)
     }

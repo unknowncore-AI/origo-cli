@@ -187,7 +187,8 @@ impl Harness {
                 return self.blocking_run(id, Self::get_run).await;
             }
             let (scope, domain) = self.blocking_run(id, Self::run_identity).await?;
-            let admission = self.inner.scheduler.acquire_for_run(&scope, &domain, id);
+            let admission = self.acquire_model(budgets::BudgetOwner::Run(id.to_owned()),
+                || self.inner.scheduler.acquire_for_run(&scope, &domain, id));
             tokio::pin!(admission);
             let immediate = poll_fn(|cx| Poll::Ready(match admission.as_mut().poll(cx) {
                 Poll::Ready(permits) => Some(permits),
@@ -362,6 +363,7 @@ impl Harness {
                     }
                 }
             }.await;
+            let settling = self.inner.settlements.begin(budgets::BudgetOwner::Run(id.to_owned()));
             drop(permits);
             let stream_error = stream_written.finish().await.err();
             match response? {
@@ -381,6 +383,7 @@ impl Harness {
                     self.persist_received(id, (turn, attempt, error.clone()), |harness, id, (turn, attempt, error)| {
                         harness.record_attempt_error(id, turn, attempt, error, "failed")
                     }).await?;
+                    drop(settling);
                     self.blocking_run(id, Self::apply_pending_model_update).await?;
                     if self.recover_model_error(id, &turn_id, &selected_model, &error).await? {
                         continue;

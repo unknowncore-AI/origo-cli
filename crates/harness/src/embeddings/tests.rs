@@ -195,6 +195,121 @@ async fn received_embedding_retries_storage_without_holding_model_admission() {
 }
 
 #[tokio::test]
+async fn queued_embedding_observes_the_returned_usage_before_reusing_the_slot() {
+    let root = tempfile::tempdir().unwrap();
+    let (h, writer, admission) = persistence_fixture(root.path());
+    budget(&h, 7, "cap");
+    let provider = provider().await;
+    let submit = |command| {
+        let h = h.clone();
+        let input = request(&provider.url, command);
+        tokio::spawn(async move { h.embeddings(input).await.unwrap() })
+    };
+    let first = submit("first");
+    provider.seen.acquire().await.unwrap().forget();
+    let second = submit("second");
+    // Wait for the queued command to be stored before delaying the first reply.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while writer
+            .query_row("SELECT COUNT(*) FROM model_operations", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+            < 2
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    provider.release.add_permits(1);
+    provider.sent.acquire().await.unwrap().forget();
+
+    let slot = tokio::time::timeout(Duration::from_secs(2), admission.acquire())
+        .await
+        .unwrap()
+        .unwrap();
+    drop(slot);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(!second.is_finished());
+    assert_eq!(admission.available_permits(), 1);
+    writer.execute_batch("ROLLBACK").unwrap();
+    let (paid, blocked) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::try_join!(first, second).unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(paid.usage.unwrap().total_tokens, Some(7));
+    assert_eq!(blocked.error.unwrap().code, "budget_exhausted");
+    assert!(blocked.attempt_id.is_none());
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn removing_a_limit_releases_calls_queued_behind_an_uncommitted_reply() {
+    let root = tempfile::tempdir().unwrap();
+    let (h, _, admission) = persistence_fixture(root.path());
+    h.submit_run(RunSpec {
+        run_id: "source".into(),
+        scope: scope(),
+        workspace_root: h
+            .inner
+            .executor
+            .workspace()
+            .root()
+            .to_string_lossy()
+            .into_owned(),
+        model: ModelConfig {
+            model: "reader".into(),
+            base_url: "http://127.0.0.1:9/v1".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    let _saving = h
+        .inner
+        .settlements
+        .begin(crate::budgets::BudgetOwner::Run("source".into()));
+    h.bind_budget_group(
+        "knowledge",
+        BudgetGroupBindRequest {
+            command_id: "bind".into(),
+            run_ids: vec!["source".into()],
+        },
+    )
+    .unwrap();
+    let provider = provider().await;
+    let queued = h.embeddings(request(&provider.url, "queued"));
+    tokio::pin!(queued);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), &mut queued)
+            .await
+            .is_err()
+    );
+    assert!(provider.requests.lock().unwrap().is_empty());
+    assert_eq!(admission.available_permits(), 1);
+    h.write_budget_group(
+        "knowledge",
+        BudgetGroupWrite {
+            command_id: "unlimited".into(),
+            scope: scope(),
+            max_total_tokens: None,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    provider.release.add_permits(1);
+    let result = tokio::time::timeout(Duration::from_secs(3), queued)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.usage.unwrap().total_tokens, Some(7));
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn shutdown_retains_the_received_embedding_owner_and_prior_cancellation() {
     let root = tempfile::tempdir().unwrap();
     let (harness, writer, admission) = persistence_fixture(root.path());

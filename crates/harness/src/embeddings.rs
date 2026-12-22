@@ -221,10 +221,10 @@ impl Harness {
             .map(|reference| self.inner.connections.resolve(reference))
             .transpose()?;
         let permit = {
-            let admission = self
-                .inner
-                .scheduler
-                .acquire_for_scope(&request.scope, DomainKind::ResearchTask, None);
+            let admission = self.acquire_model(
+                crate::budgets::BudgetOwner::Group(request.budget_group_id.clone()),
+                || self.inner.scheduler.acquire_for_scope(&request.scope, DomainKind::ResearchTask, None),
+            );
             tokio::pin!(admission);
             loop {
                 let notified = self.inner.driver_finished.notified();
@@ -257,6 +257,9 @@ impl Harness {
         };
         let body = persistence::body(&request);
         let outcome = self.inner.model.embedding(endpoint, &body, credential).await;
+        let _settling = self.inner.settlements.begin(
+            crate::budgets::BudgetOwner::Group(request.budget_group_id.clone()),
+        );
         drop(permit);
         let (raw, error) = match outcome {
             Ok((raw, error)) => {

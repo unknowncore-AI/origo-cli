@@ -10,7 +10,8 @@ LANDSCAPE = """- summary: a brief explanation of the goal, result so far and rem
   text: one single-line section title, 4–12 Chinese characters or 2–6 English words;
   no explanatory sentences, paragraphs or lists. Keep the essential scientific term.
   status: pending | active | done | blocked.
-- next: recorded next actions with their purpose or prerequisite; empty when none was selected.
+- next: an array of plain strings, one per recorded next action with its purpose or prerequisite;
+  each entry is text, not an object. Use [] when none was selected.
 Keep Phase and item IDs unique within their respective collections.
 These are top-level fields, not a nested landscape object."""
 

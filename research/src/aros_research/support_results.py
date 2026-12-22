@@ -363,6 +363,21 @@ def _message(service, row, run_id, working_directory=None, *, catalog=True, spec
              if row.get("kind") == "ttcs" and result.get("terminal") is False else
              "Completed delegated work for this research task. Read the result and its source references; "
              "these operations already occurred and are not commands to repeat.\n")
+    if row.get("kind") == "ttcs" and result.get("terminal") and spec:
+        from .ttcs.results import changes_since, has_run_reader
+        if has_run_reader(spec):
+            # A later observation must not change the payload on retry. Never
+            # assume another Main has seen the previous contributions.
+            prior = service.store.one("""SELECT result FROM research_support_results
+                WHERE work_id=:work AND target_run_id=:run AND observed_at<=:at
+                AND source_version NOT LIKE :report AND id<>:current
+                ORDER BY created_at DESC,id DESC LIMIT 1""",
+                {"work": row["work_id"], "run": run_id, "at": row["created_at"],
+                 "report": TTCS_REPORT + "%", "current": row["id"]})
+            if prior:
+                result = changes_since(result, json.loads(prior["result"]))
+                intro = ("New or revised Scaling contributions since your last result. "
+                         "Earlier contributions retain their original references.\n")
     return {"message_id": "support-result:" + row["id"] + ":" + run_id,
             "role": "user", "content": [{"type": "text", "text":
                 intro + encode(model_result(row.get("kind"), result,

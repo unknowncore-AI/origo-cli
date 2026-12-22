@@ -59,8 +59,9 @@ def reader_tool(tool, actions=("read",), *, report=False):
             "description": "For report, send a new finding, useful interim result or blocker to Main. Include conditions and evidence locations."}
         schema["required"] = ["action"]
         result["description"] += (" Read your own work, declared dependencies and sources assigned by Main. "
-                                  "Report with text when Main can act on a finding before you finish. Your task is implicit. "
-                                  "Continue the assignment within its scope. Omit routine progress and repeated findings.")
+                                  "As soon as a finding changes Main's next action, use action=report with text "
+                                  "giving the finding, evidence and implication. Your task is implicit. "
+                                  "Continue your work. Omit routine progress and repeated findings.")
     return result
 
 
@@ -208,6 +209,16 @@ def task_view(value, *, preserve_empty_text=False, compact_assets=True, director
                      for run in value.get("runs", [])]}
 
 
+def changes_since(task, previous):
+    """Project additions for this recipient without changing either receipt."""
+    def changed(key):
+        earlier = {item["branch_id"]: item for item in previous.get(key, [])}
+        return [item for item in task.get(key, []) if earlier.get(item["branch_id"]) != item]
+
+    return {**task, "branches": changed("branches"), "runs": changed("runs"),
+            "integration": task["integration"] if task["integration"] != previous.get("integration") else None}
+
+
 def first_delivery(view):
     """Share the initial text allowance across independent answers, never the saved records."""
     from aros_research.context.measurement import text_size
@@ -247,6 +258,12 @@ def first_delivery(view):
             middle, _, closing = rest.rpartition(divider)
             if not middle:
                 continue
+            # A Markdown heading alone conveys no finding. Keep the first paragraph with it.
+            if opening.startswith("#") and "\n" not in opening:
+                lead, _, tail = middle.partition(divider)
+                if not tail.strip():
+                    continue
+                opening += divider + lead
             excerpt_size = text_size(opening) + text_size(closing)
             if excerpt_size > share:
                 continue

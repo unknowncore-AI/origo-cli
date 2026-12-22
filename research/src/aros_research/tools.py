@@ -33,7 +33,7 @@ TTCS_CONTENT = {
 
 TTCS_TOOL = {
     "name": "ttcs",
-    "description": "Delegate specific questions to Generator, Verifier or Reviewer branches. Use distinct goals, depends_on for work that needs earlier results, or replicas for independent alternatives. Large context_files are split for research and synthesis. Submit returns a task reference. Continue independent work while results arrive. Status shows progress, blockers and known usage. Wait when you need the completed contributions and assets. To inspect a trace_ref, read with task_id, run_id, revision and event_cursor. Select snapshot (messages and result), observations (tools and usage) or spec, and follow next_offset.",
+    "description": "Delegate specific questions to Generator, Verifier or Reviewer branches. Use distinct goals, depends_on for work that needs earlier results, or replicas for independent alternatives. Tell branches which findings would change your next action and need an early report. Only a separate branch report confirms early feedback. Large context_files are split for research and synthesis. Submit returns a task reference. Continue independent work while results arrive. Status shows progress, blockers and known usage. Wait when you need the completed contributions and assets. To inspect a trace_ref, read with task_id, run_id, revision and event_cursor. Select snapshot (messages and result), observations (tools and usage) or spec, and follow next_offset.",
     "input_schema": {
         "type": "object", "properties": {
             "action": {"type": "string", "enum": ["submit", "continue", "status", "wait", "input", "pause", "resume", "cancel", "read"]},
@@ -288,7 +288,7 @@ class ResearchTools:
         collection = None
 
         def reply(task, blocked=()):
-            if readable and action in {"status", "wait"} and "receipt_id" not in task:
+            if readable and action in {"status", "wait", "continue"} and "receipt_id" not in task:
                 value = status_view(task)
             else:
                 value = model_result("ttcs", task, spec=spec, service=self.research) if readable else task

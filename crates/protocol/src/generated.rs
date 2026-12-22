@@ -16962,6 +16962,8 @@ pub struct StepExplanationExportStep {
     pub current: bool,
     #[serde(deserialize_with = "required_nullable")]
     pub workspace_snapshot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_capture_root: Option<String>,
     #[serde(deserialize_with = "required_nullable")]
     pub workspace_snapshot_root: Option<String>,
 }
@@ -16977,6 +16979,7 @@ impl Default for StepExplanationExportStep {
             source_version: Default::default(),
             current: Default::default(),
             workspace_snapshot_id: Default::default(),
+            workspace_capture_root: Default::default(),
             workspace_snapshot_root: Default::default(),
         }
     }

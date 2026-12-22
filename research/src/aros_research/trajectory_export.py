@@ -9,6 +9,7 @@ def read(service, session_id, *, language="auto"):
     language = _language(language)
     snapshot = json_text(service.db.dialect, "retained.payload", "step", "checkpoint", "workspace_snapshot", "snapshot_id")
     snapshot_root = json_text(service.db.dialect, "retained.payload", "step", "checkpoint", "workspace_snapshot", "relative_path")
+    capture_root = json_text(service.db.dialect, "retained.payload", "step", "checkpoint", "workspace_capture", "relative_path")
     rows = service.store.all(f"""WITH owners AS (
         SELECT NULL AS step_id,0 AS ordinal,'initial' AS status
         UNION ALL SELECT id,ordinal,status FROM research_steps WHERE session_id=:session
@@ -26,7 +27,7 @@ def read(service, session_id, *, language="auto"):
         WHERE j.session_id=:session AND j.state='available'
     ) SELECT {TITLE_SQL} AS title,g.goal,s.original_goal,owners.*,
         accounts.language,body.text,accounts.source_version,{snapshot} AS workspace_snapshot_id,
-        {snapshot_root} AS workspace_snapshot_root,
+        {snapshot_root} AS workspace_snapshot_root,{capture_root} AS workspace_capture_root,
         current_source.version AS current_source_version
         FROM owners CROSS JOIN research_sessions s
         JOIN research_goals g ON g.session_id=s.id AND g.revision=s.goal_revision
@@ -47,4 +48,6 @@ def read(service, session_id, *, language="auto"):
                        "source_version": row["source_version"],
                        "current": row["source_version"] is not None and row["source_version"] == row["current_source_version"],
                        "workspace_snapshot_id": row["workspace_snapshot_id"],
-                       "workspace_snapshot_root": row["workspace_snapshot_root"]} for row in rows]}
+                       "workspace_snapshot_root": row["workspace_snapshot_root"],
+                       **({"workspace_capture_root": row["workspace_capture_root"]} if row["workspace_capture_root"] else {})}
+                      for row in rows]}

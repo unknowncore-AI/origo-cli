@@ -4529,6 +4529,7 @@ class StepExplanationExportStep(TypedDict):
     source_version: str | None
     current: bool
     workspace_snapshot_id: str | None
+    workspace_capture_root: NotRequired[str]
     workspace_snapshot_root: str | None
 
 class StepExplanationExport(TypedDict):

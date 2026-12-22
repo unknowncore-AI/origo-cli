@@ -264,10 +264,7 @@ def _freeze(service, session, step):
         native_refs.append({"snapshot_id": ident, "run_id": run["id"], "revision": snapshot["revision"]})
     payload = {"schema": "step-explanation-source.v1", "session_id": session["id"], "scope": json.loads(session["scope"]),
         "original_goal": session["original_goal"], "goal": goal,
-        "step": {**{key: step[key] for key in ("id", "loop_id", "ordinal", "role", "phase", "run_id", "committed_at")},
-                 "meta_trace": json.loads(step["meta_trace"]), "artifacts": json.loads(step["artifacts"]),
-                 "checkpoint": {key: checkpoint.get(key) for key in ("goal_revision", "initial_goal_revision", "goal_revision_application",
-                     "completed_run_snapshot", "workspace_snapshot", "mode", "execution_environments")}},
+        "step": spectrum_sources.frozen_step(step, checkpoint),
         "native_refs": native_refs}
     text = encode(payload)
     row = {"version": sha256(text.encode()).hexdigest(), "session_id": session["id"], "step_id": step["id"],

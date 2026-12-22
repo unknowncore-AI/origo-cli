@@ -169,6 +169,19 @@ def targets(service, sid, fresh, config):
     return result
 
 
+def frozen_step(step, checkpoint):
+    """Keep the requested root as well as the Host path when a workspace alias was captured."""
+    saved = {key: checkpoint.get(key) for key in ("goal_revision", "initial_goal_revision",
+             "goal_revision_application", "completed_run_snapshot", "workspace_snapshot", "mode", "execution_environments")}
+    root = (checkpoint.get("workspace_capture") or {}).get("relative_path")
+    snapshot = saved["workspace_snapshot"]
+    if root and snapshot and root != snapshot.get("relative_path"):
+        saved["workspace_capture"] = {"relative_path": root}
+    return {**{key: step[key] for key in ("id", "loop_id", "ordinal", "role", "phase", "run_id", "committed_at")},
+            "meta_trace": json.loads(step["meta_trace"]), "artifacts": json.loads(step["artifacts"]),
+            "checkpoint": saved}
+
+
 def freeze(service, session, target, request):
     """Only admitted evidence is frozen; never read a moving native Run tail."""
     sid, step_id = session["id"], target["step_id"]
@@ -206,11 +219,7 @@ def freeze(service, session, target, request):
         native_refs.append(native)
     payload = {"schema": "step-explanation-source.v1", "session_id": sid,
                "scope": json.loads(session["scope"]), "original_goal": session["original_goal"], "goal": goal,
-               "step": None if step is None else {
-                   **{key: step[key] for key in ("id", "loop_id", "ordinal", "role", "phase", "run_id", "committed_at")},
-                   "meta_trace": json.loads(step["meta_trace"]), "artifacts": json.loads(step["artifacts"]),
-                   "checkpoint": {key: checkpoint.get(key) for key in ("goal_revision", "initial_goal_revision",
-                       "goal_revision_application", "completed_run_snapshot", "workspace_snapshot", "mode", "execution_environments")}},
+               "step": frozen_step(step, checkpoint) if step else None,
                "native_refs": native_refs, "source_refs": refs,
                "previous_source_version": target.get("previous_source_version"),
                "through_event": target["through_event"]}

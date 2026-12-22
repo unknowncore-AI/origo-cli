@@ -28,8 +28,6 @@ def session_status_sql(service):
     from .loops import alignment_pending_sql
 
     dialect = service.db.dialect
-    reason = json_text(dialect, "r.control_data", "snapshot", "waiting_reason")
-    waits = ",".join(f"'{value}'" for value in MODEL_WAIT_REASONS)
     working = """EXISTS(SELECT 1 FROM research_runs r WHERE r.session_id=s.id
         AND r.kind!='auxiliary' AND r.consumed=0 AND r.status IN ('ready','running','pending_create'))"""
     return f"""CASE WHEN s.cancelled=1 THEN 'cancelled' WHEN s.paused=1 THEN 'paused'
@@ -38,14 +36,10 @@ def session_status_sql(service):
         WHEN EXISTS(SELECT 1 FROM research_replies q WHERE q.session_id=s.id AND q.state='needs_attention') THEN 'needs_attention'
         WHEN {attention_sql(service)} THEN 'needs_attention'
         WHEN {model_attention_sql(dialect, 's.id')} THEN 'needs_attention'
-        WHEN NOT {working} AND (EXISTS(SELECT 1 FROM research_runs r WHERE r.session_id=s.id
-            AND r.kind!='auxiliary' AND r.consumed=0 AND r.status='waiting'
-            AND {reason} IN ('budget','budget_group')) OR {context_budget_wait_sql(dialect, 's.id')}) THEN 'budget_exhausted'
-        WHEN NOT {working} AND EXISTS(SELECT 1 FROM research_runs r WHERE r.session_id=s.id
-            AND r.kind!='auxiliary' AND r.consumed=0 AND r.status='waiting' AND {reason} IN ({waits})) THEN 'waiting_for_model'
-        WHEN NOT {working} AND EXISTS(SELECT 1 FROM research_runs r WHERE r.session_id=s.id
-            AND r.kind!='auxiliary' AND r.consumed=0 AND r.status='waiting') THEN 'waiting_for_condition'
-        WHEN NOT {working} AND EXISTS({waiting_review_sql(dialect)}) THEN 'waiting_for_condition'
+        WHEN {working} THEN 'running'
+        WHEN EXISTS(SELECT 1 FROM research_runs r WHERE r.session_id=s.id
+            AND r.kind!='auxiliary' AND r.consumed=0 AND r.status='waiting') THEN ({waiting_status_sql(dialect)})
+        WHEN EXISTS({waiting_review_sql(dialect)}) THEN 'waiting_for_condition'
         WHEN EXISTS(SELECT 1 FROM research_loops c WHERE c.session_id=s.id AND c.status='active')
             OR EXISTS(SELECT 1 FROM research_runs r WHERE r.session_id=s.id AND r.consumed=0 AND r.kind!='auxiliary')
             OR {UNPREPARED} THEN 'running'
@@ -133,17 +127,24 @@ def model_attention_sql(dialect, session):
           AND COALESCE({code},'')!='')"""
 
 
-def context_budget_wait_sql(dialect, session):
-    """Follow the active owner receipt, then use the organizer's current state."""
+def waiting_status_sql(dialect):
     parent_reason = json_text(dialect, "parent.control_data", "snapshot", "waiting_reason")
     organizer_id = json_text(dialect, "request.job", "organizer", "run_id")
     organizer_reason = json_text(dialect, "organizer.control_data", "snapshot", "waiting_reason")
-    return f"""EXISTS(
-        SELECT 1 FROM research_runs parent
-        JOIN research_context_requests request ON request.run_id=parent.id AND request.session_id=parent.session_id
-        JOIN research_runs organizer ON organizer.id={organizer_id} AND organizer.session_id=parent.session_id
-        WHERE parent.session_id={session} AND parent.kind!='auxiliary' AND parent.consumed=0
-          AND parent.status='waiting' AND {parent_reason} IN ('context_limit','context_refresh')
-          AND request.state IN ('pending','organizing','resume_pending')
-          AND organizer.kind='auxiliary' AND organizer.actor='ContextOrganizer' AND organizer.consumed=0
-          AND organizer.status='waiting' AND {organizer_reason} IN ('budget','budget_group'))"""
+    owner = "COALESCE(organizer.control_data,parent.control_data)"
+    reason = json_text(dialect, owner, "snapshot", "waiting_reason")
+    code = json_text(dialect, owner, "snapshot", "error_code")
+    waits = ",".join(f"'{value}'" for value in MODEL_WAIT_REASONS)
+    return f"""SELECT CASE
+        WHEN COUNT(CASE WHEN {reason}='budget' OR ({reason}='budget_group'
+            AND COALESCE({code},'')!='budget_headroom_reserved') THEN 1 END)>0 THEN 'budget_exhausted'
+        WHEN COUNT(CASE WHEN {reason} IN ({waits}) THEN 1 END)>0 THEN 'waiting_for_model'
+        ELSE 'waiting_for_condition' END
+        FROM research_runs parent
+        LEFT JOIN research_context_requests request ON request.run_id=parent.id AND request.session_id=parent.session_id
+            AND {parent_reason} IN ('context_limit','context_refresh')
+            AND request.state IN ('pending','organizing','resume_pending')
+        LEFT JOIN research_runs organizer ON organizer.id={organizer_id} AND organizer.session_id=parent.session_id
+            AND organizer.kind='auxiliary' AND organizer.actor='ContextOrganizer' AND organizer.consumed=0
+            AND organizer.status='waiting' AND {organizer_reason} IN ('budget','budget_group')
+        WHERE parent.session_id=s.id AND parent.kind!='auxiliary' AND parent.consumed=0 AND parent.status='waiting'"""

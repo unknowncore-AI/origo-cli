@@ -91,6 +91,7 @@ def _runs(service, session_id, *, step_id=None, run_id=None, run_ids=None,
         {json_text(dialect, snapshot, 'created_at')} AS native_created_at,
         {json_text(dialect, snapshot, 'updated_at')} AS native_updated_at,
         {json_text(dialect, snapshot, 'waiting_reason')} AS waiting_reason,
+        CASE WHEN r.status='waiting' THEN {json_text(dialect, 'r.control_data', 'snapshot', 'error_code')} END AS error_code,
         {json_int(dialect, snapshot, 'stream_after_seq')} AS stream_after_seq,
         {json_int(dialect, snapshot, 'turn_count')} AS turn_count,
         stats.tool_count,
@@ -106,6 +107,8 @@ def _runs(service, session_id, *, step_id=None, run_id=None, run_ids=None,
     as_of = now() if include_usage else None
     by_run = {}
     for row in rows:
+        if row["error_code"] is None:
+            row.pop("error_code")
         trace_spec = row.pop("trace_spec")
         row["title"] = json.loads(trace_spec).get("title") if trace_spec is not None else None
         if trace_spec is None and (row["actor"] in {"Knowledge", "Knowledge/Vision"}

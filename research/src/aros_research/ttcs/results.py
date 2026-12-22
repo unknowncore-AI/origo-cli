@@ -6,6 +6,13 @@ from ._runs import Conflict, NotReady, transaction
 from aros_research.storage.sql import json_int
 
 
+def collection_ready(task):
+    return (task["terminal"]
+            and all(branch["events_complete"] for branch in task["branches"])
+            and (not task["integration"] or task["integration"]["events_complete"])
+            and all(run["events_complete"] for run in task["runs"]))
+
+
 def collection_key(result, consumer_id, *, complete):
     from ._runs import digest
 
@@ -125,10 +132,50 @@ def _assets(values):
     return list(result.values())
 
 
+def material_view(materials):
+    sources = []
+    for item in materials["sources"]:
+        source = item["ref"]["source"]
+        sources.append({"source_id": item["source_id"], "blocks": item["blocks"],
+                        **{key: source[key] for key in ("path", "kind", "title") if isinstance(source.get(key), str)}})
+    return {"state": materials["state"], "sources": sources,
+            **({"error": materials["error"]} if materials.get("error") else {})}
+
+
+def status_view(task):
+    """Expose progress and known costs without copying branch answers or tool records."""
+    def progress(branch):
+        item = {key: branch[key] for key in (
+            "branch_id", "role", "status", "waiting_reason", "error", "partial", "events_complete",
+            "completed_parts", "work_units", "usage",
+        ) if branch.get(key) is not None}
+        item["trace_ref"] = trace_ref(task["task_id"], branch)
+        return item
+
+    usage = dict(task["usage"])
+    if "total_tokens" not in usage:
+        # A material branch can comprise several separately billed Runs.
+        items = task["runs"] if "materials" in task else [
+            *task["branches"], *([task["integration"]] if task.get("integration") else [])]
+        known = [tokens for item in items if type(tokens := item["usage"].get("total_tokens")) is int]
+        if known:
+            usage["known_total_tokens"] = sum(known)
+    return {"task_id": task["task_id"], "status": task["status"], "terminal": task["terminal"],
+            "branches": [progress(branch) for branch in task["branches"]],
+            "integration": progress(task["integration"]) if task.get("integration") else None,
+            "usage": usage}
+
+
 def task_view(value, *, preserve_empty_text=False, compact_assets=True, directories=None):
     options = dict(preserve_empty_text=preserve_empty_text, compact_assets=compact_assets, directories=directories)
     if "receipt_id" in value or ("task_id" not in value and isinstance(value.get("result"), dict)):
-        return {"result": task_view(value["result"], **options)}
+        # An explicit wait returns the collection's token totals once. Keep
+        # background deliveries and retained contribution identities unchanged.
+        task = value["result"]
+        result = task_view(task, **options)
+        if task.get("usage"):
+            result["usage"] = deepcopy(task["usage"])
+        return {"result": result}
     task_id = value["task_id"]
     return {**{key: deepcopy(value[key]) for key in ("task_id", "goal", "status", "terminal", "input_delivery") if key in value},
             "branches": [result_view(task_id, branch, **options)

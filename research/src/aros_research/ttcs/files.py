@@ -30,7 +30,7 @@ def execution(request, sequence, branch):
     index = next(index for index, item in enumerate(configurations(request))
                  if item["branch_id"] == branch["branch_id"])
     directory = f"{request['scaling_directory']}/task-{sequence:06d}/branch-{index + 1:03d}"
-    return {**target, "working_directory": directory, "write_scope": request["write_scope"]}
+    return {**target, "working_directory": directory, "write_scope": {"roots": [directory]}}
 
 
 def working_context(request, directory):

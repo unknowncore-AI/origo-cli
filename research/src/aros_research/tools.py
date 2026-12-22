@@ -33,7 +33,7 @@ TTCS_CONTENT = {
 
 TTCS_TOOL = {
     "name": "ttcs",
-    "description": "Delegate specific research questions to tool-using Generator, Verifier or Reviewer branches. Each branch returns its complete contribution directly to you. Use distinct goals and optional depends_on for work that needs earlier results; replicas requests independent alternatives. Large context_files are split for per-part research and synthesis without discarding the source. Submit returns a task reference; wait returns final contributions, status, assets, usage and trace_ref without repeating tool logs. Read a trace_ref using action=read with task_id, run_id, revision and event_cursor; record selects snapshot (messages and final result), observations (tool results and usage), or spec. Follow next_offset to expand the retained JSON.",
+    "description": "Delegate specific questions to Generator, Verifier or Reviewer branches. Use distinct goals, depends_on for work that needs earlier results, or replicas for independent alternatives. Large context_files are split for research and synthesis. Submit returns a task reference. Continue independent work while results arrive. Status shows progress, blockers and known usage. Wait when you need the completed contributions and assets. To inspect a trace_ref, read with task_id, run_id, revision and event_cursor. Select snapshot (messages and result), observations (tools and usage) or spec, and follow next_offset.",
     "input_schema": {
         "type": "object", "properties": {
             "action": {"type": "string", "enum": ["submit", "continue", "status", "wait", "input", "pause", "resume", "cancel", "read"]},
@@ -46,11 +46,11 @@ TTCS_TOOL = {
                 "goal": {"type": "string"}, "depends_on": {"type": "array", "items": {"type": "string"}}},
                 "required": ["branch_id", "role"], "additionalProperties": False},
                 "description": "Distinct contributions toward the top-level goal, with optional dependencies. For continue, add new branch IDs referencing retained earlier contributions."},
-            "branch_id": {"type": "string", "description": "For input/control: select one contribution; omit to address this task."},
+            "branch_id": {"type": "string", "description": "Omit to address the whole task. Input follows the selected branch and its unfinished dependents, including integration. Controls select one branch."},
             "replicas": {"type": "integer", "minimum": 1},
             "text": {"type": "string", "description": "For continue: the follow-up question or correction. Without branches, continue with the task's retained role profile. context, context_files and materials append versioned evidence to the new contributions without rewriting prior Runs."},
             "context": TTCS_CONTENT,
-            "source_id": {"type": "string", "description": "For read: frozen source_id returned in task.materials.sources."},
+            "source_id": {"type": "string", "description": "For read: use the frozen source_id from a supplied reference, materials.sources in status or result.materials.sources in wait."},
             **RUN_READ_PROPERTIES,
             "block": {"type": "integer", "minimum": 0},
             "offset": {"type": "integer", "minimum": 0},
@@ -281,8 +281,8 @@ class ResearchTools:
 
     def _ttcs(self, run, call):
         from .ttcs import BranchSpec, TTCSService
-        from .ttcs.results import has_run_reader
-        from .support_results import model_result
+        from .ttcs.results import collection_ready, has_run_reader, material_view, status_view
+        from .support_results import model_result, publish_ttcs
         service = TTCSService(self.storage.target(self.data_dir / "ttcs.sqlite", "ttcs"), self.gateway,
                               on_run_prepared=self._register, on_run_observed=self.on_run_observed,
                               model_update=self._ttcs_model_update)
@@ -290,16 +290,29 @@ class ResearchTools:
         readable = has_run_reader(spec)
         key = f"{spec['run_id']}:{call['tool_call_id']}"
         action = args["action"]
+        polling = action in {"status", "wait"}
+        collection = None
+
+        def reply(task, blocked=()):
+            if readable and action in {"status", "wait"} and "receipt_id" not in task:
+                value = status_view(task)
+            else:
+                value = model_result("ttcs", task, service=self.research) if readable else task
+            materials = task.get("result", task).get("materials")
+            if readable and materials and (materials["sources"] or materials["state"] != "ready"):
+                value.get("result", value)["materials"] = material_view(materials)
+            return tool_result(call, {**value, "blocked": blocked} if blocked else value)
+
         if action == "submit":
             try:
                 saved = service.get(key)
-                self._assignment("ttcs", key, spec, call)
-                if saved["terminal"] and all(item.get("events_complete") for item in saved["runs"]):
-                    from .support_results import publish_ttcs
-                    publish_ttcs(self.research, service.collect(key, "research-support"))
-                return tool_result(call, model_result("ttcs", saved, service=self.research) if readable else saved)
             except KeyError:
                 pass
+            else:
+                self._assignment("ttcs", key, spec, call)
+                if collection_ready(saved):
+                    publish_ttcs(self.research, service.collect(key, "research-support"))
+                return reply(saved)
             goal = args.get("goal")
             if not isinstance(goal, str) or not goal.strip():
                 raise ValueError("ttcs submit requires a nonempty top-level goal for the shared task; "
@@ -334,7 +347,7 @@ class ResearchTools:
             self._assignment("ttcs", key, spec, call)
         else:
             task_id = args["task_id"]
-            task = service.identity(task_id) if action == "read" else service.get(task_id)
+            task = service.identity(task_id)
             from .core.run_identity import registered_scope
             session_id = spec["domain"].get("session_id")
             if (task["parent"].get("session_id") != session_id
@@ -376,8 +389,8 @@ class ResearchTools:
                                           command_id=key, feedback=args.get("text", ""), **evidence)
                 else:
                     task = service.continue_task(task_id, command_id=key, text=args.get("text", ""), **evidence)
-            elif action in {"status", "wait"}:
-                task = service.sync(task_id)
+            elif polling:
+                task, collection = service.poll(task_id, "research-support")
             else:
                 raise ValueError("Unknown TTCS action")
         blocked = []
@@ -415,17 +428,15 @@ class ResearchTools:
                     blocked.extend(model_blockers(knowledge, child, research=self.research, calls=nested_calls))
                 finally:
                     knowledge.close()
-        if task["terminal"] and all(item.get("events_complete") for item in task["runs"]):
-            from .support_results import publish_ttcs
+        if not polling and collection_ready(task):
             collection = service.collect(task["task_id"], "research-support")
+        if collection is not None:
             publish_ttcs(self.research, collection)
-        if action == "wait":
-            if not task["terminal"] and not blocked:
-                return None
-            if task["terminal"]:
-                task = service.collect(task["task_id"], "research-support")
-        value = model_result("ttcs", task, service=self.research) if readable else task
-        return tool_result(call, {**value, "blocked": blocked} if blocked else value)
+            if action == "wait":
+                return reply(collection, blocked)
+        elif action == "wait" and not blocked:
+            return None
+        return reply(task, blocked)
 
     def knowledge(self, run, call):
         from .knowledge.request_tool import is_request, delegated_call, contribution

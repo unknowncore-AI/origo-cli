@@ -15,7 +15,7 @@ from aros_research.storage.heads import HEADS
 from aros_research.storage.sql import json_text
 from ._runs import Conflict, NotReady, RunBindings, TERMINAL, digest, encode, pending_binding, project_run, transaction, usage_sum
 from .prompts import role_prompt
-from .results import evidence, has_run_reader, legacy_evidence, prepare_reader
+from .results import collection_key, collection_ready, evidence, has_run_reader, legacy_evidence, prepare_reader
 from .workflow import MaterialWorkflow
 from .branches import configuration, input_recipients, retained_inputs, validate
 from .materials import input_fields, source_reference
@@ -249,14 +249,14 @@ class TTCSService:
                 "usage": usage_sum([branch["usage"] for branch in outcomes if branch.get("run_id")])}
 
     def sync(self, task_id: str, *, prepare: bool = False) -> dict:
-        task = self.get(task_id)
+        task = self.status(task_id)
         self.runs.refresh("ttcs:" + task_id, on_snapshot=lambda branch_id, snapshot: self._observed(task, branch_id, snapshot),
                           observation_key="files,research" if self.on_run_observed is not None else "files")
         if self.material_work.exists(task_id):
             if prepare:
                 self.material_work.prepare(task_id)
                 self.material_work.advance(task_id)
-        else:
+        elif task["integration"] and not task["integration"].get("run_id"):
             self._integrate(task_id)
         return self.get(task_id)
 
@@ -438,13 +438,12 @@ class TTCSService:
         return read_run(self.path, task_id, run_id, **selection)
 
     def identity(self, task_id: str) -> dict:
-        """Authorize a source read without loading every branch's transcript."""
         with transaction(self.path) as db:
             fields = ",".join(f"{json_text(db.dialect, 'request', key)} AS {key}" for key in ("scope", "parent"))
             row = db.execute(f"SELECT {fields} FROM ttcs_tasks WHERE task_id=:task", {"task": task_id}).fetchone()
         if row is None:
             raise KeyError(task_id)
-        return {key: json.loads(row[key]) for key in ("scope", "parent")}
+        return {"scope": json.loads(row["scope"]), "parent": metadata(json.loads(row["parent"]))}
 
     def read_material(self, task_id: str, source_id: str, *, block=0, offset=0, limit=65536, original=False) -> dict:
         """Read frozen parsed text by character or original bytes as base64."""
@@ -464,15 +463,18 @@ class TTCSService:
 
     def collect(self, task_id: str, consumer_id: str, *, allow_partial: bool = False) -> dict:
         """Return a durable receipt; allow_partial permits still-running branches."""
+        _, receipt = self.poll(task_id, consumer_id, allow_partial=allow_partial)
+        if receipt is None:
+            raise NotReady("subresearch branches or their durable observations are not complete")
+        return receipt
+
+    def poll(self, task_id: str, consumer_id: str, *, allow_partial: bool = False) -> tuple[dict, dict | None]:
         if not consumer_id.strip():
             raise ValueError("consumer_id must not be empty")
         result = self.sync(task_id)
-        outcomes = [*result["branches"], *([result["integration"]] if result["integration"] else [])]
-        ready = (result["terminal"] and all(branch["events_complete"] for branch in outcomes)
-                 and all(run["events_complete"] for run in result["runs"]))
+        ready = collection_ready(result)
         if not allow_partial and not ready:
-            raise NotReady("subresearch branches or their durable observations are not complete")
-        from .results import collection_key
+            return result, None
         result_hash, receipt_id = collection_key(result, consumer_id, complete=ready)
         receipt = {"receipt_id": receipt_id,
                    "consumer_id": consumer_id, "result": result}
@@ -483,7 +485,7 @@ class TTCSService:
                 ON CONFLICT(task_id,consumer_id,result_hash) DO NOTHING""", values)
             row = db.execute("""SELECT receipt FROM ttcs_collections
                 WHERE task_id=:task_id AND consumer_id=:consumer_id AND result_hash=:result_hash""", values).fetchone()
-        return json.loads(row["receipt"])
+        return result, json.loads(row["receipt"])
 
     def extend(self, task_id: str, *, branches: Sequence[BranchSpec], command_id: str, feedback: str = "",
                context: Sequence[ContentBlock] = (), context_files: Sequence[str] = (), materials: Sequence[dict] = ()) -> dict:

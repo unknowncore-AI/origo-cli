@@ -270,7 +270,7 @@ impl Harness {
                             }
                         }
                     };
-                    let request = match ModelClient::prepare_transport_body(&selected_model, request) {
+                    let mut request = match ModelClient::prepare_transport_body(&selected_model, request) {
                         Ok(request) => request,
                         Err(error) => {
                             return Ok(if harness.recover_request_configuration(id, &selected_model, &error)? {
@@ -280,7 +280,15 @@ impl Harness {
                             });
                         }
                     };
-                    let estimate = harness.admission_context_estimate(&snapshot, &selected_model, &request)?;
+                    let mut estimate = harness.admission_context_estimate(&snapshot, &selected_model, &request)?;
+                    if let (Some(messages), Some(estimate)) = (&mut prepared_messages, &mut estimate) {
+                        if crate::runtime_observation::advise_long_context(&snapshot, messages, estimate.estimated_input) {
+                            let mut routed = snapshot.spec.clone();
+                            routed.model = selected_model.clone();
+                            request = ModelClient::prepare_transport_body(&selected_model, ModelClient::request_body(&routed, messages)?)?;
+                            estimate.update_request(&request)?;
+                        }
+                    }
                     if pending.is_none() {
                         if harness.request_finalization(&mut snapshot, &selected_model, estimate.as_ref())? {
                             return Ok(PreparedAttempt::Reprepare);

@@ -11,15 +11,16 @@ use tokio::sync::Semaphore;
 pub struct HarnessOptions {
     pub concurrent_models: usize,
     pub concurrent_models_per_user: usize,
-    pub concurrent_ttcs_models_per_user: usize,
+    pub concurrent_ttcs_models_per_session: usize,
 }
 
 impl Default for HarnessOptions {
     fn default() -> Self {
         Self {
             concurrent_models: 16,
-            concurrent_models_per_user: 4,
-            concurrent_ttcs_models_per_user: 3,
+            // The shared pool bounds unconfigured accounts.
+            concurrent_models_per_user: usize::MAX,
+            concurrent_ttcs_models_per_session: 3,
         }
     }
 }
@@ -68,7 +69,7 @@ impl UserLane {
 impl Scheduler {
     pub fn new(options: HarnessOptions) -> Result<Self> {
         if options.concurrent_models == 0 || options.concurrent_models_per_user == 0
-            || options.concurrent_ttcs_models_per_user == 0
+            || options.concurrent_ttcs_models_per_session == 0
         {
             return Err(HarnessError::Configuration(
                 "model concurrency must be positive".into(),
@@ -169,25 +170,56 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancel_and_resize_leave_the_ttcs_limit_in_force_across_workspaces() {
+    async fn cancel_and_resize_preserve_each_sessions_ttcs_limit() {
         let scheduler = Scheduler::new(HarnessOptions {
-            concurrent_ttcs_models_per_user: 1,
+            concurrent_ttcs_models_per_session: 1,
             ..Default::default()
         }).unwrap();
-        let mut scope = Scope::default();
-        let branch = ttcs();
+        let scope = Scope::default();
+        let branch = DomainRef { session_id: Some("one".into()), ..ttcs() };
         let first = scheduler.acquire_for_run(&scope, &branch, "first").await.unwrap();
-        scope.workspace_id = "lab".into();
         let mut second = Box::pin(scheduler.acquire_for_run(&scope, &branch, "second"));
         let mut third = Box::pin(scheduler.acquire_for_run(&scope, &branch, "third"));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(second.as_mut().poll(&mut cx).is_pending());
         assert!(third.as_mut().poll(&mut cx).is_pending());
+        let other = DomainRef { session_id: Some("two".into()), ..ttcs() };
+        let mut independent = Box::pin(scheduler.acquire_for_run(&scope, &other, "other"));
+        let Poll::Ready(Ok(_other)) = independent.as_mut().poll(&mut cx) else {
+            panic!("another Session must not queue behind a saturated one");
+        };
+        let mut lab = scope.clone();
+        lab.workspace_id = "lab".into();
+        let mut separate = Box::pin(scheduler.acquire_for_run(&lab, &branch, "lab"));
+        assert!(matches!(separate.as_mut().poll(&mut cx), Poll::Ready(Ok(_))));
         scheduler.set_user_limit(&scope.user_id, 8).unwrap();
         drop(second);
         assert!(third.as_mut().poll(&mut cx).is_pending());
         drop(first);
         assert!(matches!(third.as_mut().poll(&mut cx), Poll::Ready(Ok(_))));
+    }
+
+    #[test]
+    fn two_sessions_can_each_run_three_branches_and_still_call_main() {
+        let scheduler = Scheduler::new(HarnessOptions::default()).unwrap();
+        let scope = Scope::default();
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut running = Vec::new();
+        for session in ["a", "b"] {
+            let branch = DomainRef { session_id: Some(session.into()), ..ttcs() };
+            for run in ["one", "two", "three"] {
+                let mut call = Box::pin(scheduler.acquire_for_run(&scope, &branch, run));
+                let Poll::Ready(Ok(permit)) = call.as_mut().poll(&mut cx) else {
+                    panic!("Session {session} should admit {run}");
+                };
+                running.push(permit);
+            }
+            let mut fourth = Box::pin(scheduler.acquire_for_run(&scope, &branch, "four"));
+            assert!(fourth.as_mut().poll(&mut cx).is_pending());
+        }
+        let main = DomainRef { kind: DomainKind::ResearchStep, ..Default::default() };
+        let mut call = Box::pin(scheduler.acquire_for_run(&scope, &main, "main"));
+        assert!(matches!(call.as_mut().poll(&mut cx), Poll::Ready(Ok(_))));
     }
 
     #[test]

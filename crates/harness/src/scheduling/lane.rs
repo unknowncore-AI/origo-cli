@@ -2,7 +2,7 @@ use super::ModelSlots;
 use crate::{HarnessError, Result};
 use aros_protocol::DomainKind;
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
 };
 use tokio::sync::{Notify, OwnedSemaphorePermit};
@@ -15,7 +15,7 @@ struct State {
     limit: usize,
     active: usize,
     ttcs_limit: usize,
-    ttcs_active: usize,
+    ttcs_active: HashMap<Owner, usize>,
     next: u64,
     waiting: VecDeque<Group>,
     required_runs: HashSet<String>,
@@ -38,9 +38,13 @@ struct Group {
     owners: VecDeque<OwnerQueue>,
     required_next: bool,
 }
-struct OwnerQueue {
+#[derive(Clone, Eq, Hash, PartialEq)]
+struct Owner {
     workspace: String,
     session: Option<String>,
+}
+struct OwnerQueue {
+    key: Owner,
     waiters: VecDeque<Waiter>,
     // Ordinary/required rotation: enqueue order until the first admission.
     last_served: [u64; 2],
@@ -52,9 +56,15 @@ struct Selection {
     required: bool,
 }
 impl Group {
-    fn next(&self, required_runs: &HashSet<String>) -> Option<Selection> {
+    fn next(&self, state: &State) -> Option<Selection> {
+        let required_runs = &state.required_runs;
         let mut candidates: [Option<(u64, usize, usize)>; 2] = [None, None];
         for (owner_index, owner) in self.owners.iter().enumerate() {
+            if self.class == Class::Ttcs
+                && state.ttcs_active.get(&owner.key).copied().unwrap_or(0) >= state.ttcs_limit
+            {
+                continue;
+            }
             let mut first = [None, None];
             if required_runs.is_empty() {
                 first[0] = (!owner.waiters.is_empty()).then_some(0);
@@ -104,23 +114,26 @@ impl State {
         if self.active >= self.limit {
             return None;
         }
-        let skip_ttcs = self.waiting.front()?.class == Class::Ttcs
-            && (self.ttcs_active >= self.ttcs_limit
-                || self.waiting.iter().any(|group| group.class.is_main()));
-        let index = usize::from(skip_ttcs);
-        let group = self.waiting.get(index)?;
-        let next = group.next(&self.required_runs)?;
-        Some((index, next))
+        // A saturated Session must not block another Session or other kinds of work.
+        self.waiting.iter().enumerate().find_map(|(index, group)| {
+            if group.class == Class::Ttcs && self.waiting.iter().any(|g| g.class.is_main()) {
+                return None;
+            }
+            group.next(self).map(|next| (index, next))
+        })
     }
 
-    fn admit(&mut self, index: usize, next: Selection) {
+    fn admit(&mut self, index: usize, next: Selection) -> Option<Owner> {
         let mut group = self.waiting.remove(index).unwrap();
         let mut owner = group.owners.remove(next.owner).unwrap();
         owner.waiters.remove(next.waiter);
         owner.last_served[usize::from(next.required)] = self.next;
         self.next += 1;
         self.active += 1;
-        self.ttcs_active += usize::from(group.class == Class::Ttcs);
+        let ttcs_owner = (group.class == Class::Ttcs).then(|| {
+            *self.ttcs_active.entry(owner.key.clone()).or_default() += 1;
+            owner.key.clone()
+        });
         group.required_next = !next.required;
         if !owner.waiters.is_empty() {
             group.owners.push_back(owner);
@@ -129,6 +142,7 @@ impl State {
             self.waiting.push_back(group);
         }
         self.notify_next();
+        ttcs_owner
     }
 
     fn notify_next(&self) {
@@ -142,7 +156,7 @@ impl State {
 pub(crate) struct Permit {
     lane: Arc<Lane>,
     ticket: u64,
-    class: Class,
+    ttcs_owner: Option<Owner>,
     slot: Option<OwnedSemaphorePermit>,
 }
 impl Lane {
@@ -151,8 +165,8 @@ impl Lane {
             state: Mutex::new(State {
                 limit: slots.options.concurrent_models_per_user,
                 active: 0,
-                ttcs_limit: slots.options.concurrent_ttcs_models_per_user,
-                ttcs_active: 0,
+                ttcs_limit: slots.options.concurrent_ttcs_models_per_session,
+                ttcs_active: HashMap::new(),
                 next: 0,
                 waiting: VecDeque::new(),
                 required_runs: HashSet::new(),
@@ -220,13 +234,15 @@ impl Lane {
                     });
                 let group = &mut state.waiting[position];
                 if let Some(owner) = group.owners.iter_mut().find(|owner| {
-                    owner.workspace == workspace && owner.session.as_deref() == session
+                    owner.key.workspace == workspace && owner.key.session.as_deref() == session
                 }) {
                     owner.waiters.push_back(waiter);
                 } else {
                     group.owners.push_back(OwnerQueue {
-                        workspace: workspace.into(),
-                        session: session.map(str::to_owned),
+                        key: Owner {
+                            workspace: workspace.into(),
+                            session: session.map(str::to_owned),
+                        },
                         waiters: VecDeque::from([waiter]),
                         last_served: [ticket; 2],
                     });
@@ -239,7 +255,7 @@ impl Lane {
         let mut permit = Permit {
             lane: self.clone(),
             ticket,
-            class,
+            ttcs_owner: None,
             slot: None,
         };
         let total = self.slots.shared.get().unwrap_or(&self.slots.total);
@@ -258,7 +274,7 @@ impl Lane {
                         .take()
                         .or_else(|| total.clone().try_acquire_owned().ok())
                     {
-                        state.admit(index, next);
+                        permit.ttcs_owner = state.admit(index, next);
                         permit.slot = Some(granted);
                         return Ok(permit);
                     }
@@ -282,7 +298,13 @@ impl Drop for Permit {
         if let Ok(mut state) = self.lane.state.lock() {
             if self.slot.is_some() {
                 state.active -= 1;
-                state.ttcs_active -= usize::from(self.class == Class::Ttcs);
+                if let Some(owner) = self.ttcs_owner.take() {
+                    let count = state.ttcs_active.get_mut(&owner).unwrap();
+                    *count -= 1;
+                    if *count == 0 {
+                        state.ttcs_active.remove(&owner);
+                    }
+                }
             } else {
                 for group in &mut state.waiting {
                     for owner in &mut group.owners {

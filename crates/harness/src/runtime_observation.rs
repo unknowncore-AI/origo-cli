@@ -2,7 +2,7 @@
 //! retains the sent block so later requests preserve their original prefix.
 mod legacy;
 use crate::{budgets, Harness, Result};
-use aros_protocol::{ContentBlock, Message, MessageRole, RunSnapshot, UsageSummary};
+use aros_protocol::{ContentBlock, DomainKind, Message, MessageRole, RunSnapshot, UsageSummary};
 use serde_json::{json, Value};
 
 pub(crate) const USAGE_EXTENSION: &str = "_aros_runtime_usage";
@@ -49,8 +49,60 @@ fn notice_due(previous: Option<&Value>, current: &Value) -> bool {
     false
 }
 
+fn append_facts(message: &mut Message, facts: Value) {
+    // Structured adapters keep facts separate from the tool's original result.
+    message.provider_extensions.insert(
+        USAGE_EXTENSION.into(),
+        json!({"content_index": message.content.len(), "facts": facts}),
+    );
+    message.content.push(ContentBlock::Text {
+        text: format!("\nRuntime usage observation\n{facts}"),
+    });
+}
+
+/// Attach one advisory to a fresh input. Never change an admitted prefix,
+/// interrupt an output continuation, or request a handoff from a dialogue branch.
+pub(crate) fn advise_long_context(snapshot: &RunSnapshot, messages: &mut [Message], input: u64) -> bool {
+    if input < 250_000 || snapshot.finalization.is_some() || snapshot.spec.finalization.is_none()
+        || messages.len() != snapshot.messages.len()
+    {
+        return false;
+    }
+    let advice = match snapshot.spec.domain.kind {
+        DomainKind::ResearchStep => "Refocus on the current goal and latest corrections. Follow a productive line through. If a fresh perspective would help more, pass the key findings and opening forward in the Meta-Trace.",
+        DomainKind::Spirit if !snapshot.spec.messages.last().is_some_and(|message| {
+            message.provider_extensions.get("aros").is_some_and(|v| v["observation"] == "dialogue_branch")
+        }) => "Revisit the goal and latest corrections. When refreshing your own Session memory, retain the goal, key judgments and changes that still need follow-up. Let Core take the lead when it can proceed.",
+        _ => return false,
+    };
+    if snapshot.messages.iter().rev().any(|m| m.provider_extensions.get(USAGE_EXTENSION)
+        .is_some_and(|v| v["facts"].get("long_context").is_some()))
+    {
+        return false;
+    }
+    let Some(original) = snapshot.messages.last() else { return false };
+    if !matches!(original.role, MessageRole::User | MessageRole::Tool)
+        || original.provider_extensions.contains_key(USAGE_EXTENSION)
+        || crate::output_continuation::runtime_instruction(original)
+    {
+        return false;
+    }
+    // Merge any budget notice prepared for the same turn into the same block.
+    let message = messages.last_mut().expect("trailing input exists");
+    let mut facts = if let Some(usage) = message.provider_extensions.remove(USAGE_EXTENSION) {
+        message.content.pop();
+        usage["facts"].clone()
+    } else {
+        json!({})
+    };
+    facts["estimated_input_tokens"] = json!(input);
+    facts["long_context"] = json!(advice);
+    append_facts(message, facts);
+    true
+}
+
 // Compare the original tool content, without budget observations added at admission.
-fn repeated_observation(messages: &[Message]) -> bool {
+fn repeated_observation(messages: &[Message]) -> Option<(&str, usize)> {
     fn exchange(pair: &[Message]) -> Option<(&str, &Value, &[ContentBlock])> {
         let [request, response] = pair else { return None };
         let [call] = request.tool_calls.as_slice() else { return None };
@@ -67,8 +119,14 @@ fn repeated_observation(messages: &[Message]) -> bool {
     }
 
     let mut pairs = messages.rchunks_exact(2);
-    let Some(last) = pairs.next().and_then(exchange) else { return false };
-    pairs.next().and_then(exchange) == Some(last) && pairs.next().and_then(exchange) != Some(last)
+    let last = exchange(pairs.next()?)?;
+    // A deliberate wait may legitimately return the same pending status.
+    if matches!(last.0, "wait" | "job.wait") || last.1.get("action").and_then(Value::as_str) == Some("wait") {
+        return None;
+    }
+    // Look back only far enough to distinguish the fourth repeat from later ones.
+    let count = 1 + pairs.take(4).take_while(|pair| exchange(pair) == Some(last)).count();
+    matches!(count, 2 | 4).then_some((last.0, count))
 }
 
 impl Harness {
@@ -88,17 +146,21 @@ impl Harness {
         if message.provider_extensions.contains_key(USAGE_EXTENSION) {
             return Ok(());
         }
-        let repeated = snapshot.finalization.is_none()
-            && crate::scheduling::is_ttcs(&snapshot.spec.domain)
-            && repeated_observation(messages);
+        let domain = &snapshot.spec.domain;
+        let repeated = if snapshot.finalization.is_none() && domain.kind == DomainKind::ResearchTask
+            && (domain.id.starts_with("ttcs:") || domain.id.starts_with("knowledge:"))
+        {
+            repeated_observation(messages)
+        } else { None };
         let previous = messages.iter().rev().find_map(|message| {
             message.provider_extensions.get(USAGE_EXTENSION).and_then(|value| value.get("facts"))
+                .filter(|facts| facts.get("run").is_some() || facts.get("shared").is_some())
         });
         if snapshot.spec.budget.max_total_tokens.is_none()
             && snapshot.spec.budget.max_turns.is_none()
             && snapshot.spec.budget_group_id.is_none()
             && previous.is_none()
-            && !repeated
+            && repeated.is_none()
         {
             return Ok(());
         }
@@ -119,7 +181,10 @@ impl Harness {
             facts["shared"] = usage(&group.usage, group.max_total_tokens);
         }
         db.commit()?;
-        if repeated {
+        if let Some((tool, 4)) = repeated {
+            facts["unchanged_calls"] = json!(4);
+            facts["tool"] = json!(tool);
+        } else if repeated.is_some() {
             facts["repeated_observation"] = json!("The same call returned the same content twice. Continue if the next step can change the finding. If an experiment is pending, wait for it. Otherwise return what is established and what remains open.");
         } else if !notice_due(previous, &facts) {
             return Ok(());
@@ -136,15 +201,7 @@ impl Harness {
             }
         }
         let message = messages.last_mut().expect("trailing input exists");
-        // Adapters with structured tool results retain the original result and
-        // carry these facts beside it. This marker never reaches provider fields.
-        message.provider_extensions.insert(
-            USAGE_EXTENSION.into(),
-            json!({"content_index": message.content.len(), "facts": facts}),
-        );
-        message.content.push(ContentBlock::Text {
-            text: format!("\nRuntime usage observation\n{facts}"),
-        });
+        append_facts(message, facts);
         Ok(())
     }
 }
@@ -166,17 +223,39 @@ mod tests {
             [call, result]
         };
         let mut messages = pair("first", "raw", "42").to_vec();
-        messages[1].provider_extensions.insert(USAGE_EXTENSION.into(), json!({"content_index":1}));
-        messages[1].content.push(ContentBlock::Text { text: "Usage observation".into() });
-        assert!(!repeated_observation(&messages));
+        append_facts(&mut messages[1], json!({"run":{"turns_remaining":10}}));
+        assert_eq!(repeated_observation(&messages), None);
         messages.extend(pair("second", "raw", "42"));
-        assert!(repeated_observation(&messages));
+        assert_eq!(repeated_observation(&messages), Some(("read", 2)));
         messages.extend(pair("third", "raw", "42"));
-        assert!(!repeated_observation(&messages));
+        assert_eq!(repeated_observation(&messages), None);
+        messages.extend(pair("fourth", "raw", "42"));
+        assert_eq!(repeated_observation(&messages), Some(("read", 4)));
+        messages.extend(pair("fifth", "raw", "42"));
+        assert_eq!(repeated_observation(&messages), None);
         messages.extend(pair("control", "other", "42"));
-        assert!(!repeated_observation(&messages));
+        assert_eq!(repeated_observation(&messages), None);
         messages.extend(pair("changed", "other", "43"));
-        assert!(!repeated_observation(&messages));
+        assert_eq!(repeated_observation(&messages), None);
+        let mut waiting = pair("poll", "raw", "pending");
+        waiting[0].tool_calls[0].arguments = json!({"action":"wait"});
+        assert_eq!(repeated_observation(&[waiting.clone(), waiting].concat()), None);
+    }
+
+    #[test]
+    fn spirit_can_refresh_its_own_memory_without_forcing_a_handoff() {
+        let mut snapshot = RunSnapshot::default();
+        snapshot.spec.domain.kind = DomainKind::Spirit;
+        snapshot.spec.finalization = Some(Default::default());
+        snapshot.messages.push(Message::text("new", MessageRole::User, "Use the new data."));
+        let mut messages = snapshot.messages.clone();
+        assert!(!advise_long_context(&snapshot, &mut messages, 249_999));
+        assert!(advise_long_context(&snapshot, &mut messages, 250_000));
+        let facts = &messages[0].provider_extensions[USAGE_EXTENSION]["facts"];
+        assert!(facts["long_context"].as_str().unwrap().contains("Session memory"));
+        snapshot.messages = messages.clone();
+        assert!(!advise_long_context(&snapshot, &mut messages, 260_000));
+        assert_eq!(messages, snapshot.messages);
     }
 
     #[test]

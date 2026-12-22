@@ -78,22 +78,15 @@ impl Study {
 
         self.activity(snapshot);
         self.steps(snapshot);
-        let budget = &snapshot["budget"];
         let model = field(&snapshot["model"], "model");
-        let tokens = budget["known_tokens_used"]
-            .as_u64()
-            .filter(|n| *n != 0 || budget["max_total_tokens"].is_number());
+        let tokens = display::token_usage(snapshot);
         if !model.is_empty() || tokens.is_some() {
             self.section(if model.is_empty() { "Usage" } else { "Model" });
             if !model.is_empty() {
                 self.lines.push((Tone::Normal, model.to_owned(), 1));
             }
-            if let Some(n) = tokens {
-                let limit = budget["max_total_tokens"]
-                    .as_u64()
-                    .map_or(String::new(), |m| format!(" / {m}"));
-                self.lines
-                    .push((Tone::Muted, format!("{n}{limit} known tokens"), 1));
+            if let Some(text) = tokens {
+                self.lines.push((Tone::Muted, text, usize::MAX));
             }
         }
     }

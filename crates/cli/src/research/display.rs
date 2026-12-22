@@ -239,6 +239,14 @@ fn status_label(session: &Value) -> &str {
         if reason == "output_limit" {
             return "Model stopped at its output limit";
         }
+        if status == "waiting" && matches!(reason, "budget" | "budget_group") {
+            match field(&main["error"], "code") {
+                "budget_headroom_reserved" => return "Waiting for reserved tokens to be released",
+                "invalid_request" if reason == "budget_group" => return "Shared token limit reached",
+                "invalid_request" => return "Run budget limit reached",
+                _ => {}
+            }
+        }
         if status == "failed"
             || (matches!(status, "waiting" | "paused") && !main["error"].is_null())
         {
@@ -474,27 +482,54 @@ pub(super) fn results_directory(session: &Value) -> Option<String> {
         .map(|dir| format!("{}/deliverables", dir.trim_end_matches('/')))
 }
 
+pub(super) fn token_usage(session: &Value) -> Option<String> {
+    let budget = &session["budget"];
+    let usage = &session["usage"];
+    let limit = budget["max_total_tokens"].as_u64();
+    let Some(known) = budget["known_tokens_used"].as_u64() else {
+        return limit.map(|n| format!("Token limit {n}"));
+    };
+    let has = |key: &str| usage[key].as_array().is_some_and(|ids| !ids.is_empty());
+    let pending = has("in_flight_attempt_ids");
+    let incomplete = has("unknown_attempt_ids") || (!pending && has("unknown_runs"));
+    let mut text = if known == 0 && (incomplete || pending) {
+        let state = if incomplete { "unknown" } else { "pending" };
+        let cap = limit.map(|n| format!(" · limit {n}")).unwrap_or_default();
+        format!("Token usage {state}{cap}")
+    } else {
+        let cap = limit.map(|n| format!("/{n}")).unwrap_or_default();
+        let mut text = format!("Known tokens {known}{cap}");
+        if let Some(n) = limit.filter(|n| known > *n) {
+            text.push_str(&format!(" · over by {}", known - n));
+        }
+        if incomplete {
+            text.push_str(" · usage incomplete");
+        }
+        text
+    };
+    if pending && (known > 0 || incomplete) {
+        text.push_str(" · requests in flight");
+    }
+    Some(text)
+}
+
 pub(super) fn usage(session: &Value) -> String {
     let budget = &session["budget"];
     let mut parts = Vec::new();
-    for (used, maximum, label) in [
-        ("steps_used", "max_steps", "Steps"),
-        ("known_tokens_used", "max_total_tokens", "Known tokens"),
-    ] {
-        if used == "steps_used" && session["main_run"]["step_number"].is_number() {
-            continue;
-        }
-        if let Some(count) = budget[used].as_u64() {
-            let limit = budget[maximum].as_u64();
-            if used == "steps_used" && super::wait::outcome(session) == Some("completed") {
-                let cap = limit.map(|n| format!(" (limit {n})")).unwrap_or_default();
-                parts.push(format!("Steps used {count}{cap}"));
-            } else {
-                let cap = limit.map(|n| format!("/{n}")).unwrap_or_default();
-                parts.push(format!("{label} {count}{cap}"));
-            }
+    if let Some(count) = budget["steps_used"]
+        .as_u64()
+        .filter(|_| !session["main_run"]["step_number"].is_number())
+    {
+        let limit = budget["max_steps"].as_u64();
+        if super::wait::outcome(session) == Some("completed") {
+            let cap = limit.map(|n| format!(" (limit {n})")).unwrap_or_default();
+            parts.push(format!("Steps used {count}{cap}"));
+        } else {
+            let cap = limit.map(|n| format!("/{n}")).unwrap_or_default();
+            parts.push(format!("Steps {count}{cap}"));
         }
     }
+    parts.extend(token_usage(session));
     parts.join(" · ")
 }
 
@@ -663,6 +698,35 @@ pub(super) fn sessions(sessions: &Value) -> String {
 mod status_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reservations_are_not_exhaustion_or_model_failures() {
+        let mut session = json!({"status":"waiting_for_condition","main_run":{
+            "status":"waiting", "waiting_reason":"budget_group",
+            "error":{"code":"budget_headroom_reserved"}
+        }});
+        assert_eq!(status_label(&session), "Waiting for reserved tokens to be released");
+        session["main_run"]["error"]["code"] = json!("invalid_request");
+        assert_eq!(status_label(&session), "Shared token limit reached");
+        session["main_run"]["error"]["code"] = json!("authentication");
+        assert_eq!(status_label(&session), "Research needs attention");
+    }
+
+    #[test]
+    fn session_usage_distinguishes_zero_pending_unknown_and_over_limit() {
+        let mut session = json!({"budget":{"known_tokens_used":0,"max_total_tokens":20}});
+        assert_eq!(usage(&session), "Known tokens 0/20");
+        session["usage"] = json!({"unknown_runs":["r"],"in_flight_attempt_ids":["p"]});
+        assert_eq!(usage(&session), "Token usage pending · limit 20");
+        session["usage"] = json!({"unknown_attempt_ids":["m"]});
+        assert_eq!(usage(&session), "Token usage unknown · limit 20");
+        session["budget"]["known_tokens_used"] = json!(23);
+        session["usage"]["in_flight_attempt_ids"] = json!(["p"]);
+        assert_eq!(
+            usage(&session),
+            "Known tokens 23/20 · over by 3 · usage incomplete · requests in flight"
+        );
+    }
 
     #[test]
     fn promotion_keeps_one_question_and_does_not_repeat_other_inquiries() {

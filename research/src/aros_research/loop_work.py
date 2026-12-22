@@ -149,12 +149,12 @@ def _execution(service, session):
                 after = page["next_after"]
     jobs, producers, executions = _research_execution(service, session_id, jobs, producers, executions)
     if preparation:
-        from .support_parent import MEMORY_ACTORS
+        from .support_parent import memory_run
         loop_sql = json_text(service.db.dialect, "control_data", "spec", "domain", "loop_id")
         sources = service.store.all(f"""SELECT id,kind,actor FROM research_runs
             WHERE session_id=:session AND {loop_sql} IS NULL""", {"session": session_id})
         independent = {row["id"] for row in sources if row["kind"] in {'spirit', 'dialogue', 'branch'}}
-        memory = {row["id"] for row in sources if row["actor"] in MEMORY_ACTORS}
+        memory = {row["id"] for row in sources if memory_run(row)}
         jobs = [row for row in jobs if row["origin_run_id"] not in memory]
         executions = [row for row in executions if row["origin_run_id"] not in memory]
         producers = [row for row in producers if row["run_id"] not in independent | memory]
@@ -222,7 +222,7 @@ def running_agents(service, session_id, loop_id, *, exclude_run_id=None):
     loop = json_text(service.db.dialect, "control_data", "spec", "domain", "loop_id")
     selected = f"{loop}=:loop" if loop_id else f"{loop} IS NULL"
     if first_loop(service, session_id, loop_id):
-        selected = f"({selected} OR ({loop} IS NULL AND kind='auxiliary' AND actor NOT IN ('Memory/Navigator','Memory/Spirit')))"
+        selected = f"({selected} OR ({loop} IS NULL AND kind='auxiliary' AND actor NOT IN ('Memory/Navigator','SessionSpirit','Memory/Spirit')))"
     exclude = "AND id!=:exclude" if exclude_run_id else ""
     return service.store.all(f"""SELECT id,actor,kind,status FROM research_runs
         WHERE session_id=:session AND {selected} AND status NOT IN ('completed','failed','cancelled')

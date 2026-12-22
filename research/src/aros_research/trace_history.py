@@ -1,5 +1,6 @@
 from . import trace_views
 from .views import read_snapshot
+from .support_parent import memory_run
 
 
 SECTIONS = ("main", "initial", "discussion", "support", "memory", "knowledge", "scaling")
@@ -37,7 +38,7 @@ def locations(rows):
 
 
 def support_section(row):
-    if row.get("owner_ref") or row["actor"] in {"Memory/Navigator", "Memory/Spirit"}:
+    if row.get("owner_ref") or memory_run(row):
         return "memory"
     if row["kind"] == "auxiliary":
         return {"Knowledge": "knowledge", "TTCS": "scaling"}.get(row["actor"].split("/")[0])

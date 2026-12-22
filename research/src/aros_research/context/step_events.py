@@ -8,6 +8,8 @@ import hashlib
 import json
 from urllib.parse import quote
 
+from aros_research.human_identity import message_author
+from aros_research.loop_compat import start_fields
 from aros_research.spirit.observations import model_messages, project
 from .history_selection import history_step_is_complete
 from .measurement import measure, text_size
@@ -52,18 +54,21 @@ def _spirit_result(run, snapshot):
         record = output_object(result_text(snapshot))
     except ValueError:
         return None, None
+    if run.get("step_id"):
+        from aros_research.spirit.boundary import handoff_response
+        record = handoff_response(record)
     if record.get("Method") != "Spirit-Response":
         return None, None
-    # Human-facing prose already enters through conversation. Preserve the
-    # remaining authored understanding without inventing a human publication.
+    # Routing is already applied. Keep guidance here and the full record at its source.
     content = {key: value for key, value in record.items()
-               if key not in {"Method", "message", "published_message_id"} and value not in (None, "", [], {})}
+               if key not in {"Method", "message", "published_message_id", "handoff", "task"}
+               and value not in (None, "", [], {})}
     return source["source_message_id"], content
 
 
 def _run_events(run, snapshots, conversation, visible, *, seen=None, coverage=None):
     prefix = {message["message_id"] for message in run["spec"]["messages"]}
-    human = {key: row for row in conversation if row["actor"] == "human"
+    human = {key: row for row in conversation if message_author(row) == "human"
              for key in (row["id"], f"{row['id']}:{run['id']}")}
     seen = set() if seen is None else seen
     events, calls = [], {}
@@ -192,7 +197,7 @@ def read_steps(service, session, *, visible_conversation_ids, excluded_run_ids=(
                   "runs": []}
         events, seen = [], set()
         snapshot_column = "snapshot" if through is None else "NULL AS snapshot"
-        rows = service.store.all(f"""SELECT id,actor,kind,spec,{snapshot_column},revision,status FROM research_runs
+        rows = service.store.all(f"""SELECT id,actor,kind,step_id,spec,{snapshot_column},revision,status FROM research_runs
             WHERE session_id=:session AND step_id=:step AND kind IN ('core','spirit')
             ORDER BY created_at,id""", {"session": session_id, "step": step["id"]})
         for row in rows:
@@ -242,6 +247,10 @@ def _model_event(event, call_ids, *, requests=None):
 
     def call(value, origin):
         result = deepcopy(value)
+        arguments = result.get("arguments")
+        if (result.get("name") == "session" and isinstance(arguments, dict)
+                and arguments.get("action") in ("start_loop", "start_cycle", "continue_research")):
+            result["arguments"] = start_fields(arguments)
         if "tool_call_id" in result:
             key = (origin.get("run_id"), result["tool_call_id"])
             result["tool_call_id"] = call_ids[key]

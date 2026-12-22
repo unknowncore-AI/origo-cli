@@ -68,7 +68,7 @@ def handoff_instructions() -> str:
         "needed to begin). State each finding once, without retelling the argument in the relay "
         "or copying the supplied history. Preserve substantive reasoning, not an activity log.\n"
         f"Research-Relay.state must be one of: {', '.join(STATES)}.\n"
-        "Continue means useful work remains within the current Loop task. Wait means a specific "
+        "Continue means useful work remains within the current research goal. Wait means a specific "
         "necessary input or result is missing and no related work can proceed independently; "
         "name that input and the continuation condition in rx_task. End proposes that this Loop's "
         "research responsibility is fulfilled; hand over the result without inventing more work. "

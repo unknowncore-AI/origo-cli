@@ -53,9 +53,19 @@ def public_aliases(value):
     return result
 
 
+def start_fields(payload):
+    """Retain the delivery intent of older clients without replaying a second goal."""
+    fields = dict(payload)
+    fields.pop("task", None)
+    if fields.pop("delivery_task", None):
+        fields.setdefault("delivery", True)
+    return fields
+
+
 def command_request(operation, request):
     result = metadata(request)
-    if OPERATIONS.get(operation, operation) == "start_loop" and result.get("task") is None:
-        result = dict(result)
-        result.pop("task", None)
+    if OPERATIONS.get(operation, operation) == "start_loop" or (
+        operation == "session_action" and result.get("action") in {"start_loop", "continue_research"}
+    ):
+        return start_fields(result)
     return result

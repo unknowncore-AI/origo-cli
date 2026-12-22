@@ -4,6 +4,8 @@ from __future__ import annotations
 from copy import deepcopy
 import json
 
+from . import active_numbers
+
 
 def _text(value, label):
     if not isinstance(value, str) or not value.strip():
@@ -94,6 +96,55 @@ def response(question_list, answers):
     return "\n\n".join(sections), result
 
 
+def _publication_events(service, sid, other):
+    events = service.store.all("""SELECT e.kind,e.data,e.created_at,p.kind AS previous_kind,p.data AS previous_data
+        FROM research_events e LEFT JOIN research_events p ON e.kind='decision_requested' AND p.seq=(
+            SELECT MAX(seq) FROM research_events WHERE session_id=e.session_id AND seq<e.seq)
+        WHERE e.session_id=:session AND e.kind IN ('decision_requested',:other) ORDER BY e.seq""",
+        {"session": sid, "other": other})
+    for event in events:
+        data = json.loads(event["data"])
+        if not data.get("message_id") and event["previous_kind"] == "message":
+            # Older Sessions published the question immediately before its request.
+            data["message_id"] = json.loads(event["previous_data"]).get("message_id")
+        yield event["kind"], data, event["created_at"]
+
+
+def prompt(decision):
+    return {key: decision[key] for key in ("question", "options", "questions") if decision.get(key)}
+
+
+def annotate(service, sid, messages, *, for_model=False):
+    """Join replies to their original publication, even on a reply-only page."""
+    replies = {row["id"]: row for row in messages if row["kind"] == "decision_reply"}
+    if not replies and not any(row["kind"] in {"communication", "decision_request"}
+                               and row.get("actor", "human") != "human" for row in messages):
+        return
+    numbers = active_numbers.numbers(service, sid)
+    for row in messages:
+        if row["id"] in numbers:
+            row["active_number"] = numbers[row["id"]]
+    if not replies:
+        return
+    questions, matched = {}, {}
+    for kind, data, _ in _publication_events(service, sid, "decision_resolved"):
+        mid, did = data.get("message_id"), data["decision_id"]
+        if kind == "decision_requested":
+            questions[did] = mid
+        elif mid in replies:
+            matched[did] = replies[mid]
+            if questions.get(did) in numbers:
+                replies[mid]["active_number"] = numbers[questions[did]]
+    if for_model and matched:
+        from .service import decoded
+        params = {f"question{i}": key for i, key in enumerate(matched)}
+        identifiers = ",".join(":" + key for key in params)
+        params["session"] = sid
+        for row in service.store.all(f"""SELECT id,question,options,questions FROM research_decisions
+                WHERE session_id=:session AND id IN ({identifiers})""", params):
+            matched[row["id"]]["in_reply_to"] = prompt(decoded(row, "options", "questions"))
+
+
 def records(service, rows):
     """Project the request's own published message, including the old event pair."""
     result = [dict(row) for row in rows]
@@ -104,24 +155,15 @@ def records(service, rows):
     sessions = {row["session_id"] for row in result}
     by_id = {row["id"]: row for row in result}
     for sid in sessions:
-        events = service.store.all("""SELECT e.kind,e.data,e.created_at,p.kind AS previous_kind,p.data AS previous_data
-            FROM research_events e LEFT JOIN research_events p ON p.seq=(
-                SELECT MAX(seq) FROM research_events WHERE session_id=e.session_id AND seq<e.seq)
-            WHERE e.session_id=:session AND e.kind IN ('decision_requested','decision_withdrawn') ORDER BY e.seq""", {"session": sid})
         candidates = {}
-        for event in events:
-            data = json.loads(event["data"])
+        for kind, data, created_at in _publication_events(service, sid, "decision_withdrawn"):
             decision = by_id.get(data.get("decision_id"))
             if decision is None or decision["session_id"] != sid:
                 continue
-            if event["kind"] == "decision_withdrawn":
-                decision["withdrawal"] = {"reason": data["reason"], "created_at": event["created_at"]}
+            if kind == "decision_withdrawn":
+                decision["withdrawal"] = {"reason": data["reason"], "created_at": created_at}
                 continue
             mid = data.get("message_id")
-            if mid is None and event["previous_kind"] == "message":
-                # The old owner emitted this message immediately before the
-                # decision event, under the same Session transaction lock.
-                mid = json.loads(event["previous_data"]).get("message_id")
             if mid:
                 candidates[mid] = decision
         if not candidates:
@@ -131,16 +173,76 @@ def records(service, rows):
         params["session"] = sid
         messages = service.store.all(f"""SELECT id,actor,step_id,kind FROM research_messages
             WHERE session_id=:session AND id IN ({identifiers})""", params)
+        numbers = active_numbers.numbers(service, sid)
         for message in messages:
             decision = candidates[message["id"]]
             if (message["kind"] == "decision_request" and message["actor"] == decision["actor"]
                     and message["step_id"] == decision["step_id"]):
                 decision["message_id"] = message["id"]
+                decision["active_number"] = numbers[message["id"]]
     return result
+
+
+def resolve_reference(service, sid, ref):
+    if type(ref) is not int and not (isinstance(ref, str) and ref.isdecimal()):
+        return ref
+    # Share the same message/event pairing as the UI, including old Sessions
+    # whose decision_requested events predate the message_id field.
+    rows = service.store.all("""SELECT id,session_id,actor,step_id FROM research_decisions
+        WHERE session_id=:session""", {"session": sid})
+    for question in records(service, rows):
+        if active_numbers.short_ref(question) == str(ref):
+            return question["id"]
+    raise ValueError("Use the number of a question in this Session")
 
 
 def read(service, decision_id):
     return records(service, [service.store.require("research_decisions", decision_id)])[0]
+
+
+def require_inquiry(service, run, tool_call_id, inquiry_id):
+    """Keep the published question. Only the new call can wait for its answer."""
+    from aros_research.spirit.communication import tool_result
+    from aros_research.storage.sql import json_bool, json_text
+
+    sid = run["session_id"]
+    inquiry_id = resolve_reference(service, sid, inquiry_id)
+    _text(inquiry_id, "inquiry_id")
+    command = f"active:{run['id']}:{tool_call_id}"
+    request = {"session_id": sid, "inquiry_id": inquiry_id, "run_id": run["id"], "tool_call_id": tool_call_id}
+    with service.store.transaction(sid, command_id=command):
+        saved = service.store.replay(command, "require_inquiry", request)
+        if not saved:
+            dialect = service.db.dialect
+            if not service.store.one(f"""SELECT 1 FROM research_events WHERE session_id=:session
+                    AND kind='decision_requested' AND {json_bool(dialect, 'data', 'inquiry')}
+                    AND {json_text(dialect, 'data', 'decision_id')}=:id LIMIT 1""",
+                    {"session": sid, "id": inquiry_id}):
+                raise ValueError("Use the inquiry_id of a question in this Session")
+            question = service.store.require("research_decisions", inquiry_id)
+            if question["status"] == "pending":
+                raise ValueError("This inquiry already has a waiting call")
+            if question["status"] == "open":
+                # Actor and Step still identify the author and original publication.
+                service.db.execute("""UPDATE research_decisions
+                    SET status='pending',run_id=:run,tool_call_id=:call WHERE id=:id AND session_id=:session""",
+                    {"id": inquiry_id, "session": sid, "run": run["id"], "call": tool_call_id})
+                service.store.event(sid, "inquiry_required", {"decision_id": inquiry_id, "actor": run["actor"]})
+            saved = {"waiting": question["status"] == "open"}
+            service.store.remember(command, "require_inquiry", request, saved)
+        decision = read(service, inquiry_id)
+        if saved["waiting"]:
+            # Resolution or withdrawal owns the one outbox result, even on a late retry.
+            status = "waiting_for_human" if decision["status"] == "pending" else "completed"
+            return {"status": status, "decision": decision}
+        result = {"decision_id": active_numbers.short_ref(decision), "status": decision["status"]}
+        if decision["status"] == "resolved":
+            result.update(human_response=decision["answer"], goal_revision_at_request=decision["goal_revision"])
+            if decision["answers"] is not None:
+                result["answers"] = decision["answers"]
+        else:
+            result["reason"] = decision["withdrawal"]["reason"]
+        return {"status": "completed", "result": tool_result(tool_call_id, result)}
 
 
 def withdraw(service, decision_id, *, reason, command_id):
@@ -154,14 +256,15 @@ def withdraw(service, decision_id, *, reason, command_id):
     with service.store.transaction(session_id, command_id=command_id):
         if not service.store.replay(command_id, "withdraw_decision", request):
             decision = service.store.require("research_decisions", decision_id)
-            if decision["status"] != "pending":
-                raise ValueError("Only a pending decision can be withdrawn")
+            if decision["status"] not in ("pending", "open"):
+                raise ValueError("Only an unanswered question can be withdrawn")
             service.db.execute("UPDATE research_decisions SET status='withdrawn' WHERE id=:id", {"id": decision_id})
             result = {"decision_id": decision_id, "status": "withdrawn", "reason": reason}
-            if decision["tool_call_id"]:
+            if decision["status"] == "pending" and decision["tool_call_id"]:
                 service.store.enqueue(session_id, decision["run_id"], "tool_result",
-                    tool_result(decision["tool_call_id"], result), f"decision-result:{decision_id}")
-            elif decision["step_id"]:
+                    tool_result(decision["tool_call_id"], {**result, "decision_id": active_numbers.short_ref(read(service, decision_id))}),
+                    f"decision-result:{decision_id}")
+            elif decision["status"] == "pending" and decision["step_id"]:
                 service.db.execute("""UPDATE research_steps SET status='continuation_ready'
                     WHERE id=:id AND status='waiting_for_human'""", {"id": decision["step_id"]})
             service.store.event(session_id, "decision_withdrawn", result)

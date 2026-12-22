@@ -13,7 +13,7 @@ def policy():
             "JSON now; otherwise return it after this batch. Closing this Step does not "
             "establish completion of the research goal. Preserve unfinished work and "
             "hand over the research responsibility through Research-Relay; Spirit selects the next role and phase. "
-            'Use active(mode="decision_request") during this working turn if a consequential human choice is needed.'
+            'Use active(mode="decision") during this working turn if a consequential human choice is needed.'
         ),
         "final_response_instructions": (
             "Finalize the current response now. Normally return one complete Meta-Trace JSON "

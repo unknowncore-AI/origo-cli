@@ -25,7 +25,7 @@ def final_decision_contract():
         '"question":"The specific choice and necessary context",'
         '"questions":[{"id":"choice","question":"The answerable question",'
         '"options":["A concrete option","Another concrete option"]}]}. '
-        'Use the same grouped questions and option structure as active decision_request; '
+        'Use the same grouped questions and option structure as active decision; '
         'flat options are also supported. Do not bury an unanswered choice in ordinary prose, '
         'message, understanding or a research handoff. The decision is saved for the human; '
         'their answer continues this same Step or Spirit responsibility without claiming completion '
@@ -53,22 +53,19 @@ MODEL_SCHEMA = {"type": "object", "required": ["base_url", "model"], "additional
 ACTIVE_TOOL = {
     "name": "active",
     "description": (
-        "Communicate directly with the human in this Session. communication publishes immediately "
-        "and returns published_message_id without waiting for a reply. Use it for answers, findings "
-        "and optional feedback when agreed work can proceed under established assumptions. "
-        "decision_request persistently waits for the human's "
-        "reply in the same Run, including inside a Core Step, without ending the Step. "
-        "Use it when the next work requires a human choice or missing input; explain what depends "
-        "on the answer. Ask about an unknown that changes the work or requested result; use existing answers and resolve ordinary methods yourself. "
-        "This action blocks even if the message says feedback is optional. "
-        "A communication message does not record a human decision."
+        "communication publishes an answer or finding and returns published_message_id immediately. "
+        "inquiry displays a question and returns immediately. Continue work that does not depend on the answer. "
+        "decision waits for a necessary human answer, including inside a Core Step, without ending the Step. "
+        "Explain what depends on it. Reuse answers already given."
     ),
     "input_schema": {
         "type": "object",
         "properties": {
-            "mode": {"type": "string", "enum": ["communication", "decision_request"]},
+            "mode": {"type": "string", "enum": ["communication", "inquiry", "decision"]},
+            "inquiry_id": {"type": "string", "minLength": 1, "description":
+                "With decision, use the original inquiry number in this Session, e.g. \"2\", to wait or retrieve the answer."},
             "message": {"type": "string", "minLength": 1, "description": (
-                "For communication, the complete human-facing content. For grouped decision questions, "
+                "Required for new messages. For communication, the complete human-facing content. For grouped questions, "
                 "only the context needed to answer them; "
                 "with flat options, the question itself.")},
             "options": {"type": "array", "items": {"type": "string"},
@@ -96,7 +93,7 @@ ACTIVE_TOOL = {
                 },
             }},
         },
-        "required": ["mode", "message"],
+        "required": ["mode"],
         "additionalProperties": False,
     },
 }
@@ -116,16 +113,8 @@ SESSION_TOOL = {
         "goal and plan when clarification is useful; a clear human request to carry out the work is sufficient. "
         "Cite that instruction or answered decision, without another confirmation for the same request. "
         "stage selects research or delivery for a NEW Loop only. "
-        "An earlier Loop's instruction cannot start an unrequested new objective. "
-        "task states that Loop's working objective and plan; it defaults to the current goal without replacing the Session goal. "
-        "Preserve human requirements and distinguish your revisable planning estimates from them. "
-        "When the human's request includes a subsequent deliverable, record that requested result in delivery_task "
-        "while starting research. Research completion then schedules that delivery once; do not ask again merely "
-        "to cross the internal stage boundary. Do not add unrequested deliverables or expanded research. "
-        "When omitted, a completed research Loop under the same goal hands off to delivery; otherwise "
-        "the next Loop is research. Without an agreed delivery_task, completion does not start another Loop. "
-        "Four or five Steps per stage, roughly ten across research and delivery, are revisable planning estimates, "
-        "not default hard limits or spending targets. Arrange meaningful work and finish earlier when possible. "
+        "Choose the first Core agent and phase together. Each Loop serves the current Session goal. "
+        "Set delivery=true for a subsequent delivery explicitly requested by the human. "
         "Do not ask the human to configure Step or Loop counts. loop_max_steps is only an explicitly requested hard limit. "
         "Without that basis a start/continuation asks the human persistently. "
         "All five Mains can use revise_goal for an explicit human correction: supply the complete "
@@ -141,7 +130,7 @@ SESSION_TOOL = {
         "override: use model_selection.modes[mode][target].revision, or 0 when absent. model=null restores that role's "
         "general choice. Mode overrides follow each Step's saved mode, including technical continuation; they do not "
         "change Spirit or support-role models. Omit mode to change the general role choice. "
-        "Knowledge handles image reading with its selected model. Spirit working-memory tasks use SessionSpirit's model. "
+        "Knowledge handles image reading with its selected model. Spirit maintains its own memory. "
         "Model/fallback configurations "
         "use credential references, never key values. apply_to_waiting defaults to true and also schedules "
         "active Runs to switch at their next model-request boundary without interrupting an admitted request; "
@@ -161,10 +150,9 @@ SESSION_TOOL = {
     "input_schema": {"type": "object", "properties": {
         "action": {"type": "string", "enum": ["read", "start_loop", "continue_research", "revise_goal", "revise_mode", "configure_models", "update_budget", "wait_for"]},
         "source_message_id": {"type": "string"}, "decision_id": {"type": "string"},
-        "task": {"type": "string", "minLength": 1,
-                 "description": "This Loop's objective, useful starting approach and unresolved work within the human's requirements. Supply it when these differ from the saved goal; your methods and estimates remain revisable."},
-        "delivery_task": {"type": "string", "minLength": 1,
-                          "description": "Delivery already requested by the human, with estimates distinguished from requirements. Omit when no subsequent delivery is requested."},
+        "agent": {"type": "string", "enum": ["Agent1", "Agent2", "Agent3", "Agent4"]},
+        "phase": {"type": "string", "enum": ["Explore", "Execute", "Express"]},
+        "delivery": {"type": "boolean", "description": "The human requested a separate delivery after research."},
         "view": {"type": "string", "enum": ["research", "models"], "default": "research"},
         "before": {"type": "integer", "minimum": 1, "description": "Read human messages before this sequence."},
         "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
@@ -172,7 +160,7 @@ SESSION_TOOL = {
                   "description": "The aligned responsibility of a new Agent Loop; omit to continue the saved research-to-delivery handoff."},
         "mode": {"type": "string", "enum": ["discovery", "coding", "writing"]},
         "goal": {"type": "string", "minLength": 1,
-                 "description": "Complete Session goal in the person's terms: their question or desired result and agreed requirements. Preserve explicitly requested methods, materials, scope and output; put your own proposed methods and estimates in task. Do not invent an application, deliverable or expected finding."},
+                 "description": "The complete current goal in the person's terms. Keep requested methods, scope and intended results. Keep plans, estimates and hypotheses in the research record."},
         "reason": {"type": "string", "minLength": 1},
         "expected_revision": {"type": "integer", "minimum": 0},
         "target": {"type": "string", "enum": sorted(MODEL_ACTORS)},

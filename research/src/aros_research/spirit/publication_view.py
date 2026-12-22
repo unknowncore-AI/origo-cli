@@ -6,6 +6,11 @@ from .publication import is_response
 
 
 def messages(service, items):
+    from aros_research.core.decisions import annotate
+    from aros_research.human_identity import attributed
+    if items:
+        items = [attributed(item) for item in items]
+        annotate(service, items[0]["session_id"], items)
     candidates = {}
     for item in items:
         content = item["content"]

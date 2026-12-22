@@ -89,10 +89,12 @@ class Notifications:
                 WHERE recipient_user_id=:user AND decision_id=:decision""",
                 {"time": event["created_at"], "user": self.user_id, "decision": data["decision_id"]})
             return
-        if event["kind"] == "decision_requested":
+        if event["kind"] in ("decision_requested", "inquiry_required"):
+            if data.get("inquiry"):
+                return
             record = self.store.require("research_decisions", data["decision_id"])
             kind, decision_id, source_id = "decision_requested", record["id"], record["id"]
-            text, actor = record["question"], record["actor"]
+            text, actor = record["question"], data.get("actor", record["actor"])
             resolved = record["resolved_at"]
             title = f"{actor} needs your decision"
         elif event["kind"] == "message":
@@ -274,7 +276,10 @@ class Notifications:
                 self._finish(ident, "failed", {"code": "channel_disabled", "message": "Notification channel is disabled"})
                 return self._delivery(self._delivery_row(ident))
             if notice.get("decision_id"):
-                decision = self.store.require("research_decisions", notice["decision_id"])
+                from ..core.decisions import read
+                decision = read(self.service, notice["decision_id"])
+                if "active_number" in decision:
+                    notice["active_number"] = decision["active_number"]
                 if decision["status"] != "pending":
                     message = "This question was withdrawn" if decision["status"] == "withdrawn" else "This decision has already been answered"
                     self._finish(ident, "failed", {"code": "decision_" + decision["status"], "message": message})

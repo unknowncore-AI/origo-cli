@@ -3,10 +3,12 @@ import json
 from contextlib import contextmanager
 
 
-MEMORY_ACTORS = frozenset({"Memory/Navigator", "Memory/Spirit"})
+# Spirit maintains its own memory in an auxiliary Run. Older Runs used Memory/Spirit.
+SPIRIT_MEMORY_ACTORS = frozenset({"SessionSpirit", "Memory/Spirit"})
+MEMORY_ACTORS = SPIRIT_MEMORY_ACTORS | {"Memory/Navigator"}
 MAIN_WORK = """NOT EXISTS(SELECT 1 FROM research_runs origin
     WHERE origin.id=w.origin_run_id AND origin.kind='auxiliary'
-    AND origin.actor IN ('Memory/Navigator','Memory/Spirit'))"""
+    AND origin.actor IN ('Memory/Navigator','SessionSpirit','Memory/Spirit'))"""
 
 
 def memory_run(run):

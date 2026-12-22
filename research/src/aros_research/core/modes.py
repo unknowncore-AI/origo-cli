@@ -59,7 +59,7 @@ def change(service, session_id, *, mode, reason, source, command_id):
     _insert(service, record)
     service.db.execute("UPDATE research_sessions SET mode=:mode WHERE id=:id", {"mode": mode, "id": session_id})
     service.store.event(session_id, "mode_revised", record)
-    mid = service.store.message(session_id, "human", [{"type": "text", "text":
+    mid = service.store.message(session_id, "runtime", [{"type": "text", "text":
         f"Research mode: {mode}, effective from Step {record['effective_from_step']}."}],
         kind="mode_revision", source_message_id=source.get("message_id"))
     service._deliver_message(mid)

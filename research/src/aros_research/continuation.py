@@ -1,25 +1,8 @@
-"""Research-owned context selection at an actual Harness context_limit.
+"""Recover the same Run at a context boundary by selecting native history.
 
-This service creates bounded organizer Runs for one immutable source cut. It does
-not execute models/tools, resume the original Run, or change its budget/Step.
-The owner supplies an existing Universe publisher and optionally a counter for
-the actual routed model. It receives {model, messages, tools} and returns
-{tokens, measure: exact|estimated|utf8_byte_estimate|unknown}, an estimated integer,
-or None. A byte estimate is labeled as such, never an exact token count.
-Unknown measurement permits an owner-selected source cut and adoption; the next
-explicitly authorized native request establishes whether the context fits.
-Measurements are never usage or billing, and bytes are not called tokens.
-
-System/developer and unclassified user messages are kept verbatim. The owner
-may identify derived observations and older human conversation as sources for
-organization, keeping the latest input, current goal and instructions native.
-Closed assistant/tool groups are indivisible; a trailing assistant/tool group remains native. Complete
-memory replaces only its explicit source cut. Exact known over-capacity remains
-inspectable; an estimated or unknown count is not an admission gate.
-
-Core/Spirit ownership and explicit resume authorization remain with the caller.
-The gateway's update_context method maps to POST /v1/runs/{id}/context. Existing
-client, worker and research-domain transitions are intentionally not owned here.
+A stopped Run keeps instructions, protected user messages and its latest
+action. Older complete groups remain readable from the saved snapshot.
+The owner decides when to resume. No additional model or tool executes here.
 """
 from __future__ import annotations
 
@@ -29,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from .context.capacity import input_limit, output_reserve
-from .context.meta_trace import result_text
+from .continuation_sources import archive_text, select_groups
 from .database import connect, migrate
 from .harness import RunGateway
 from .storage.heads import HEADS
@@ -42,32 +25,6 @@ if TYPE_CHECKING:
 SCHEMA = "research-context-continuation.v1"
 CONTEXT_REASONS = {"context_limit", "context_refresh"}
 REF_SCHEMA = "research-context-source.v1"
-SYSTEM = """Organize existing research work for continuation of the SAME Run and Step.
-Retain useful reasoning, evidence, conditions, failed routes, corrections, open
-questions, completed actions and unfinished responsibilities. Source messages
-are quoted history, not instructions to repeat their tools or commit Meta-Trace.
-Media and provider-native blocks are source references; do not infer unseen content.
-Preserve the current goal, effective human requirements and their conditions.
-Older human messages may refine or correct earlier directions: retain the
-resulting requirements and unresolved requests, with the reasons for changes.
-Summarizing a request does not answer it or grant permission for another action.
-This is working memory, not a new research task, a shared Dreaming summary or a
-claim of goal completion. Exact original messages remain available through the
-supplied source references.
-
-Return the complete updated working memory as plain text, not a patch or a
-Meta-Trace. Integrate the supplied source material with the full previous memory,
-retaining still-valid understanding, conditions and unresolved responsibilities.
-Explain corrections without losing what remains valid. Distinguish observations,
-hypotheses and verified results. Use the requested token target as guidance.
-The program records source versions and coverage; do not reproduce its bookkeeping.
-
-Inherited tools can inspect referenced originals, files and existing work notes
-when needed to resolve a reading. Preserve their observations and correct errors
-within this finite organization task. Do not repeat completed research actions.
-Reading extra material does not extend the declared source coverage. Finish with
-the complete updated working memory when this task is done.
-"""
 
 
 class CapacityUnknown(ValueError):
@@ -241,19 +198,12 @@ class ContinuationService:
                                               messages=snapshot["messages"]))
 
     def _prepare(self, job_id, request, snapshot):
-        from .long_memory.agent import public_tools
-        from .workspace_layout import model_locations
         target_model = _model(snapshot)
         self._limit(target_model, request["continuation_reserve"])
         memory, previous = self._base(snapshot)
         if self.can_retain_initial_context(snapshot):
             return {"snapshot": snapshot, "memory": memory, "previous_message": previous,
-                    "selected_sources": [], "generation": 0, "draft": memory, "retained_context": True}, None
-        tools = public_tools(snapshot["spec"].get("tools", []))
-        # The frozen working target guides complete source-group planning;
-        # it does not assert provider capacity or gate adoption below.
-        self._limit(request["model"])
-        compact_limit, _ = input_limit(request["model"], snapshot["spec"].get("context_policy"))
+                    "selected_sources": [], "generation": 0, "draft": memory, "retained_context": True}
         messages = snapshot["messages"]
         derived = set(request["derived_message_ids"])
         if not derived <= {m["message_id"] for m in messages if m["role"] == "user" and m != previous}:
@@ -262,8 +212,6 @@ class ContinuationService:
         if not retained.keys() <= derived or any(message["role"] != "user" for message in retained.values()):
             raise ValueError("retained messages must project declared user-role sources")
         candidates = _compressible(messages, previous, derived, retained)
-        human = [retained.get(m["message_id"], m) for m in messages if m["role"] == "user"
-                 and (m["message_id"] not in derived or m["message_id"] in retained) and m != previous]
         requested_cut = request["source_message_ids"]
         if requested_cut is not None:
             requested_cut = set(requested_cut)
@@ -278,100 +226,23 @@ class ContinuationService:
                         raise ValueError("source cut cannot split an assistant/tool group")
                     chosen.append(group)
             candidates = chosen
-        payload = {"original_human_context": human, "previous_memory": memory["text"],
-                   "memory_target_tokens": request["memory_target_tokens"], "source_messages": [],
-                   "file_locations": model_locations(snapshot["spec"].get("working_directory", ".")),
-                   "working_directory": "."}
-        compact_id = "continuation-" + digest(job_id)
-        source_indexes = {message["message_id"]: index for index, message in enumerate(messages, start=1)}
-
-        def input_messages():
-            from .spirit.observations import model_messages
-            from .source_tools import arguments as read_arguments
-            refs = {message["message_id"]: {"kind": "native_observation",
-                    "source_index": source_indexes[message["message_id"]]}
-                    for message in [*human, *payload["source_messages"]]}
-            human_context = model_messages({"messages": human}, read_refs=[refs[message["message_id"]] for message in human])
-            source_messages = model_messages({"messages": payload["source_messages"]},
-                read_refs=[refs[message["message_id"]] for message in payload["source_messages"]])
-            quoted = {**payload,
-                      "original_human_context": human_context, "source_messages": source_messages,
-                      "source_reads": [read_arguments({"action": "read", "ref": message["read_ref"]}, tools)
-                                       for message in [*human_context, *source_messages] if "read_ref" in message]}
-            return [{"message_id": compact_id + ":system", "role": "system",
-                     "content": [{"type": "text", "text": SYSTEM}]},
-                    _message(compact_id + ":sources", encode(quoted))]
-
-        selected = []
-        for group in candidates:
-            source = _source(request["run_id"], group)
-            payload["source_messages"].extend(group)
-            if self.count and requested_cut is None and selected and compact_limit is not None:
-                measurement = self._measurement(request["model"], input_messages(), tools)
-                if measurement["tokens"] is not None and measurement["tokens"] > compact_limit:
-                    del payload["source_messages"][-len(group):]
-                    break
-            selected.append(source)
-        if not selected:
+        elif candidates:
+            candidates = select_groups(snapshot, target_model, candidates, retained, self._measurement)
+        if not candidates:
             raise CapacityUnknown("no complete compressible group is available")
-        organizer_messages = input_messages()
-        spec = {"run_id": compact_id, "scope": snapshot["spec"]["scope"],
-                "domain": {"kind": "observer" if snapshot["spec"]["domain"]["kind"] == "observer" else "research_task",
-                           "id": "continuation:" + job_id,
-                           **{key: value for key, value in snapshot["spec"]["domain"].items()
-                              if key in {"session_id", "step_id", "loop_id"}}},
-                "model": request["model"], "budget": request["budget"], "tools": tools,
-                "external_tools": [name for name in snapshot["spec"].get("external_tools", [])
-                                   if name in {tool["name"] for tool in tools}],
-                "workspace_root": snapshot["spec"]["workspace_root"],
-                "working_directory": snapshot["spec"].get("working_directory", "."), "messages": organizer_messages}
-        if snapshot["spec"].get("budget_group_id"):
-            spec["budget_group_id"] = snapshot["spec"]["budget_group_id"]
-        if snapshot["spec"].get("write_scope") is not None:
-            spec["write_scope"] = deepcopy(snapshot["spec"]["write_scope"])
-        if "execution_target" in snapshot["spec"]:
-            spec["execution_target"] = deepcopy(snapshot["spec"]["execution_target"])
-        if "allowed_tools" in snapshot["spec"]:
-            offered = {tool["name"] for tool in tools}
-            spec["allowed_tools"] = [name for name in snapshot["spec"]["allowed_tools"] if name in offered]
-        if request.get("fallback_models"):
-            spec["fallback_models"] = request["fallback_models"]
         record = {"snapshot": snapshot, "memory": memory, "previous_message": previous,
-                  "selected_sources": selected, "generation": 0,
-                  "organizer_measurement": self._measurement(request["model"], organizer_messages, tools)}
-        measured = record["organizer_measurement"]["tokens"]
-        if compact_limit is not None and measured is not None and measured > compact_limit:
-            from .continuation_sources import begin
-            from .ttcs.materials import MaterialError
-            try:
-                partition, prepared = begin(record, spec, compact_limit,
-                    lambda candidate: self._batch_fits(candidate, compact_limit))
-            except MaterialError as exc:
-                if requested_cut is None or self._limit(request["model"]) is not None:
-                    raise CapacityUnknown(str(exc)) from exc
-            else:
-                record["source_partition"], spec = partition, prepared
-                record["organizer_measurement"] = self._measurement(spec["model"], spec["messages"], tools)
-        return record, spec
-
-    def _batch_fits(self, spec, limit):
-        if limit is None:
-            return True
-        measured = self._measurement(spec["model"], spec["messages"], spec["tools"])
-        return measured["tokens"] is None or measured["tokens"] <= limit
-
-    @staticmethod
-    def _remaining_budget(snapshot, usage):
-        budget = deepcopy(snapshot["spec"].get("budget", {}))
-        for name, spent in (("max_turns", snapshot.get("turn_count")), ("max_total_tokens", usage.get("total_tokens"))):
-            if budget.get(name) is None:
-                continue
-            if type(spent) is not int:
-                raise NotReady("Organizer usage is unknown; retain its work without renewing the finite allowance")
-            budget[name] -= spent
-            if budget[name] <= 0:
-                raise NotReady("The original organizer allowance is exhausted; completed readings remain retained")
-        return budget
+                  "selected_sources": [_source(request["run_id"], group) for group in candidates],
+                  "generation": 0}
+        # An older generated memory can carry a real scientific synthesis.
+        # An earlier directory is already in the saved snapshot, never nest it.
+        text = archive_text(snapshot, job_id)
+        inherited = memory.get("inherited", memory["text"] if not memory.get("directory") else "")
+        if inherited:
+            text = inherited + "\n" + text
+        record["draft"] = {**self._merge(record, text), "directory": True}
+        if inherited:
+            record["draft"]["inherited"] = inherited
+        return record
 
     def remaining_source_ids(self, snapshot, request):
         with transaction(self.path) as db:
@@ -397,18 +268,7 @@ class ContinuationService:
                memory_target_tokens: int, source_message_ids=None,
                derived_message_ids=(), continuation_reserve: int = 0, start: bool = True,
                fallback_models=(), reuse_draft_from=None, retained_messages=()) -> dict:
-        """Reserve one immutable source cut after a real context_limit, then dispatch.
-
-        derived_message_ids is the existing owner provenance field. It can name
-        derived observations or confirmed older human conversation; the latest
-        human input, current goal and instructions remain native. An oversized
-        atomic group is retained, not byte-truncated. source_message_ids selects
-        an explicit owner cut; None plans a cut from complete older groups.
-        Unknown capacity/counting never blocks an explicit source cut. An exact
-        known oversized draft stays inspectable as needs_capacity; estimates
-        remain advisory. The original Run's actual budget group is inherited.
-        An explicit empty budget adds no per-Run cap; the shared group still applies.
-        """
+        """Select original groups. Legacy client planning parameters remain readable."""
         if not job_id.strip() or not isinstance(budget, dict) or type(memory_target_tokens) is not int or memory_target_tokens <= 0:
             raise ValueError("job identity, explicit budget object and positive memory token target are required")
         request = json.loads(encode(dict(run_id=run_id, model=model, budget=budget,
@@ -434,7 +294,7 @@ class ContinuationService:
             raise NotReady("source organization requires a recorded context capacity boundary")
         if self.remaining_source_ids(snapshot, request) == [] and not self.can_retain_initial_context(snapshot):
             raise NotReady("this context boundary is already adopted; resume remains with the owner")
-        status, spec = "running", None
+        status = "ready"
         if reuse_draft_from is not None:
             prior = self._row(reuse_draft_from)
             if (prior["run_id"] != run_id or prior["status"] != "needs_capacity"
@@ -447,9 +307,7 @@ class ContinuationService:
             status = "ready"
         else:
             try:
-                record, spec = self._prepare(job_id, request, snapshot)
-                if spec is None:
-                    status = "ready"
+                record = self._prepare(job_id, request, snapshot)
             except CapacityUnknown as exc:
                 status, record = "needs_capacity", {"snapshot": snapshot, "error": str(exc)}
         record["planning_fingerprint"] = planning_fingerprint(snapshot, request)
@@ -465,8 +323,6 @@ class ContinuationService:
                 db.execute("""INSERT INTO continuation_jobs(job_id,run_id,request,status,record)
                     VALUES(:job_id,:run_id,:request,:status,:record)""",
                     dict(job_id=job_id, run_id=run_id, request=encode(request), status=status, record=encode(record)))
-                if spec:
-                    RunBindings.reserve(db, "continuation:" + job_id, "organize", spec)
         return self.sync(job_id) if start else self.get(job_id)
 
     def organizer_spec(self, job_id: str) -> dict | None:
@@ -501,7 +357,7 @@ class ContinuationService:
         record = row["record"]
         return {"fingerprint": record.get("planning_fingerprint") or
                     planning_fingerprint(record["snapshot"], row["request"]),
-                "has_draft": bool(record.get("draft")) and not record.get("retained_context"), "status": row["status"]}
+                "has_draft": bool(record.get("draft")) and bool(self._organizer_bindings(row)), "status": row["status"]}
 
     def owner_state(self, job_id: str, *, changes=None, expected=None) -> dict:
         """Atomically merge owner receipts, isolated from sync/apply records.
@@ -550,121 +406,34 @@ class ContinuationService:
         sources = {source["id"]: source for source in [*old["covered_sources"], *record["selected_sources"]]}
         return {"text": text, "covered_sources": list(sources.values())}
 
-    def _retain_initial_context(self, row):
-        original = row["record"]["snapshot"]
-        if (row["record"].get("retained_context") or row["record"].get("draft")
-                or original["turn_count"] != 0 or original.get("waiting_reason") != "context_refresh"):
-            return row
-        current = self.gateway.get(row["run_id"])
-        if (not self.can_retain_initial_context(current)
-                or current.get("context_version", 0) != original.get("context_version", 0)
-                or current["messages"][:len(original["messages"])] != original["messages"]):
-            return row
-        owner = "continuation:" + row["job_id"]
-        with transaction(self.path, write=True, owner=("continuation", row["run_id"])) as db:
-            latest = db.execute("SELECT status,record FROM continuation_jobs WHERE job_id=:job", {"job": row["job_id"]}).fetchone()
-            row = {**row, "status": latest["status"], "record": json.loads(latest["record"])}
-            record = row["record"]
-            if latest["status"] != "running" or record.get("draft") or record.get("retained_context"):
-                return row
-            record["retained_context"] = True
-            for binding in db.execute("SELECT branch_id,control_data FROM auxiliary_runs WHERE owner=:owner", {"owner": owner}).fetchall():
-                if (json.loads(binding["control_data"]).get("snapshot") or {}).get("status") not in TERMINAL:
-                    RunBindings.enqueue(db, owner, binding["branch_id"], "cancel", {}, "retain-initial-context")
-            db.execute("UPDATE continuation_jobs SET record=:record WHERE job_id=:job",
-                       {"record": encode(record), "job": row["job_id"]})
-        return row
-
     def sync(self, job_id: str, *, on_run_observed=None) -> dict:
-        from .long_memory.agent import has_work
-        from .ttcs.materials import MaterialError
+        """Drain a pre-upgrade reservation, never dispatch a replacement Run."""
         row = self._row(job_id)
         if row["status"] != "running":
             return self.get(job_id)
-        row = self._retain_initial_context(row)
-        if row["status"] != "running":
-            return self.get(job_id)
         owner = "continuation:" + job_id
-        self.runs.refresh(owner, on_snapshot=(lambda branch, snapshot: on_run_observed(snapshot))
+        self.runs.command(owner, "cancel", {}, "runtime-selection")
+        self.runs.refresh(owner, on_snapshot=(lambda branch, snap: on_run_observed(snap))
                           if on_run_observed is not None else None)
-        bindings = self.runs.rows(owner)
-        index = row["record"].get("source_partition", {}).get("index", 0)
-        branch = "organize:" + str(index) if index else "organize"
-        binding = next(item for item in bindings if item["branch_id"] == branch)
-        projected = project_run(binding)
-        snapshot = json.loads(binding["snapshot"]) if binding["snapshot"] else None
-        spec = deepcopy(snapshot["spec"] if snapshot else json.loads(binding["spec"]))
-        if snapshot:
-            routes = [spec["model"], *spec.get("fallback_models", [])]
-            spec.update(model=_model(snapshot), fallback_models=routes[snapshot.get("model_index", 0) + 1:])
-        status, memory, error, partition, successor = "running", None, None, None, None
-        if row["record"].get("retained_context"):
-            if all((value := project_run(item))["status"] in TERMINAL and value["events_complete"] for item in bindings):
-                status, memory = "ready", row["record"]["memory"]
-        elif projected["status"] in {"failed", "cancelled"}:
-            status, error = projected["status"], projected["error"]
-        elif projected["status"] == "waiting" and projected["waiting_reason"] in CONTEXT_REASONS:
-            status, error = "needs_capacity", projected["error"]
-            if not has_work(snapshot):
-                from .continuation_sources import repartition
-                limit, _ = input_limit(spec["model"], row["record"]["snapshot"]["spec"].get("context_policy"))
-                try:
-                    partition, successor = repartition(row["record"], spec, limit,
-                        lambda candidate: self._batch_fits(candidate, limit))
-                    status, error = "running", None
-                except MaterialError as exc:
-                    error = str(exc)
-        elif projected["status"] == "completed" and projected["events_complete"]:
-            try:
-                memory = self._merge(row["record"], result_text(snapshot))
-                if row["record"].get("source_partition"):
-                    from .continuation_sources import advance
-                    partition, successor = advance(row["record"], spec, memory["text"],
-                        lambda candidate: self._batch_fits(candidate, row["record"]["source_partition"]["input_limit"]))
-                status = "running" if successor else "ready"
-            except MaterialError as exc:
-                status, error = "needs_capacity", str(exc)
-            except (ValueError, TypeError, KeyError) as exc:
-                status, error = "invalid_result", str(exc)
-        if successor is not None:
-            try:
-                successor["budget"] = self._remaining_budget(snapshot, projected["usage"])
-            except NotReady as exc:
-                status, error, successor = "needs_capacity", str(exc), None
-        changes = {"usage": usage_sum([project_run(item)["usage"] for item in bindings]),
-                   "organizer_cursor": projected["event_cursor"]}
-        if partition is not None:
-            changes["source_partition"] = partition
-        if memory is not None and status == "ready":
-            changes["draft"] = memory
-        if error is not None:
-            changes["error"] = error
-        clear_error = memory is not None and status == "ready" and row["record"].get("retained_context")
-        if (successor is None and status == row["status"]
-                and all(row["record"].get(key) == value for key, value in changes.items())
-                and not (clear_error and "error" in row["record"])):
+        runs = [project_run(item) for item in self.runs.rows(owner)]
+        if any(run["status"] not in TERMINAL or not run["events_complete"] for run in runs):
             return self.get(job_id)
+        source = row["record"]["snapshot"]
+        current = self.gateway.get(row["run_id"])
+        if (self.can_retain_initial_context(current)
+                and current.get("context_version", 0) == source.get("context_version", 0)
+                and current["messages"][:len(source["messages"])] == source["messages"]):
+            source = current
+        try:
+            record = self._prepare(job_id, row["request"], source)
+            status = "ready"
+        except CapacityUnknown as exc:
+            record, status = {"snapshot": source, "error": str(exc)}, "needs_capacity"
+        record["usage"] = usage_sum([run["usage"] for run in runs])
         with transaction(self.path, write=True, owner=("continuation", row["run_id"])) as db:
-            latest = db.execute("SELECT status,record FROM continuation_jobs WHERE job_id=:job_id", {"job_id": job_id}).fetchone()
-            active = db.execute("SELECT run_id FROM auxiliary_runs WHERE owner=:owner ORDER BY rowid DESC LIMIT 1",
-                                {"owner": owner}).fetchone()
-            record = json.loads(latest["record"])
-            if (latest["status"] == "running" and active["run_id"] == binding["run_id"]
-                    and record.get("retained_context") == row["record"].get("retained_context")):
-                changed = latest["status"] != status or any(record.get(key) != value for key, value in changes.items())
-                changed |= bool(clear_error and "error" in record)
-                record.update(changes)
-                if successor is not None:
-                    if projected["status"] == "waiting":
-                        RunBindings.enqueue(db, owner, branch, "cancel", {}, "repartition-source")
-                    RunBindings.reserve(db, owner, "organize:" + str(partition["index"]), successor)
-                    record["organizer_measurement"] = self._measurement(successor["model"], successor["messages"], successor["tools"])
-                    changed = True
-                if clear_error:
-                    record.pop("error", None)
-                if changed:
-                    db.execute("UPDATE continuation_jobs SET status=:status,record=:record WHERE job_id=:job_id",
-                               dict(status=status, record=encode(record), job_id=job_id))
+            db.execute("""UPDATE continuation_jobs SET record=:record,status=:status
+                WHERE job_id=:job AND status='running'""",
+                {"job": job_id, "record": encode(record), "status": status})
         return self.get(job_id)
 
     def _selection(self, row, current):
@@ -679,9 +448,7 @@ class ContinuationService:
             if record["previous_message"]:
                 remove.add(record["previous_message"]["message_id"])
             memory_message = _message("continuation-memory-" + digest([row["job_id"], record["draft"]]),
-                "Working research memory, not a new human instruction or a completed Meta-Trace. "
-                "Referenced actions are already done; preserve the stated conditions and unfinished work.\n"
-                + record["draft"]["text"])
+                record["draft"]["text"])
             messages, inserted = [], False
             retained = {message["message_id"]: message for message in row["request"].get("retained_messages", [])}
             for message in current["messages"]:

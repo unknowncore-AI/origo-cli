@@ -10,17 +10,20 @@ from aros_research.context.capacity import input_limit, output_limit, output_res
 from aros_research.context.compiler import text_message
 from aros_research.continuation import ContinuationService
 from aros_research.core import allowance, models
+from aros_research.core.context_policy import working_target
 from aros_research.core.dispatch import dispatch, register_related_run
 from aros_research.core.service import decoded
 from aros_research.core.store import encode, identity, now
+from aros_research.human_identity import attributed
 from aros_research.storage.sql import json_bool
+from aros_research.support_parent import SPIRIT_MEMORY_ACTORS
 from aros_research.ttcs import Conflict, NotReady
 from .observations import SCHEMA as OBSERVATIONS_SCHEMA, model_asset, model_messages, project
 
 SCHEMA = "session-spirit-memory.v1"
 SOURCE_KIND = "session_spirit_memory"
-ACTOR = "Memory/Spirit"
-DEFAULT_TARGET_TOKENS = 3000
+ACTOR = "SessionSpirit"
+DEFAULT_TARGET_TOKENS = 16_000
 EVENT_KINDS = ("message", "step_committed", "goal_revised", "decision_requested",
                "decision_resolved", "decision_withdrawn", "instructions_revised", "mode_revised", "run_consumed")
 KINDS_SQL = ",".join(":kind" + str(index) for index in range(len(EVENT_KINDS)))
@@ -59,7 +62,9 @@ def _previous_content(previous):
 
 
 def _goal_content(goals):
-    return [{key: deepcopy(goal[key]) for key in ("goal", "reason") if key in goal} for goal in goals]
+    # Intervening revisions remain in the frozen sources, outside the active goals.
+    active = goals if len(goals) < 3 else (goals[0], goals[-1])
+    return [{key: goal[key] for key in ("goal", "reason") if key in goal} for goal in active]
 
 
 def _core_memory_content(memory):
@@ -165,6 +170,11 @@ class SpiritMemory:
                                "options", "questions", "answers")
             if kind == "decision_requested":
                 decision.update(status="pending", answer=None, answers=None, resolved_at=None)
+                if data.get("inquiry"):
+                    # A later Step may now own the wait. Preserve the original publication here.
+                    source = service.store.require("research_messages", data["message_id"])
+                    decision.update(status="open", run_id=source["source_run_id"],
+                                    tool_call_id=source["source_tool_call_id"])
             elif kind == "decision_withdrawn":
                 decision["withdrawal_reason"] = data["reason"]
             row["record"] = decision
@@ -275,6 +285,7 @@ class SpiritMemory:
         ref = {**source_ref, "view": "record", "event_seq": record["seq"]}
         value = {"kind": kind, "read_ref": ref}
         if kind == "message":
+            original = attributed(original)
             value["record"] = {key: deepcopy(original[key]) for key in ("actor", "recipient", "kind", "content") if key in original}
         elif kind == "step_committed":
             value["record"] = {key: deepcopy(original[key]) for key in ("ordinal", "role", "phase", "meta_trace")}
@@ -338,7 +349,7 @@ class SpiritMemory:
     def _input_limit(self, model):
         return ContinuationService._limit(model)
 
-    def _due(self, session_id, memory, rows, model):
+    def _due(self, rows, model, policy):
         if not rows or len(rows) == 256:
             return bool(rows)
         # A byte bound is a materialization trigger, not an invented token count.
@@ -346,12 +357,17 @@ class SpiritMemory:
         # revisions. Measure their source without freezing snapshots during discovery.
         material = [row["data"] + row["material"] if row["material"] else encode(self._record(row))
                     for row in rows]
-        if memory:
-            material.append(encode(memory["content"]))
+        # Only new material can trigger a rewrite. The previous account is
+        # included when sizing the actual input, once per consolidation.
         text = "\n".join(material)
         limit = self._input_limit(model)
-        over = self.count(text) >= limit * 3 // 4 if self.count and limit else len(text.encode("utf-8")) >= 65536
-        return over
+        target = (policy or {}).get("target_input_tokens")
+        if self.count and (target or limit):
+            # Provider headroom applies to the model's capacity, never twice
+            # to a smaller working target chosen for this Session.
+            trigger = limit * 3 // 4 if limit else target
+            return self.count(text) >= min(trigger, target or trigger)
+        return len(text.encode("utf-8")) >= 65536
 
     def due_sessions(self, *, cache=None):
         """Accept a worker-held dict across polls; restart or omission causes cold reads.
@@ -361,7 +377,7 @@ class SpiritMemory:
         """
         rows = self.service.store.all(f"""SELECT s.id,s.created_at,
             COALESCE(m.revision,0) AS memory_revision,COALESCE(m.through_event,0) AS through_event,
-            COALESCE(c.revision,0) AS config_revision,
+            COALESCE(c.revision,0) AS config_revision,p.policy,
             CASE WHEN rs.actor IS NOT NULL THEN rs.actor ELSE 'default' END AS model_actor,
             COALESCE(rs.revision,rd.revision,0) AS model_revision,
             (SELECT MAX(e.seq) FROM research_events e WHERE e.session_id=s.id AND e.kind IN ({KINDS_SQL})
@@ -371,6 +387,7 @@ class SpiritMemory:
             LEFT JOIN research_spirit_memory m ON m.session_id=s.id AND m.revision=(
                 SELECT MAX(previous.revision) FROM research_spirit_memory previous WHERE previous.session_id=s.id)
             LEFT JOIN research_spirit_memory_config c ON c.session_id=s.id
+            LEFT JOIN research_context_policies p ON p.session_id=s.id
             LEFT JOIN research_role_models rs ON rs.session_id=s.id AND rs.actor='SessionSpirit'
                 AND NOT COALESCE({json_bool(self.service.db.dialect, 'rs.config', 'inherit')}, FALSE)
             LEFT JOIN research_role_models rd ON rd.session_id=s.id AND rd.actor='default'
@@ -388,16 +405,16 @@ class SpiritMemory:
             key = (target, row["id"])
             observed.add(key)
             stamp = (row["created_at"], row["source_seq"], row["memory_revision"], row["through_event"],
-                     row["model_actor"], row["model_revision"], row["config_revision"], self.count)
+                     row["model_actor"], row["model_revision"], row["config_revision"], row["policy"], self.count)
             previous = cache.get(key) if cache is not None else None
             if previous is not None and previous[0] == stamp:
                 if previous[1]:
                     result.append(row["id"])
                 continue
-            memory = latest(self.service, row["id"])
-            events = self._events(row["id"], (memory or {}).get("through_event") or 0)
+            events = self._events(row["id"], row["through_event"])
             model, _ = models.resolve(self.service, row["id"], ACTOR)
-            due = self._due(row["id"], memory, events, model)
+            policy = json.loads(row["policy"]) if row["policy"] is not None else working_target(model)
+            due = self._due(events, model, policy)
             if cache is not None:
                 cache[key] = (stamp, due)
             if due:
@@ -551,7 +568,8 @@ class SpiritMemory:
             base_revision, after = (memory or {}).get("revision", 0), (memory or {}).get("through_event") or 0
             events = self._events(session_id, after)
             model, fallbacks = inputs["model"], inputs["fallback_models"]
-            if not events or (not force and not self._due(session_id, memory, events, model)):
+            policy = inputs["context"]["context_policy"]
+            if not events or (not force and not self._due(events, model, policy)):
                 return {"inputs": inputs}
             job_id, run_id = identity("spirit_memory"), identity("run")
             snapshots = {}
@@ -563,7 +581,6 @@ class SpiritMemory:
             from aros_research.workspace_layout import model_location
             capabilities = execution(service, session)
             directory = capabilities["working_directory"]
-            policy = inputs["context"]["context_policy"]
             self._input_limit(model)
             limit, reserved = input_limit(model, policy)
             output = output_limit(model)
@@ -664,7 +681,7 @@ class SpiritMemory:
                     "checkpoint": checkpoint, "checkpoint_json": encode(checkpoint)}
 
     def _run_control(self, run_id):
-        row = self.service.store.one("""SELECT session_id,actor,status,control_data,
+        row = self.service.store.one("""SELECT session_id,kind,actor,status,control_data,
             snapshot IS NOT NULL AS observed FROM research_runs WHERE id=:run""", {"run": run_id})
         if row is None:
             raise KeyError(run_id)
@@ -699,15 +716,17 @@ class SpiritMemory:
         service = self.service
         native = self._run_control(run_id)
         spec = native["control_data"]["spec"]
-        if native["actor"] != ACTOR or spec["domain"]["kind"] != "research_task":
+        if (native["kind"] != "auxiliary" or native["actor"] not in SPIRIT_MEMORY_ACTORS
+                or spec["domain"]["kind"] != "research_task"):
             raise KeyError(run_id)
         job = decoded(service.store.require("research_spirit_memory_jobs", spec["domain"]["id"]), "request")
         if job["session_id"] != native["session_id"]:
             raise KeyError(run_id)
         domain_id = json_text(service.db.dialect, "control_data", "spec", "domain", "id")
         attempts = service.store.all(f"""SELECT id FROM research_runs
-            WHERE session_id=:session AND actor=:actor AND {domain_id}=:job ORDER BY created_at,id""",
-            {"session": job["session_id"], "actor": ACTOR, "job": job["id"]})
+            WHERE session_id=:session AND kind='auxiliary' AND actor IN ('SessionSpirit','Memory/Spirit')
+            AND {domain_id}=:job ORDER BY created_at,id""",
+            {"session": job["session_id"], "job": job["id"]})
         return {"owner": "spirit_memory", "job_id": job["id"], "session_id": job["session_id"], "batch_id": None,
                 "scope": spec["scope"],
                 "domain": deepcopy(spec["domain"]), "parent": job["request"].get("parent"),
@@ -920,7 +939,7 @@ class SpiritMemory:
                     {"id": job_id})
             return self.get(job_id)
         snapshot = service.gateway.get(row["run_id"])
-        service.observe_related_run(snapshot, actor=ACTOR)
+        service.observe_related_run(snapshot, actor=run["actor"])
         if on_run_observed is not None:
             on_run_observed(snapshot)
         if snapshot["status"] not in {"completed", "failed", "cancelled"}:

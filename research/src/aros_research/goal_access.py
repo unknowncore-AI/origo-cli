@@ -47,7 +47,7 @@ def goal_arguments(arguments):
     if missing:
         raise ValueError("Missing goal update fields: " + ", ".join(missing)
             + ". Supply goal as the complete Session goal, reason for the change, and "
-              "expected_revision from session(action='read').goal_revision. task is for a new Agent Loop.")
+              "expected_revision from session(action='read').goal_revision.")
     goal = nonempty(arguments["goal"], "goal")
     reason = nonempty(arguments["reason"], "reason")
     revision = arguments["expected_revision"]
@@ -62,7 +62,7 @@ def revise(service, session_id, arguments, *, actor, run_id, tool_call_id):
     goal, reason, revision = goal_arguments(arguments)
     source = human_source(service, session_id, arguments, goal_revision=revision)
     service.revise_goal(session_id, goal, reason=reason,
-        expected_revision=revision, source_message_id=source,
+        expected_revision=revision, source_message_id=source, author=actor,
         command_id=f"goal-tool:{run_id}:{tool_call_id}")
     result = service.store.one("SELECT * FROM research_goals WHERE session_id=:session AND revision=:revision",
                                {"session": session_id, "revision": revision + 1})

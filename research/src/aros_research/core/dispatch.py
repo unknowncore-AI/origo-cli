@@ -61,7 +61,7 @@ def prepare_run(service, session, *, actor, kind, messages, step=None, parent=No
         spec["model"] = model
         spec["fallback_models"] = fallbacks
         from .context_policy import configuration
-        spec["context_policy"] = configuration(service, session["id"])["context_policy"]
+        spec["context_policy"] = configuration(service, session["id"], model=model)["context_policy"]
     elif parent:
         if parent_spec is None:
             source = decoded(service.store.require("research_runs", parent), "spec", "snapshot")
@@ -147,11 +147,9 @@ def admit_step(service, session_id, *, execution_allowed=None):
                     phase=source_loop["next_phase"], step_index=len(source["steps"]) + 1, shared_snapshot=shared)
                 review = shared["completion_review"]
                 if review:
-                    task = review.get("task")
-                    if task or not review.get("routing"):
+                    if not review.get("routing"):
                         messages.append(text_message("spirit-completion:" + review["run_id"], "user",
-                            "SessionSpirit's next research responsibility (supersedes the previous Core proposal):\n" +
-                            (task or encode(review.get("completion_reason")))))
+                            "SessionSpirit's review:\n" + encode(review.get("completion_reason"))))
                     from aros_research.context.compiler import digest
                     checkpoint.update(messages=deepcopy(messages), content_sha256=digest(messages), completion_review=review)
                 prepared = context_source, messages, checkpoint
@@ -254,13 +252,17 @@ def admit_step(service, session_id, *, execution_allowed=None):
 
 def admission_blocked(service, session_id):
     from aros_research.spirit.boundary import waiting as spirit_waiting
+    from aros_research.storage.sql import json_text
+    plan_kind = json_text(service.db.dialect, "q.plan", "kind")
     session = service.store.require("research_sessions", session_id)
     return (session["paused"] or session["cancelled"] or service._pending_decisions(session_id)
             or spirit_waiting(service, session_id)
             or service.store.one("""SELECT b.id FROM research_branches b JOIN research_runs r ON r.id=b.source_run_id
-                WHERE b.session_id=:session AND b.status!='merged' AND r.kind='core' LIMIT 1""", {"session": session_id})
-            or service.store.one("""SELECT q.message_id FROM research_replies q LEFT JOIN research_runs r ON r.id=q.run_id
-                WHERE q.session_id=:session AND (q.state='pending' OR (q.state='awaiting' AND r.kind='branch' AND r.step_id IS NOT NULL)) LIMIT 1""", {"session": session_id}))
+                WHERE b.session_id=:session AND b.owns_pause=1 AND b.status!='merged' AND r.kind='core' LIMIT 1""",
+                {"session": session_id})
+            or service.store.one(f"""SELECT q.message_id FROM research_replies q
+                WHERE q.session_id=:session AND q.state='pending' AND COALESCE({plan_kind},'')!='branch' LIMIT 1""",
+                {"session": session_id}))
 
 
 def normalized_usage(snapshot):
@@ -392,7 +394,7 @@ def dispatch(service, session_id, *, command_ids=None):
         owner = ("run", command["run_id"]) if command["run_id"] else (command["operation"], payload.get("target"))
         if owner in blocked:
             continue
-        # A branch creation depends on its Main's pause, not on unrelated Runs.
+        # Only a branch holding its Main's pause depends on that control.
         # The branch keeps this identity even when its response Run is replaced.
         if command["operation"] == "create" and service.store.one("""SELECT b.id
                 FROM research_branches b JOIN research_outbox o ON o.command_id='branch-pause:' || b.id
@@ -618,7 +620,7 @@ def branch_resume_allowed(service, command, payload):
     session = service.store.require("research_sessions", command["session_id"])
     blocked = (session["paused"] or session["cancelled"]
                or control_epoch(service, session["id"]) != payload["control_epoch"]
-               or service.store.one("SELECT id FROM research_branches WHERE source_run_id=:run AND status!='merged' LIMIT 1", {"run": command["run_id"]}))
+               or service.store.one("SELECT id FROM research_branches WHERE source_run_id=:run AND owns_pause=1 AND status!='merged' LIMIT 1", {"run": command["run_id"]}))
     if blocked:
         with service.store.transaction(command["session_id"]):
             service.db.execute("UPDATE research_outbox SET state='superseded' WHERE command_id=:id", {"id": command["command_id"]})
@@ -755,18 +757,19 @@ def _consume(service, run_id, *, retry_step_id=None):
                     return
             service.db.execute("UPDATE research_branches SET status=:status WHERE run_id=:run", {"status": run["status"], "run": run_id})
         elif run["kind"] == "spirit":
-            from aros_research.spirit.boundary import _review, consume_review, handoff_response
-            if (_review(service, run["id"]) or {}).get("routing"):
+            from aros_research.spirit.boundary import consume_review, handoff_response
+            routing = review and review.get("routing")
+            if routing:
                 obj = handoff_response(obj)
             if not consume_review(service, run, obj, response_error=response_error):
                 return
             if run["status"] == "completed" and response_error is not None:
                 # Terminal review already owns its one bounded correction chain.
-                if not _review(service, run["id"]):
+                if not review:
                     from aros_research.spirit.response_recovery import recover
                     if not recover(service, run, response_error):
                         return
-            elif run["status"] == "completed":
+            elif run["status"] == "completed" and not routing:
                 from aros_research.spirit.publication import publish_result
                 publish_result(service, run, obj, fallback=output)
         else:

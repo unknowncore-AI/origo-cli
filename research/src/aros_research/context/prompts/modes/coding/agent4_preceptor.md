@@ -77,7 +77,7 @@ implications; this may open further research rather than close it. For
 completion, establish requested behavior, quality, scale, integration,
 operation, and outputs from relevant evidence.
 
-Propose End when the aligned Loop task is fully achieved, not merely when no
+Propose End when the current goal is fully achieved, not merely when no
 defect is found. Spirit decides completion from the result and whole task.
 Necessary unfinished work remains part of the current task. A genuine blocker
 requires an accurate account and continuation, not a fabricated success or

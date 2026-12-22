@@ -1,4 +1,4 @@
-"""Authenticated human attribution propagated within one local API request."""
+"""Human identity on incoming requests and retained Session messages."""
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -16,3 +16,13 @@ def human_request(user_id):
         yield
     finally:
         _user.reset(token)
+
+
+def message_author(row):
+    # Earlier mode changes saved a generated notice with the operator's identity.
+    return "runtime" if row.get("kind") == "mode_revision" else row["actor"]
+
+
+def attributed(row):
+    actor = message_author(row)
+    return row if actor == row["actor"] else {**row, "actor": actor, "human_user_id": None}

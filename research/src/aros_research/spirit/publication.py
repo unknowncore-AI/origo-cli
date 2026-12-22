@@ -13,6 +13,17 @@ def is_response(record):
     return is_meta_trace(record) or isinstance(method, str) and method in RESPONSE_METHODS
 
 
+def _recent_communication(service, run, content):
+    from aros_research.core.store import encode
+
+    return service.store.one(
+        "SELECT prior.id FROM research_messages prior WHERE prior.session_id=:session AND prior.source_run_id=:run "
+        "AND prior.actor=:actor AND prior.kind='communication' AND prior.content=:content "
+        "AND NOT EXISTS (SELECT 1 FROM research_messages human WHERE human.session_id=:session "
+        "AND human.actor='human' AND human.seq>prior.seq) ORDER BY prior.seq DESC LIMIT 1",
+        {"session": run["session_id"], "run": run["id"], "actor": run["actor"], "content": encode(content)})
+
+
 def publish_active(service, run, tool_call_id, text):
     from aros_research.core.service import decoded, nonempty
 
@@ -30,14 +41,8 @@ def publish_active(service, run, tool_call_id, text):
         if saved:
             mid = saved["id"]
         else:
-            from aros_research.core.store import encode
             content = [{"type": "text", "text": text}]
-            repeated = service.store.one(
-                "SELECT prior.id FROM research_messages prior WHERE prior.session_id=:session AND prior.source_run_id=:run "
-                "AND prior.actor=:actor AND prior.kind='communication' AND prior.content=:content "
-                "AND NOT EXISTS (SELECT 1 FROM research_messages human WHERE human.session_id=:session "
-                "AND human.actor='human' AND human.seq>prior.seq) ORDER BY prior.seq DESC LIMIT 1",
-                {"session": session_id, "run": run_id, "actor": actor, "content": encode(content)})
+            repeated = _recent_communication(service, run, content)
             if repeated:
                 mid = repeated["id"]
             else:
@@ -82,10 +87,12 @@ def _step_sources(service, run):
 
 
 def _published(service, run, message_id, *, include_recovery=False):
+    from aros_research.core import active_numbers
+    message_id = active_numbers.message_id(service, run["session_id"], message_id)
     if not isinstance(message_id, str) or not message_id:
         return None
     message = service.store.one("SELECT * FROM research_messages WHERE id=:id", {"id": message_id})
-    if (not message or message["session_id"] != run["session_id"] or message["kind"] != "communication"):
+    if (not message or message["session_id"] != run["session_id"] or message["kind"] not in ("communication", "decision_request")):
         return None
     owners = [run, *_step_sources(service, run)]
     if include_recovery:
@@ -119,6 +126,21 @@ def _deliver_spirit(service, run, message_id, *, reuse=False):
         "result": snapshot.get("result")})
 
 
+def publish_handoff(service, run, record, *, final):
+    """Route privately. Keep deliveries and replies explicitly assigned to this Run."""
+    text = record.get("message")
+    if text and (final or service.store.one(
+            "SELECT message_id FROM research_replies WHERE run_id=:run AND state='awaiting' LIMIT 1",
+            {"run": run["id"]})):
+        prior = _recent_communication(service, run, [{"type": "text", "text": text}])
+        if not prior:
+            return publish_result(service, run, record)
+        record = {**record, "published_message_id": prior["id"]}
+    if record.get("artifacts"):
+        # A saved handoff can attach files to an existing publication.
+        return publish_result(service, run, {**record, "message": ""})
+
+
 def publish_result(service, run, record, *, fallback="", kind="response", outputs=None):
     """Return (message_id, created); a reference never discards new authored text."""
     from aros_research.outputs import associate, authored, reuse_association
@@ -130,6 +152,8 @@ def publish_result(service, run, record, *, fallback="", kind="response", output
     published = (_published(service, run, reference,
                             include_recovery=record.get("Method") == "Spirit-Response")
                  if reference is not None else None)
+    if published:
+        reference = published["id"]
     text = record.get("message", "") if structured else fallback
     source = result_source(run["id"], run["snapshot"] or {})
     if published and not text and reuse_association(service, reference, outputs):

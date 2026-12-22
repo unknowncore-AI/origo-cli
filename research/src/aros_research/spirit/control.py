@@ -4,8 +4,9 @@ from __future__ import annotations
 from copy import deepcopy
 import json
 
+from aros_research.human_identity import message_author
+from aros_research.loop_compat import LOOP_STARTED_KINDS, metadata, start_fields
 from .communication import MAIN_ACTORS, tool_result
-from aros_research.loop_compat import LOOP_STARTED_KINDS, metadata
 
 
 def _current_start_basis(service, session, *, message=None, decision=None):
@@ -124,10 +125,8 @@ def _configure(service, session_id, arguments, *, actor, run_id, tool_call_id):
 def _active_loop_arguments(arguments, active):
     if arguments.get("stage") is not None and arguments["stage"] != active["stage"]:
         raise ValueError("Continuing the current Agent Loop keeps its stage; align a new stage after this Loop finishes")
-    if arguments.get("task") is not None:
-        raise ValueError("task selects a new Agent Loop; an active Loop continues its current task and human corrections")
-    if arguments.get("delivery_task") is not None:
-        raise ValueError("delivery_task records the agreed plan when research starts")
+    if any(arguments.get(key) is not None for key in ("agent", "phase")) or arguments.get("delivery"):
+        raise ValueError("Initial routing and delivery apply only to a new Agent Loop")
     if "loop_max_steps" in arguments:
         raise ValueError("Use update_budget to change an existing Agent Loop limit")
 
@@ -138,16 +137,12 @@ def _check_agreed_delivery_start(service, session_id, arguments):
     if service.store.one("""SELECT id FROM research_loops
             WHERE session_id=:session AND status='active' AND stage='delivery' LIMIT 1""",
             {"session": session_id}):
-        raise ValueError(
-            "A delivery Loop is already running with its saved task. Read the current Session before "
-            "changing that task; starting another Loop does not update the work already in progress.")
+        raise ValueError("A delivery Loop is already running. Continue it with the current goal.")
     from aros_research.core.loops import agreed_delivery_of_active_research
     if agreed_delivery_of_active_research(service, session_id):
         raise ValueError(
-            "A delivery is already recorded with the active research Loop. Its saved plan continues through "
-            "that Loop's completion handoff, subject to human controls and budgets. Continue unfinished research. "
-            "Only the Main assigned the Step handoff may return End, and only when the research task is complete. "
-            "Do not start the same delivery separately or ask for authorization again.")
+            "A delivery is already recorded with the active research Loop. "
+            "Its completion handoff will schedule that delivery once.")
 
 
 def _start_question(session):
@@ -229,6 +224,9 @@ def _handle_session(service, session_id, arguments, *, actor, run_id, tool_call_
     run = service.store.require("research_runs", run_id)
     if run["session_id"] != session_id or run["actor"] != actor:
         raise ValueError("Use the actual Run actor and Session")
+    if "decision_id" in arguments:
+        from aros_research.core.decisions import resolve_reference
+        arguments = {**arguments, "decision_id": resolve_reference(service, session_id, arguments["decision_id"])}
     action = arguments.get("action")
     operation = SESSION_OPERATIONS.get(action, {})
     required = set(operation.get("required", ()))
@@ -265,13 +263,16 @@ def _handle_session(service, session_id, arguments, *, actor, run_id, tool_call_
         independent = source is not None and source["kind"] in {"spirit", "dialogue"}
     if actor not in MAIN_ACTORS or not independent:
         raise ValueError("Only an independent Main dialogue may start or continue a Loop; a Core Step cannot start another Loop")
+    from aros_research.core.loops import start_options
+    arguments = start_fields(arguments)
+    options = start_options(arguments.get("agent"), arguments.get("phase"), arguments.get("delivery", False))
     source_message = arguments.get("source_message_id")
     decision_id = arguments.get("decision_id")
     if not source_message and not decision_id:
         source_message = _input_start_source(service, run, tool_call_id)
     if source_message:
         message = service.store.require("research_messages", source_message)
-        if message["session_id"] != session_id or message["actor"] != "human":
+        if message["session_id"] != session_id or message_author(message) != "human":
             raise ValueError("The cited instruction must be a human message in this Session")
         authorization = f"human-message:{source_message}"
     elif decision_id:
@@ -288,8 +289,8 @@ def _handle_session(service, session_id, arguments, *, actor, run_id, tool_call_
                                    {"session": session_id})
         if action == "continue_research" and active:
             _active_loop_arguments(arguments, active)
-        question, options = _start_question(service.store.require("research_sessions", session_id))
-        decision = service.request_decision(session_id, question, options,
+        question, choices = _start_question(service.store.require("research_sessions", session_id))
+        decision = service.request_decision(session_id, question, choices,
             actor=actor, run_id=run_id, tool_call_id=tool_call_id,
             command_id=f"session-decision:{run_id}:{tool_call_id}")
         return {"status": "waiting_for_human", "decision": decision}
@@ -297,12 +298,7 @@ def _handle_session(service, session_id, arguments, *, actor, run_id, tool_call_
     request = {"action": action, "mode": arguments.get("mode"), "authorization": authorization}
     if arguments.get("stage") is not None:
         request["stage"] = arguments["stage"]
-    if arguments.get("task") is not None:
-        from aros_research.core.service import nonempty
-        request["task"] = nonempty(arguments["task"], "task")
-    if arguments.get("delivery_task") is not None:
-        from aros_research.core.service import nonempty
-        request["delivery_task"] = nonempty(arguments["delivery_task"], "delivery_task")
+    request.update(options)
     if "loop_max_steps" in arguments:
         request["loop_max_steps"] = arguments["loop_max_steps"]
     with service.store.transaction(session_id, command_id=command,
@@ -338,8 +334,7 @@ def _handle_session(service, session_id, arguments, *, actor, run_id, tool_call_
         if action == "start_loop" or not active:
             limits = {"max_steps": arguments["loop_max_steps"]} if "loop_max_steps" in arguments else {}
             state = service.start_loop(session_id, mode=arguments.get("mode"), command_id=f"{command}:start",
-                                        stage=arguments.get("stage"), task=arguments.get("task"),
-                                        delivery_task=arguments.get("delivery_task"), caller_run_id=run_id,
+                                        stage=arguments.get("stage"), caller_run_id=run_id, **options,
                                         include_snapshot=False, **limits)
             loop_id = state["current_loop"]
         else:
@@ -352,6 +347,8 @@ def _handle_session(service, session_id, arguments, *, actor, run_id, tool_call_
         result = {"status": "recorded", "loop_id": loop_id, "authorization": authorization,
                   "stage": service.store.require("research_loops", loop_id)["stage"],
                   "message": "Agent Loop scheduled."}
+        if actor == "SessionSpirit" and (action == "start_loop" or not active):
+            result["instruction"] = "Return your final response now so Core can begin. Leave research execution to Core."
         service.store.remember(command, "session_action", request, result)
         from aros_research.loop_work import check
         check(service, session_id)
@@ -360,6 +357,6 @@ def _handle_session(service, session_id, arguments, *, actor, run_id, tool_call_
 
 def _loop_result(service, tool_call_id, saved):
     loop = service.store.require("research_loops", saved["loop_id"])
-    visible = {key: saved[key] for key in ("status", "stage", "message") if key in saved}
+    visible = {key: saved[key] for key in ("status", "stage", "message", "instruction") if key in saved}
     visible["loop"] = loop["ordinal"]
     return {"status": "completed", "result": tool_result(tool_call_id, visible)}

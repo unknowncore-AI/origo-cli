@@ -18,6 +18,7 @@ from hashlib import sha256
 from urllib.parse import quote
 
 from .core.store import encode
+from .support_parent import memory_run
 from .storage.sql import json_int, json_text
 
 
@@ -130,7 +131,7 @@ def _owner(run):
         return "core"
     if kind == "auxiliary" and actor.split("/", 1)[0] in {"TTCS", "Knowledge"}:
         return actor.split("/", 1)[0].lower()
-    if kind == "auxiliary" and actor in {"Memory/Navigator", "Memory/Spirit"}:
+    if memory_run(run):
         return "memory"
     return None
 

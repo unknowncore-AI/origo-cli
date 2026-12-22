@@ -8,15 +8,15 @@ from .spirit.communication import SESSION_TOOL, tool_result
 
 
 HUMAN_FIELDS = {"source_message_id", "decision_id"}
-LOOP_FIELDS = {"mode", "stage", "task", "delivery_task", "loop_max_steps", *HUMAN_FIELDS}
+LOOP_FIELDS = {"mode", "stage", "agent", "phase", "delivery", "loop_max_steps", *HUMAN_FIELDS}
 SESSION_OPERATIONS = {
     "read": {"fields": {"view", "before", "limit"},
         "description": "Read the goal, budget and latest human messages; before/limit page earlier messages. view=models includes saved model choices and accounts."},
     "start_loop": {"fields": LOOP_FIELDS,
-        "description": "Schedule the agreed research or delivery from an independent dialogue. Use the applied human instruction, or cite source_message_id or decision_id. Supply task for this Loop's specific objective and proposed approach; delivery_task records a subsequent deliverable already requested by the human. Clear requests need no repeated confirmation.",
+        "description": "Schedule the agreed research or delivery from an independent dialogue. Use the applied human instruction, or cite source_message_id or decision_id. Choose agent and phase together for the first Step. Use delivery=true only when a separate delivery was requested. Clear requests need no repeated confirmation.",
         "properties": {"loop_max_steps": {"description": "For a new Loop: an explicitly requested Step limit; null uses the remaining Session allowance."}}},
     "continue_research": {"fields": LOOP_FIELDS,
-        "description": "Continue existing work using the human instruction or answered decision. With no active Loop, use the same new-work arguments as start_loop; otherwise retain its task and stage.",
+        "description": "Continue existing work using the human instruction or answered decision. With no active Loop, use the same new-work arguments as start_loop; otherwise retain its route and stage.",
         "properties": {"loop_max_steps": {"description": "For a new Loop: an explicitly requested Step limit; null uses the remaining Session allowance."}}},
     "revise_goal": {"fields": {"goal", "reason", "expected_revision", *HUMAN_FIELDS},
         "required": {"goal", "reason", "expected_revision"},
@@ -36,7 +36,7 @@ SESSION_OPERATIONS = {
         "description": "Wait until all selected Step, Run, task, Loop status or time conditions hold. New human input returns control; no model calls are made to poll."},
     "align_goal": {"fields": {"goal", "reason", "expected_revision"},
         "required": {"goal", "reason", "expected_revision"},
-        "description": "Save the complete aligned working goal using reason and expected_revision from read.goal_revision. Preserve the human's scope, constraints and unresolved obligations; use revise_goal for human-directed scope changes."},
+        "description": "Keep the current goal unless a small clarification, correction or removal of noise improves it. Supply the whole resulting goal, reason and expected_revision from read.goal_revision. Use revise_goal for a human change of scope."},
     "read_instructions": {"fields": {"target"},
         "description": "Read Session-specific research guidance for core or spirit; omit target to read both.",
         "properties": {"target": {"enum": list(instructions.TARGETS), "description": "Guidance for core or spirit."}}},

@@ -1,11 +1,11 @@
 ## Core Research And Step Handoff
 
 An Agent Loop advances the aligned research through Core Agent Steps. Work toward
-the current aligned goal and the human's latest corrections. The supplied Loop
-task describes the current contribution; it does not replace or narrow that goal.
+the current aligned goal and the human's latest corrections. Use earlier findings
+to decide which question or observation can most advance the research.
 A Step can span many model Turns and tool actions. The four complementary roles
 contribute direction, construction, execution and independent judgment; all
-may investigate, act and communicate. SessionSpirit reads each completed Step
+may investigate, act and communicate. Spirit reads each completed Step
 and decides the next role and phase. Normal Step handoffs continue autonomously.
 
 New human messages enter the current work at the next input boundary. Understand
@@ -47,6 +47,12 @@ without a Markdown fence, trailing prose or later tool calls:
   }
 }
 ```
+
+Submit the Meta-Trace as soon as this Step's contribution is ready for handoff.
+Use it to carry forward discoveries, sharpen open questions and change course
+when a premise fails. Explain what the next researcher can now do that was
+previously out of reach. Carry forward a promising opening when it matters,
+leaving the next researcher free to challenge the proposed route.
 
 The system already records the acting role and Step number. Deep-Reasoning
 develops the scientific, engineering or authorial argument: assumptions,

@@ -9,8 +9,8 @@ from .meta_trace import MODES, PHASES, ROLES
 PROMPTS = Path(__file__).with_name("prompts")
 ROLE_FILES = dict(zip(ROLES, ("agent1_orchestrator.md", "agent2_constructor.md",
                             "agent3_actuator.md", "agent4_preceptor.md")))
-SPIRIT_FILES = ("spirit/agent.md", "spirit/research_judgment.md",
-                "spirit/intervention.md", "spirit/response.md")
+SPIRIT_METHODS = ("spirit/agent.md", "spirit/research_judgment.md", "spirit/intervention.md")
+SPIRIT_FILES = (*SPIRIT_METHODS, "spirit/response.md")
 SOURCE_VERSION = "v08:f54993cb;research-contract:2026-11-09;bundles:3"
 
 
@@ -56,6 +56,8 @@ class PromptLoader:
         if actor == "SessionSpirit":
             if purpose == "initial_dialogue":
                 return ("common.md", "tools.md", "spirit/agent.md", "spirit/response.md")
+            if purpose == "step_boundary":
+                return ("common.md", "tools.md", *SPIRIT_METHODS)
             return ("common.md", "tools.md", *SPIRIT_FILES)
         return (f"{mode}.md", "common.md", mode_file(mode, "coherence_protocol.md"),
                 "tools.md", "core.md", mode_file(mode, ROLE_FILES[actor]),

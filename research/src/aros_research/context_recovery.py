@@ -2,7 +2,9 @@
 from copy import deepcopy
 import json
 
-from .core.models import resolve, validate_model
+from aros_research.human_identity import message_author
+from .core.models import validate_model
+from .support_parent import SPIRIT_MEMORY_ACTORS
 from .core.service import TERMINAL
 from .core.store import encode, identity, now
 from .storage.sql import json_text
@@ -76,7 +78,7 @@ class ContextRecovery:
             "SELECT id FROM research_context_requests WHERE state IN ('pending','organizing','resume_pending') ORDER BY seq")]
 
     def _memory_run(self, run):
-        return run["kind"] == "auxiliary" and run["actor"] == "Memory/Spirit" and self.service.store.one(
+        return run["kind"] == "auxiliary" and run["actor"] in SPIRIT_MEMORY_ACTORS and self.service.store.one(
             "SELECT id FROM research_spirit_memory_jobs WHERE run_id=:run AND session_id=:session",
             {"run": run["id"], "session": run["session_id"]}) is not None
 
@@ -99,10 +101,9 @@ class ContextRecovery:
             return []
         from .context_controls import renew
         renew(self, session_id, run_id=run_id)
-        target = None
         result = []
         reason = json_text(self.service.db.dialect, "control_data", "snapshot", "waiting_reason")
-        actors = {f"actor{index}": actor for index, actor in enumerate(sorted(SESSION_AUXILIARY_ACTORS | {"Memory/Spirit"}))}
+        actors = {f"actor{index}": actor for index, actor in enumerate(sorted(SESSION_AUXILIARY_ACTORS | SPIRIT_MEMORY_ACTORS))}
         actor_sql = ",".join(":" + key for key in actors)
         selected = " AND id=:run" if run_id else ""
         for run in self.service.store.all(f"""SELECT id,session_id,kind,actor FROM research_runs WHERE session_id=:session AND consumed=0
@@ -113,7 +114,7 @@ class ContextRecovery:
                 continue
             if run["kind"] == "branch" and not self._branch_run(run):
                 continue
-            if self.service.store.one("SELECT id FROM research_branches WHERE source_run_id=:run AND status!='merged'", {"run": run["id"]}):
+            if self.service.store.one("SELECT id FROM research_branches WHERE source_run_id=:run AND owns_pause=1 AND status!='merged'", {"run": run["id"]}):
                 continue
             if self.service.store.one("SELECT id FROM research_context_requests WHERE run_id=:run AND state IN ('pending','organizing','resume_pending')", {"run": run["id"]}):
                 continue
@@ -127,15 +128,7 @@ class ContextRecovery:
                     continue
             from .ttcs._runs import digest
             command_id = "auto-context:" + digest([run["id"], snapshot.get("context_source_ref")])
-            if self._auxiliary_run(run):
-                run_target = memory_target(route(snapshot)[0])
-            elif self._memory_run(run):
-                context = self.service.store.one("SELECT checkpoint FROM research_run_contexts WHERE run_id=:run", {"run": run["id"]})
-                run_target = json.loads(context["checkpoint"])["memory_target_tokens"]
-            else:
-                if target is None:
-                    target = memory_target(resolve(self.service, session_id, "SessionSpirit")[0])
-                run_target = target
+            run_target = memory_target(route(snapshot)[0])
             retry_from = None
             if self.service.store.one("SELECT id FROM research_commands WHERE id=:command", {"command": command_id}):
                 job_id = json_text(self.service.db.dialect, "c.result", "job_id")
@@ -218,7 +211,7 @@ class ContextRecovery:
         # every representation of the latest human request, not a later notice.
         observed = [conversation[item["message_id"]] for item in snapshot["messages"]
                     if item["message_id"] in conversation]
-        humans = [row for row in observed if row["actor"] == "human"]
+        humans = [row for row in observed if message_author(row) == "human"]
         protected = {humans[-1]["id"]} if humans else set()
         goals = [row for row in observed if row["kind"] == "goal_revision"]
         if goals:
@@ -332,18 +325,11 @@ class ContextRecovery:
         return result, pending
 
     def _submission(self, run, snapshot, *, memory_target_tokens, source_message_ids=None, model=None, budget=None):
-        session_id = run["session_id"]
-        if model is not None:
-            chosen_model, fallbacks = deepcopy(model), []
-        elif self._auxiliary_run(run):
-            chosen_model, fallbacks = route(snapshot)
-        else:
-            chosen_model, fallbacks = resolve(self.service, session_id,
-                "Memory/Spirit" if self._memory_run(run) else "SessionSpirit")
+        chosen_model, fallbacks = (deepcopy(model), []) if model is not None else route(snapshot)
         validate_model(chosen_model)
         sources, retained = self._source_context(run, snapshot)
         submission = {"run_id": run["id"], "model": chosen_model,
-                      "model_actor": None if model is not None else run["actor"] if run["kind"] == "auxiliary" else "SessionSpirit",
+                      "model_actor": None if model is not None else run["actor"],
                       "budget": deepcopy(budget if budget is not None else snapshot["spec"].get("budget", {})),
                       "memory_target_tokens": memory_target_tokens, "source_message_ids": deepcopy(source_message_ids),
                       "derived_message_ids": sources}
@@ -466,7 +452,7 @@ class ContextRecovery:
         return (session["paused"] or session["cancelled"]
                 or control_epoch(service, row["session_id"]) != row["control_epoch"]
                 or self._decision_holds(row["run_id"])
-                or service.store.one("SELECT id FROM research_branches WHERE source_run_id=:run AND status!='merged' LIMIT 1",
+                or service.store.one("SELECT id FROM research_branches WHERE source_run_id=:run AND owns_pause=1 AND status!='merged' LIMIT 1",
                                       {"run": row["run_id"]}))
 
     def _apply_latest_control(self, row, run_id, *, parent=False):
@@ -476,7 +462,7 @@ class ContextRecovery:
             domain_stop = session["cancelled"] or session["paused"]
             action = None
             if parent and not domain_stop and (self._decision_holds(run_id)
-                    or self.service.store.one("SELECT id FROM research_branches WHERE source_run_id=:run AND status!='merged' LIMIT 1", {"run": run_id})):
+                    or self.service.store.one("SELECT id FROM research_branches WHERE source_run_id=:run AND owns_pause=1 AND status!='merged' LIMIT 1", {"run": run_id})):
                 action = "pause"
             if action:
                 epoch = control_epoch(self.service, row["session_id"])
@@ -504,58 +490,6 @@ class ContextRecovery:
                 self.service.observe_related_run(actual, actor="ContextOrganizer")
         job = continuation.retire(row["id"], "Parent Run is terminal; no further context adoption")
         self._save(row, "terminal", job=job, error="Parent Run is terminal; no context change")
-
-    def _sync_organizer(self, row, continuation, job):
-        from .core.dispatch import register_related_run
-        current = self.app.gateway.state(row["run_id"])
-        if current["status"] in TERMINAL:
-            self._retire_organizer(row, continuation, current)
-            return None
-        spec = continuation.organizer_spec(row["id"])
-        if spec is None:
-            return job
-        register_related_run(self.service, spec, actor="ContextOrganizer")
-        auxiliary = self._auxiliary_run(row)
-        held = auxiliary and not follow_parent(continuation, row["id"], current, held=bool(self._held(row)))
-        try:
-            actual = self.app.gateway.get(spec["run_id"])
-        except Exception as error:
-            if not isinstance(error, KeyError) and getattr(error, "status", None) != 404:
-                raise
-            actual = None
-        if actual:
-            from .context_controls import release_owned_pause
-            actual = release_owned_pause(self, row, spec["run_id"], actual)
-            self.service.observe_related_run(actual, actor="ContextOrganizer")
-            self._apply_latest_control(row, spec["run_id"])
-            if job.get("organizer"):
-                job["organizer"].update(status=actual["status"], waiting_reason=actual.get("waiting_reason"))
-        else:
-            session = self.service.store.require("research_sessions", row["session_id"])
-            if session["cancelled"]:
-                self._save(row, "cancelled", job=job, error="Session cancelled before organizer dispatch")
-                return None
-            if session["paused"]:
-                return job
-        if held:
-            return job
-        try:
-            job = continuation.sync(row["id"])
-        finally:
-            if auxiliary:
-                follow_parent(continuation, row["id"], self.app.gateway.state(row["run_id"]), held=bool(self._held(row)))
-            # Creation may have succeeded even when its response was lost.
-            try:
-                actual = self.app.gateway.get(spec["run_id"])
-            except Exception as error:
-                if not isinstance(error, KeyError) and getattr(error, "status", None) != 404:
-                    raise
-            else:
-                self.service.observe_related_run(actual, actor="ContextOrganizer")
-                self._apply_latest_control(row, spec["run_id"])
-                if (job.get("organizer") or {}).get("run_id") == spec["run_id"]:
-                    job["organizer"].update(status=actual["status"], waiting_reason=actual.get("waiting_reason"))
-        return job
 
     def advance(self, job_id):
         row = self._row(job_id)
@@ -588,12 +522,21 @@ class ContextRecovery:
             except (ValueError, NotReady) as error:
                 self._save(row, "rejected", error=str(error))
                 return self.get(row["session_id"], job_id)
-        job = self._sync_organizer(row, continuation, job)
-        if job is None:
+        if self.service.store.require("research_sessions", row["session_id"])["cancelled"]:
+            job = continuation.retire(job_id, "Session cancelled")
+            self._save(row, "cancelled", job=job)
             return self.get(row["session_id"], job_id)
-        if self._auxiliary_run(row) and not at_capacity(self.app.gateway.state(row["run_id"])):
-            self._save(row, row["state"], job=job)
-            return self.get(row["session_id"], job_id)
+        if job["status"] == "running":  # Recover pre-upgrade reservations only.
+            job = continuation.sync(job_id, on_run_observed=lambda state:
+                self.service.observe_related_run(state, actor="ContextOrganizer"))
+        if self._auxiliary_run(row):
+            current = self.app.gateway.state(row["run_id"])
+            if current["status"] in TERMINAL:
+                self._retire_organizer(row, continuation, current)
+                return self.get(row["session_id"], job_id)
+            if not at_capacity(current):
+                self._save(row, row["state"], job=job)
+                return self.get(row["session_id"], job_id)
         if job["status"] not in {"running", "ready", "publishing", "applying", "applied"}:
             self._save(row, job["status"], job=job, error=job.get("error"))
             return self.get(row["session_id"], job_id)

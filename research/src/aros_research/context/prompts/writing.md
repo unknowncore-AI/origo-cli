@@ -92,7 +92,7 @@ change the work.
 
 ## Sustained Work And Completion
 
-Keep the current Agent Loop task and the human's corrections in view.
+Keep the current research goal and the human's corrections in view.
 Build on the actual achievements of earlier research, not on
 the assumption that every statement in a handoff is established. Pursue this
 Writing loop's full responsibilities without weakening its scope, depth, or

@@ -38,7 +38,7 @@ class SpiritToolFailures:
             domain = json_text(db.dialect, "r.control_data", "spec", "domain")
             row = db.execute(f"""SELECT j.id,j.session_id,r.id AS run_id,{scope} AS scope,{domain} AS domain
                 FROM research_spirit_memory_jobs j JOIN research_runs r ON r.id=j.run_id
-                WHERE r.id=:run AND r.kind='auxiliary' AND r.actor='Memory/Spirit'
+                WHERE r.id=:run AND r.kind='auxiliary' AND r.actor IN ('SessionSpirit','Memory/Spirit')
                   AND r.session_id=j.session_id""", {"run": spec["run_id"]}).fetchone()
             if row is None or row["run_id"] != spec["run_id"] or not same_owner(
                     {"scope": json.loads(row["scope"]), "domain": json.loads(row["domain"])}, spec):

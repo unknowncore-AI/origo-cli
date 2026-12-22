@@ -131,7 +131,10 @@ def continuation(service, session_id):
     step = service.store.one(LATEST_STEP, {"session": session_id})
     run = _latest_run(service, step) if step else None
     result = _outcome(service, run["id"]) if run else None
-    return result if result and result["status"] == "continue" else None
+    if result and result["status"] == "continue":
+        result.pop("task", None)
+        return result
+    return None
 
 
 def defer_decision(service, run, decision):
@@ -192,25 +195,27 @@ def completion_decision(review, record):
 
 
 def _handoff_error(review, record):
+    from aros_research.core.loops import valid_route
     from aros_research.core.service import MODES
 
     handoff = record.get("handoff")
     if not isinstance(handoff, dict):
-        return "handoff must be a top-level JSON object alongside Method and understanding"
+        return "handoff must be a top-level JSON object alongside Method"
     decision = completion_decision(review, record)
-    if record.get("Method") != "Spirit-Response" or decision is None or not record.get("understanding"):
-        return "Step handoff requires Spirit-Response, understanding and handoff.state=Continue|End"
+    if record.get("Method") != "Spirit-Response" or decision is None:
+        return "Step handoff requires Spirit-Response and handoff.state=Continue|End"
+    if decision != "continue" and not record.get("understanding"):
+        return "Explain the basis for ending the Loop in understanding"
     if decision == "continue" and (handoff.get("agent") not in ROLES or handoff.get("phase") not in PHASES):
         return "A Continue handoff requires agent=Agent1|Agent2|Agent3|Agent4 and phase=Explore|Execute|Express"
-    if "task" in handoff and not isinstance(handoff["task"], str):
-        return "handoff.task must be the next research responsibility as text"
     next_loop = handoff.get("next_loop")
     if next_loop is not None and (
             decision != "complete" or not isinstance(next_loop, dict)
-            or not isinstance(next_loop.get("task"), str) or not next_loop["task"].strip()
+            or not valid_route(next_loop.get("agent"), next_loop.get("phase"))
             or next_loop.get("stage") not in ("research", "delivery")
             or not isinstance(next_loop.get("mode"), str) or next_loop["mode"] not in MODES):
-        return "An End handoff.next_loop requires task, stage=research|delivery and a supported mode for the remaining requested work"
+        return ("An End handoff.next_loop requires stage=research|delivery and a supported mode. "
+                "If choosing the first Core, supply both agent and phase.")
     return None
 
 
@@ -291,18 +296,23 @@ def consume_review(service, run, record, *, command_id=None, response_error=None
             return save("waiting_for_work", work=work)
     role = handoff["agent"] if review.get("routing") and decision == "continue" else "Agent1"
     phase = handoff["phase"] if review.get("routing") and decision == "continue" else "Explore"
+    if review.get("routing"):
+        from aros_research.core.loops import agreed_delivery_of_active_research
+        from .publication import publish_handoff
+        final = decision == "stop" or (decision == "complete" and next_loop is None
+                                       and not agreed_delivery_of_active_research(service, run["session_id"]))
+        publish_handoff(service, run, record, final=final)
     service.db.execute("UPDATE research_loops SET status=:status,next_role=:role,next_phase=:phase WHERE id=:id",
         {"status": "active" if decision == "continue" else "completed",
          "role": role if decision == "continue" else latest["role"],
          "phase": phase if decision == "continue" else latest["phase"], "id": review["loop_id"]})
-    result = {"completion_reason": reason}
+    result = {"completion_reason": reason} if reason else {}
     if review.get("routing") and next_loop is not None:
-        result["next_loop"] = next_loop
+        result["next_loop"] = {key: next_loop[key] for key in ("stage", "mode", "agent", "phase")
+                               if next_loop.get(key) is not None}
         result["human_seq"] = observed_seq
     if decision == "continue":
         result.update(next_role=role, next_phase=phase)
-        if handoff.get("task"):
-            result["task"] = handoff["task"]
     if loop["stage"]:
         result["stage"] = loop["stage"]
     if decision == "stop":
@@ -384,6 +394,42 @@ def waiting(service, session_id):
         "SELECT id FROM research_waits WHERE run_id=:run AND status='waiting' LIMIT 1", {"run": run["id"]}))
 
 
+def _route_reminder(steps, step):
+    """Review a repeated route once per milestone, using only committed Steps in this Loop."""
+    def streak(key):
+        count = 0
+        for row in reversed(steps):
+            if row["loop_id"] != step["loop_id"] or row["status"] != "committed" or row[key] != step[key]:
+                break
+            count += 1
+        return count
+
+    role, phase = streak("role"), streak("phase")
+    pair = min(role, phase)
+    facts = []
+    if pair and pair % 3 == 0:
+        facts.append(f"{step['role']} in {step['phase']} for {pair} consecutive Steps")
+    if role > pair and role % 6 == 0:
+        facts.append(f"{step['role']} for {role} consecutive Steps across phases")
+    if phase > pair and phase % 6 == 0:
+        facts.append(f"{step['phase']} for {phase} consecutive Steps across agents")
+    if not facts:
+        return ""
+    return (", ".join(facts) + ". Keep a productive route. If progress has stalled, reconsider "
+            "the approach, agent or phase.\n")
+
+
+def _handoff_in_progress(service, session_id):
+    return service.store.one("""SELECT r.id FROM research_runs r
+        WHERE r.session_id=:session AND r.consumed=0 AND (
+            r.kind='core' OR (r.step_id IS NOT NULL AND (
+                (r.kind='spirit' AND NOT EXISTS(SELECT 1 FROM research_waits w
+                    WHERE w.run_id=r.id AND w.status='waiting'))
+                OR (r.kind='branch' AND EXISTS(SELECT 1 FROM research_branches b
+                    WHERE b.run_id=r.id AND b.owns_pause=1)))))
+        LIMIT 1""", {"session": session_id})
+
+
 def prepare(service, session_id):
     from aros_research.loop_work import coordinate
     from aros_research.core.dispatch import prepare_run
@@ -397,10 +443,7 @@ def prepare(service, session_id):
         previous = _latest_run(service, step)
         if previous and not _retry_requested(service, previous):
             return
-        if service.store.one("""SELECT id FROM research_runs WHERE session_id=:session
-            AND (kind='core' OR (kind IN ('spirit','branch') AND step_id IS NOT NULL))
-            AND NOT (kind='spirit' AND EXISTS(SELECT 1 FROM research_waits w WHERE w.run_id=research_runs.id AND w.status='waiting'))
-            AND consumed=0 LIMIT 1""", {"session": session_id}):
+        if _handoff_in_progress(service, session_id):
             return
         if previous and _reconsume_handoff(service, previous):
             return
@@ -419,14 +462,15 @@ def prepare(service, session_id):
         recovered_runs = {row["id"] for row in service.store.all(
             "SELECT id FROM research_runs WHERE step_id=:step AND kind='spirit'", {"step": step["id"]})} if previous else set()
         messages, checkpoint = service.compile_context(session, actor="SessionSpirit", shared_snapshot=shared,
+                                                       purpose="step_boundary",
                                                        step_event_excluded_runs=recovered_runs)
         stage = next(loop["stage"] for loop in session["loops"] if loop["id"] == step["loop_id"])
         from .finalization import handoff_contract
+        reminder = "" if previous else _route_reminder(session["steps"], step)
         messages.append(text_message(f"spirit-boundary:{step['id']}", "user",
             f"Core Step {step['ordinal']} ({step['role']}, {step['phase']}) has committed its Meta-Trace. "
             "Read the research-history record above and the latest human input. "
-            "Finish this Step's strategic handoff so the next Core can proceed.\n" + handoff_contract()))
-        checkpoint["purpose"] = "step_boundary"
+            "Finish this Step's strategic handoff so the next Core can proceed.\n" + reminder + handoff_contract()))
         checkpoint["after_step_id"] = step["id"]
         human = service.store.one("""SELECT seq FROM research_messages WHERE session_id=:session AND actor='human'
             AND (recipient IS NULL OR recipient='SessionSpirit') ORDER BY seq DESC LIMIT 1""", {"session": session_id})
@@ -496,10 +540,7 @@ def prepare(service, session_id):
         current = service.store.require("research_sessions", session_id)
         if current["paused"] or current["cancelled"] or current["current_loop"] != step["loop_id"]:
             return
-        if service._pending_decisions(session_id) or service.store.one("""SELECT id FROM research_runs
-            WHERE session_id=:session AND (kind='core' OR (kind IN ('spirit','branch') AND step_id IS NOT NULL))
-            AND NOT (kind='spirit' AND EXISTS(SELECT 1 FROM research_waits w WHERE w.run_id=research_runs.id AND w.status='waiting'))
-            AND consumed=0 LIMIT 1""", {"session": session_id}):
+        if service._pending_decisions(session_id) or _handoff_in_progress(service, session_id):
             return
         latest_step = service.store.one(LATEST_STEP, {"session": session_id})
         if not latest_step or latest_step["id"] != step["id"] or _latest_run(service, step) != previous:

@@ -545,7 +545,8 @@ class ResearchApplication:
                         service.response_to_message(session_id, result["id"],
                                                     command_id="reply:" + result["id"])
                     elif action == "loops":
-                        service.start_loop(session_id, command_id=command_id, include_snapshot=False, **payload)
+                        from .loop_compat import start_fields
+                        service.start_loop(session_id, command_id=command_id, include_snapshot=False, **start_fields(payload))
                     elif action == "control":
                         operation = payload.pop("action")
                         controls = {"pause": service.pause, "resume": service.resume,

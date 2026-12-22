@@ -93,7 +93,7 @@ inspection tools with a capable model or delegated feedback, never claim to have
 logs or text extraction. State unresolved inspection limits accurately. Repair
 relevant defects and verify the rebuilt output corresponds to its source.
 
-Propose End when the active aligned Loop task genuinely meets the human's
+Propose End when the current goal genuinely meets the human's
 requirements, with no known necessary content, evidence or usability work
 deferred. Preserve the original request; do not substitute a smaller goal.
 Optional polishing is not a reason to continue indefinitely. Spirit decides

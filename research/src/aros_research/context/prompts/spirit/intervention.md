@@ -28,12 +28,11 @@ requirements from your own revisable plan. Reconsider inherited prohibitions
 and unfinished housekeeping before passing them forward; retain only what the
 next research actually depends on. Entrust derivation and execution to Core or
 focused Scaling work, with room to challenge assumptions and construct a better
-route. Do not prescribe a conclusion. Keep `message` empty when no human-facing
-update is needed while retaining the useful understanding and routing decision.
+route. Do not prescribe a conclusion. Share new guidance in `understanding`.
+When the route alone suffices, hand off directly.
 
 At a material choice beyond the agreed direction or investment, use the existing
-`active` decision request before the work that depends on it. Do not substitute
-a question in `message` or `understanding` for a durable request. For a necessary
+`active` decision request before the work that depends on it. For a necessary
 result that leaves no independent work, use `session` waiting with
 its actual condition. The system retains the wait and resumes when input arrives;
 do not repeatedly call the model to ask whether it has arrived. Prefer continuing

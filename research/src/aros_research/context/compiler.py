@@ -19,8 +19,11 @@ def conversation_message(row, *, tools=None):
     author = row["actor"]
     if author == "human" and row.get("human_user_id"):
         author += " " + json.dumps({"user_id": row["human_user_id"]}, ensure_ascii=False)
+    reference = f" #{row['active_number']}" if row.get("active_number") else ""
+    if row.get("in_reply_to"):
+        reference = " in reply to" + reference + " " + json.dumps(row["in_reply_to"], ensure_ascii=False, separators=(",", ":"))
     return {"message_id": row["id"], "role": "user", "content": [
-        {"type": "text", "text": f"Session conversation: {author} ({row['kind']})"},
+        {"type": "text", "text": f"Session conversation: {author} ({row['kind']}){reference}"},
         *message_content(row, tools=tools)]}
 
 
@@ -37,7 +40,7 @@ class ContextCompiler:
 
     def compile(self, session, *, actor, phase="Explore", step_index=None, shared_context=None,
                 history_policy=None, step_event_source=None, purpose=None):
-        from aros_research.source_tools import read_call
+        from aros_research.source_tools import available, read_call
         tools = session["tools"]
         files = self.loader.files(session["mode"], actor, phase, purpose=purpose)
         parts = [self.prompts[name] for name in files]
@@ -88,10 +91,9 @@ class ContextCompiler:
         if loop:
             from aros_research.core.loops import instructions as loop_instructions, model_view
             view = model_view(loop, actor)
-            if view.get("task") == session["goal"]:
-                view.pop("task", None)
+            loop_text = loop_instructions(loop, actor=actor, mode=session["mode"])
             messages.append(text_message("context-loop", "user",
-                loop_instructions(loop, actor=actor) + ("\n" + json.dumps(view, ensure_ascii=False) if view else "")))
+                loop_text + ("\n" + json.dumps(view, ensure_ascii=False) if view else "")))
         if session.get("groups"):
             messages.append(text_message("context-groups", "user",
                 "Research arrangements and your Session's contribution. Keep the original Session goal and human decisions:\n"
@@ -137,10 +139,17 @@ class ContextCompiler:
         if published and published["session_id"] != session["id"]:
             published = None
         if memory:
-            messages.append(text_message("context-spirit", "user",
-                ("Published working understanding. Earlier dialogue is represented here; expand its sources when needed:\n"
-                 if published else "Earlier Spirit response; its historical coverage is unknown. It does not replace original records:\n")
-                + json.dumps(context_view(memory, tools=tools), ensure_ascii=False)))
+            view = context_view(memory, tools=tools)
+            if actor in ROLES and published and "read" in view and available(tools) and not view["content"].get("source"):
+                # Core already has its own research history. Keep authored edits
+                # inline and make Spirit's automatic account available on demand.
+                del view["content"]
+                label = "Spirit's working memory and earlier dialogue are available through read_source."
+            elif published:
+                label = "Published working understanding. Expand the original dialogue when needed."
+            else:
+                label = "Earlier Spirit response. Its historical coverage is unknown."
+            messages.append(text_message("context-spirit", "user", label + "\n" + json.dumps(view, ensure_ascii=False)))
         from .conversation import authored_goal_revision, select_conversation
         conversation = select_conversation(session, actor, published)
         authored_goal = authored_goal_revision(session, conversation)

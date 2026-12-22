@@ -7,6 +7,7 @@ from .core.allowance import usage_at
 from .core.store import now
 from .storage.sql import json_int, json_text
 from .run_projection import spec_projection
+from .support_parent import SPIRIT_MEMORY_ACTORS
 
 
 def _owner_ref(row):
@@ -17,7 +18,7 @@ def _owner_ref(row):
     if row["actor"] == "Memory/Navigator" and job_id.startswith("long-memory:"):
         job_id = job_id[len("long-memory:"):]
         kind, area = "long_memory_job", "memory"
-    elif row["actor"] == "Memory/Spirit":
+    elif row["kind"] == "auxiliary" and row["actor"] in SPIRIT_MEMORY_ACTORS:
         kind, area = "spirit_memory_job", "spirit-memory"
     else:
         return None

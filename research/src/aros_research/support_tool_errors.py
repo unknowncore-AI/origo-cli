@@ -8,6 +8,7 @@ from .core.run_identity import same_owner
 from .database import transaction
 from .loop_compat import metadata
 from .storage.sql import json_text
+from .support_parent import SPIRIT_MEMORY_ACTORS
 from .ttcs._runs import RunBindings
 
 
@@ -135,7 +136,7 @@ def complete_resume(path, run_id, command_id):
 
 
 def tool_failures(data_dir, storage, snapshot, actor):
-    if actor == "Memory/Spirit":
+    if actor in SPIRIT_MEMORY_ACTORS and snapshot["spec"]["domain"]["kind"] == "research_task":
         from .spirit.memory_tool_errors import SpiritToolFailures
         path = storage.target(Path(data_dir) / "research.sqlite", "research")
         if storage.kind == "sqlite" and not path.local_path.exists():

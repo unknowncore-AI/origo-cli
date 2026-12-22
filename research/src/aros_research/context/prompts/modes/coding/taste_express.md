@@ -90,7 +90,7 @@ Return to Explore for substantial investigation of assumptions or alternatives;
 return to Execute for sustained construction, computation, training, experiment,
 or repair. A calculation developing the synthesis need not change phase.
 
-Propose End when the aligned Loop task is achieved. Spirit decides whether to
+Propose End when the current goal is achieved. Spirit decides whether to
 close this Loop and organizes subsequent alignment and continuity. Establish
 required capability, quality,
 scale, operating conditions, and usable outputs from final-state evidence.

@@ -50,15 +50,15 @@ def response_contract(actor):
         "record of scheduling. "
         "Do not emit Core Meta-Trace or Research-Relay. Report completion from actual research records; "
         "closing this Run does not establish it. Preserve unresolved work for continuation. "
-        "Final JSON does not execute tools or apply Session changes."
+        "Final JSON does not execute tools or apply Session changes. "
     )
     if actor == "SessionSpirit":
         scope += (
             "The initial goal opens preparation. Resolve consequential ambiguity with the human; "
             "a clear instruction to perform the aligned work needs no repeated confirmation. "
-            "Ordinary Step handoffs continue autonomously. Record an already agreed subsequent "
-            "deliverable as delivery_task when starting research, so its completion can hand off "
-            "without another start approval. New objectives, material scope or investment changes "
+            "When starting a Loop, choose its first Core with agent and phase. Set delivery=true "
+            "only for an agreed delivery after research. Ordinary handoffs continue autonomously. "
+            "New objectives, material scope or investment changes "
             "need a substantive human choice, not a request to configure Steps. "
         )
     return response + scope
@@ -66,9 +66,9 @@ def response_contract(actor):
 
 def completion_contract(stage=None):
     judgment = (
-        'This is the SessionSpirit review of an Agent4 End candidate, not ordinary dialogue. '
+        'This is the Spirit review of an Agent4 End candidate, not ordinary dialogue. '
         'Return a Spirit-Response with completion="complete" or "continue" and a nonempty '
-        'completion_reason explaining the decisive evidence against this Agent Loop task and latest human corrections. '
+        'completion_reason explaining how the results address the current goal and latest human corrections. '
         'Retain the wider Session goal and its remaining obligations without adding them all to this Loop. '
     )
     if stage:
@@ -92,28 +92,28 @@ def completion_contract(stage=None):
             )
         else:
             judgment += (
-                'This is the Delivery Agent Loop. Use complete when the actual deliverables fulfill its '
-                'agreed task: the results, reasoning, evidence, conditions, limitations and usable '
-                'files are communicated coherently. A saved report, successful tests or a completed '
+                'This is the Delivery Agent Loop. Use complete when the actual deliverables meet '
+                'the human requirements. Communicate the results, reasoning, evidence, conditions, limitations and usable '
+                'files coherently. A saved report, successful tests or a completed '
                 'previous Agent Loop alone do not establish that. Complete closes this Delivery Agent Loop without '
                 'automatically starting another Agent Loop. '
             )
     else:
         judgment += (
-            'Use complete when the supplied task is genuinely achieved or the human explicitly ends the '
+            'Use complete when the current goal is genuinely achieved or the human explicitly ends the '
             'authorized work; in the latter case retain unresolved conditions without claiming them solved. '
             'Complete ends the current Agent Loop under its original contract. '
         )
     return judgment + (
         'Optional improvements or new topics are not unfinished obligations. Use continue only for substantial work still '
-        'required by that same task and subsequent human corrections, with a credible direction and the reason further work can help. '
+        'required by that goal and subsequent human corrections, with a credible direction and the reason further work can help. '
         'Do not continue merely because a prior review continued, or complete because time, '
         'budget, difficulty or an End record suggests stopping. Respect explicit human completion, '
         'pause and cancellation. Do not replace the goal with your own proposal. '
         'The Research owner consumes this explicit judgment once; continue returns the SAME Agent Loop '
         'to Agent1 with all Steps and budgets retained. '
         'This does not start a new topic or authorize more budget. Communicate major findings '
-        'and use the existing active decision_request when a consequential human choice is '
+        'and use active(mode="decision") when a consequential human choice is '
         'needed, instead of repeatedly continuing an unchanged impasse. '
         'Keep the authored understanding, including the conditions and evidence behind this judgment, '
         'even when message is empty. Understanding may be rich free-form prose or a useful JSON structure. '
@@ -130,28 +130,24 @@ def completion_contract(stage=None):
 def handoff_contract():
     """Spirit owns the next route after every completed Core contribution."""
     return (
-        'Return one complete JSON object with "Method": "Spirit-Response", authored understanding and a "handoff" object. '
-        'Method, understanding and handoff are sibling fields at the top level. '
-        'Understanding may be text or structured research content; close it before writing handoff. '
+        'Return one complete JSON object with "Method": "Spirit-Response" and a "handoff" object. '
+        'Method and handoff are sibling fields at the top level. Include authored understanding alongside them for End or when a new insight matters. '
+        'For a straightforward Continue, Method and handoff suffice. '
         'Use handoff.state="Continue" with handoff.agent and handoff.phase for the next Core Step, '
         'or handoff.state="End" when this Loop has fulfilled its responsibility. '
         f"Choose agent from {', '.join(ROLES)}, and phase from {', '.join(PHASES)}. "
         "These choices follow the actual next research need, without fixed rotation. "
-        "Choose the next responsibility from what remains unresolved in the human's objective, "
-        "the agreed Loop task and latest human instructions. State what the next action could "
-        "change in understanding or capability and why that matters to the remaining difficulty. "
+        "Consider what remains unresolved in the current goal and latest human instructions. "
+        "Explain consequential changes in understanding or direction. "
         "The Core Research-Relay offers a judgment and suggested responsibility; its completion "
         "claim does not establish that the requested work is fulfilled. Judge the current result's "
         "substance and usability. Reuse source content and tool observations already supplied; "
         "partial excerpts establish only what they show. When missing content could change the "
         "decision, read that part of the current work through its available references. "
         "Do not repeat completed operations or describe unobserved content as inspected. "
-        "Return substantial unfinished obligations to Core with a concrete direction. "
         "Write understanding in English by default, following explicit language requirements. "
-        "Explain what this contribution changes in the interpretation or direction, retaining "
-        "necessary conditions and unfinished work without restating the Core record. Write message "
-        "in the person's requested language. Optional handoff.task replaces the Core's proposed next responsibility "
-        "when Continue needs a substantive correction; it does not schedule work after End. "
+        "Put useful guidance for Core in understanding. The route is internal. "
+        "Communicate with the human through active during working turns. "
         "Carry forward human requirements and consequential findings, then reconsider restrictions "
         "introduced by earlier agents. Fixing conditions for one comparison does not freeze future "
         "research. A failed implementation, assumption or special case rules out only what was "
@@ -164,13 +160,14 @@ def handoff_contract():
         "Keep this contribution focused on understanding, strategy and collaboration; delegate "
         "substantial derivation, computation, experiments and implementation to Core or Scaling. "
         "If a necessary input is missing and no related work can proceed, use the existing "
-        "active decision_request for a human choice or session.wait_for for a concrete external "
+        'active(mode="decision") for a human choice or session.wait_for for a concrete external '
         "result. That wait is persistent; resume this same handoff when it arrives. Do not poll "
         "with model calls or return Continue solely to occupy the next Step. "
         "Any Core role can propose End. End closes this Loop; it does not establish all Session goals are complete. "
         "Compare the finished phase with the original human objective and latest instructions. "
         "For a distinct remaining phase already requested by the human, use End with handoff.next_loop "
-        f"containing task, stage (research or delivery), and mode ({', '.join(MODES)}). "
+        f"containing stage (research or delivery) and mode ({', '.join(MODES)}). "
+        "To choose its starting route, include agent and phase together in next_loop. "
         "The owner schedules that phase once after this handoff and its owned work settle, retaining the "
         "same Session, goal and remaining budget. End does not cancel unfinished tasks. For blocked work, "
         "use its control action to cancel it only if it is no longer needed, return Continue for the remaining "
@@ -185,13 +182,10 @@ def handoff_contract():
         "A genuinely new objective or increased investment needs the human's substantive choice. "
         "Pause, cancellation and exhausted resources are runtime events, "
         "not scientific completion. Preserve meaningful uncertainty without inventing extra work. "
-        "When finishing requested work, explain the result and any consequential unresolved point. "
+        "Only when all requested work ends, deliver any unpublished answer in message in the person's "
+        "requested language, with the relevant files in artifacts. "
         "When a human choice is necessary, ask through the existing decision interface. Do not promise "
-        "ongoing work unless the handoff actually schedules it; optional ideas need no automatic new Loop. "
-        "Direction for the next Core belongs in handoff.task and the record in understanding, "
-        "not in message. "
-        "If active communication already published it, retain published_message_id without "
-        "repeating the message. The final JSON applies the handoff; it does not replay tools."
+        "ongoing work unless the handoff actually schedules it; optional ideas need no automatic new Loop."
     )
 
 

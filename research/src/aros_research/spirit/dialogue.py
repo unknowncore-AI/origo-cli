@@ -7,6 +7,7 @@ from copy import deepcopy
 from aros_research.context.compiler import branch_prefix, native_observations, text_message
 from aros_research.context.meta_trace import result_text
 from aros_research.core.store import encode, identity, now
+from aros_research.human_identity import message_author
 from aros_research.ttcs import NotReady
 from .finalization import response_contract
 from .observations import project as project_observations
@@ -175,7 +176,7 @@ def _dialogue_run(service, session_id, task, *, actor, kind, command_id, input_i
         request["source_run_id"] = source_run_id
     if source_message_id is not None:
         human = service.store.require("research_messages", source_message_id)
-        if human["session_id"] != session_id or human["actor"] != "human":
+        if human["session_id"] != session_id or message_author(human) != "human":
             raise ValueError("A reply requires its original human message in this Session")
         request["source_message_id"] = source_message_id
     input_id = input_id or identity("spirit_input")
@@ -314,11 +315,18 @@ def _dialogue_run(service, session_id, task, *, actor, kind, command_id, input_i
             checkpoint["messages"] = deepcopy(messages)
             checkpoint["content_sha256"] = digest(messages)
         checkpoint_json = encode(checkpoint)
+        # A covered human message can become pending during compilation.
+        # Reuse the prepared context when that input is already visible.
+        omitted = set()
+        if native is None:
+            omitted = {row["id"] for row in source["conversation"] if row["actor"] == "human"}
+            omitted.difference_update(session["pending_human_message_ids"], checkpoint["conversation_message_ids"])
     with service.store.transaction(session_id, command_id=command_id):
         run_id = _existing_dialogue(service, request, command_id, input_id, actor=actor, kind=kind, operation=operation)
         if not run_id:
             session = service.context_state(session_id)
-            if _dialogue_source(service, session, actor, kind, source_run_id) != source:
+            if (omitted.intersection(session["pending_human_message_ids"])
+                    or _dialogue_source(service, session, actor, kind, source_run_id) != source):
                 raise DialoguePreparationChanged("Session changed during dialogue preparation; retry with the current context")
             if native is not None:
                 session = {**session, "tools": deepcopy(native[0]["spec"].get("tools", []))}
@@ -435,9 +443,14 @@ def branch(service, session_id, run_id, prompt, *, command_id=None, input_id=Non
             raise NativeBranchUnavailable("context_changed")
         branch_id = identity("branch")
         epoch = control_epoch(service, session_id)
-        inherited = service.store.one("SELECT id FROM research_branches WHERE source_run_id=:run AND owns_pause=1 AND control_epoch=:epoch LIMIT 1", {"run": run_id, "epoch": epoch})
-        owns_pause = not session["paused"] and (source["status"] in {"ready", "running", "waiting", "pending_create"}
-                                               or (source["status"] == "paused" and inherited is not None))
+        # Only an explicit branch can acquire or inherit a Main pause.
+        owns_pause = False
+        if source_message_id is None:
+            owns_pause = source["status"] in {"ready", "running", "waiting", "pending_create"}
+            if source["status"] == "paused":
+                owns_pause = service.store.one("""SELECT id FROM research_branches
+                    WHERE source_run_id=:run AND owns_pause=1 AND control_epoch=:epoch LIMIT 1""",
+                    {"run": run_id, "epoch": epoch}) is not None
         messages = list(prefix)
         delivered = decoded(service.store.one("""SELECT payload FROM research_outbox
             WHERE session_id=:session AND run_id=:run AND command_id=:command""",
@@ -451,16 +464,14 @@ def branch(service, session_id, run_id, prompt, *, command_id=None, input_id=Non
         messages.append(text_message(input_id or identity("branch_task"), "user",
             "You are a dialogue branch of the SAME Main. Answer the human's current exchange; retain "
             "the frozen native prefix and actual tool results. The original research path retains "
-            "responsibility for the full goal and waits at its next model boundary for this exchange "
-            "to return. Give the useful answer or clarification without first completing the whole "
-            "research task. For a correction, explain what it changes and preserve the concrete "
-            "remaining work for the original path. Use tools when they materially answer this "
-            "exchange or carry out the human's requested immediate action; report actual work "
-            "separately from work still to do. Once the exchange is addressed, return so the same "
-            "research can continue with that understanding. Do not execute tools quoted in history "
-            "again merely to reconstruct them. Do not commit another Core Step or start a research "
-            "portfolio. Use active for consequential decisions. Return the actual findings, answer, "
+            "responsibility for the full goal and may advance beyond this snapshot. Answer from "
+            "the evidence available. For a correction, explain what changes. Leave research actions "
+            "to the original path. Use tools to answer this exchange without duplicating its work. "
+            "Do not commit a Core Step or start a Loop. Use active for consequential decisions. "
+            "Return the actual findings, answer, "
             "unfinished work and artifact references. " + response_contract(source["actor"]) + "\n\n" + prompt))
+        # A branch shares Spirit's scheduling domain but never owns research handoff.
+        messages[-1]["provider_extensions"] = {"aros": {"observation": "dialogue_branch"}}
         if owns_pause and source["status"] != "paused":
             service.store.enqueue(session_id, run_id, "control", {"operation": "pause"}, f"branch-pause:{branch_id}")
         session["model"] = deepcopy(captured["snapshot"]["spec"]["model"])
@@ -506,7 +517,7 @@ def merge_branch(service, branch_id, *, command_id=None):
         observations = branch_observations(service, run, branch, prefix)
         source = service.store.require("research_runs", branch["source_run_id"])
         # Publication can only use this branch's output, never its inherited answer.
-        # Keep the complete native snapshot and merge observations unchanged.
+        # Use the complete native response even when delivery uses source references.
         publication_run = {**run, "snapshot": {**snapshot, "messages": actual}}
         human_response = result_text(publication_run["snapshot"]) or str((snapshot.get("error") or {}).get("message", "The dialogue ended without a final response; its actual observations were retained."))
         from aros_research.context.meta_trace import output_object

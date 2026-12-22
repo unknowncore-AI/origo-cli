@@ -15,7 +15,7 @@ def release(service, source_run_id):
             or source["status"] in {"completed", "failed", "cancelled"}
             or control_epoch(service, session["id"]) != owned["control_epoch"]
             or service.store.one("""SELECT id FROM research_branches
-                WHERE source_run_id=:run AND status!='merged' LIMIT 1""", {"run": source_run_id})):
+                WHERE source_run_id=:run AND owns_pause=1 AND status!='merged' LIMIT 1""", {"run": source_run_id})):
         return
     command = f"branch-resume:{owned['id']}:{owned['control_epoch']}"
     if service.store.one("SELECT command_id FROM research_outbox WHERE command_id=:id", {"id": command}):
@@ -26,7 +26,7 @@ def release(service, source_run_id):
 
 def human_resume(service, session_id):
     # A later explicit resume renews the existing branch hold. It does not
-    # release the Main until all its branches have returned their observations.
+    # release the Main until all branches holding the pause have returned.
     epoch = control_epoch(service, session_id)
     service.db.execute("""UPDATE research_branches SET control_epoch=:epoch
         WHERE session_id=:session AND owns_pause=1""", {"epoch": epoch, "session": session_id})

@@ -53,12 +53,21 @@ def read(service, session_id, arguments, run):
         params["before"] = before
         boundary = " AND seq<:before"
     rows = service.store.all("SELECT id,seq,kind,recipient,content,human_user_id FROM research_messages "
-        "WHERE session_id=:session AND actor='human'" + boundary + " ORDER BY seq DESC"
+        "WHERE session_id=:session AND actor='human' AND kind!='mode_revision'" + boundary + " ORDER BY seq DESC"
         + (" LIMIT :limit" if pageable else ""), params)
     page = rows[:limit] if pageable else rows
+    from aros_research.core.decisions import annotate
+    annotate(service, session_id, page, for_model=True)
     content["human_messages"] = [{**row, "content": json.loads(row["content"])} for row in reversed(page)]
     content["next_before"] = rows[limit - 1]["seq"] if pageable and len(rows) > limit else None
     content["mode_selection"] = mode_view(service, session_id)
+    inquiries = service.store.all("""SELECT id,session_id,question,actor,step_id FROM research_decisions
+        WHERE session_id=:session AND status='open' ORDER BY created_at,id""", {"session": session_id})
+    if inquiries:
+        from aros_research.core.active_numbers import short_ref
+        from aros_research.core.decisions import records
+        content["open_inquiries"] = [{"inquiry_id": short_ref(item), "question": item["question"]}
+            for item in records(service, inquiries)]
     # A retained Run keeps its old tool contract until its next context boundary.
     if arguments.get("view") == "models" or "view" not in declared:
         content["model_selection"] = _model_selection(configuration(service, session_id))

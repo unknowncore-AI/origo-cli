@@ -31,7 +31,9 @@ class DeliveryFailure(Exception):
 def _body(notice):
     body = notice["preview"] + "\n\nSession: " + notice["session_id"]
     if notice.get("decision_id"):
-        body += "\nDecision: " + notice["decision_id"] + "\nReply through the original Session to continue this decision."
+        if notice.get("active_number"):
+            body += f"\nDecision #{notice['active_number']}"
+        body += "\nReply through the original Session to continue this decision."
     else:
         body += "\nOpen the original Session to read the full message and reply."
     origin = os.environ.get("AROS_NOTIFICATION_PUBLIC_ORIGIN", "").rstrip("/")

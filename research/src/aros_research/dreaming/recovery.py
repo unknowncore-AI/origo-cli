@@ -17,11 +17,11 @@ def message(identifier, payload):
 
 
 class DreamingContinuation(ContinuationService):
-    def cancel_reserved(self, job_id):
-        row = self._row(job_id)
-        with transaction(self.path, write=True, owner=("continuation", row["run_id"])) as db:
-            db.execute("UPDATE continuation_jobs SET status='cancelled' WHERE job_id=:job_id AND status='running'",
-                       {"job_id": job_id})
+    @staticmethod
+    def can_retain_initial_context(snapshot):
+        # Dreaming has already tried the original and its expandable reading
+        # view. Selection is reached only for a confirmed source partition.
+        return False
 
     def _base(self, snapshot):
         # A lossless reframing does not invalidate already adopted memory.
@@ -36,24 +36,6 @@ class DreamingContinuation(ContinuationService):
                 return {"text": "", "covered_sources": ref["covered_sources"]}, None
             snapshot = {**snapshot, "context_source_ref": ref.get("memory_source_ref")}
         return super()._base(snapshot)
-
-    def _prepare(self, job_id, request, snapshot):
-        record, spec = super()._prepare(job_id, request, snapshot)
-        routes = [snapshot["spec"]["model"], *snapshot["spec"].get("fallback_models", [])]
-        spec["fallback_models"] = routes[snapshot.get("model_index", 0) + 1:]
-        return record, spec
-
-    def settle_rejected(self, job_id):
-        """Keep the failed receipt; release only this rejected source cut."""
-        owner = "continuation:" + job_id
-        self.runs.command(owner, "cancel", {}, "dreaming-capacity-split")
-        self.runs.refresh(owner)
-        run = project_run(self.runs.rows(owner)[-1])
-        if run["status"] not in TERMINAL or not run["events_complete"]:
-            return False
-        self.cancel_reserved(job_id)
-        return True
-
 
 class DreamingRecovery:
     def __init__(self, service):
@@ -113,38 +95,8 @@ class DreamingRecovery:
         if not row or not row["record"].get("continuation_id"):
             return
         ident = row["record"]["continuation_id"]
-        try:
-            run = self.continuation.get(ident)["organizer"]
-        except KeyError:
-            return
-        operation = "cancel" if terminal else control["operation"]
-        if run and operation and run["status"] not in TERMINAL:
-            if run["status"] == "pending":
-                # Do not flush a not-yet-created organizer just to pause it.
-                # Reconcile first in case creation succeeded with a lost reply.
-                try:
-                    actual = self.gateway.get(run["run_id"])
-                except Exception as error:
-                    if not isinstance(error, KeyError) and getattr(error, "status", None) != 404:
-                        raise
-                    if operation == "cancel":
-                        self.continuation.cancel_reserved(ident)
-                    return
-                with transaction(self.path, write=True, owner=("auxiliary-run", run["run_id"])) as db:
-                    RunBindings._snapshot(db, run["run_id"], actual)
-                run = {**run, "status": actual["status"]}
-                if run["status"] in TERMINAL:
-                    return
-            if operation == "resume" and run["status"] != "paused":
-                return
-            if operation == "resume":
-                with transaction(self.path) as db:
-                    paused_here = db.execute("SELECT 1 FROM auxiliary_commands WHERE owner=:owner AND operation='pause' LIMIT 1",
-                                             {"owner": "continuation:" + ident}).fetchone()
-                if not paused_here:
-                    return
-            self.continuation.runs.command("continuation:" + ident, operation, {},
-                f"dreaming-control:{control['seq']}:{operation}:{terminal}")
+        if terminal or control["operation"] == "cancel":
+            self.continuation.retire(ident, "Dreaming stopped before context adoption")
 
     def view(self, job_id, run_id=None):
         row = self._row(job_id)
@@ -217,6 +169,12 @@ class DreamingRecovery:
                     size = max(1, size // 2)
                     pieces = self._chunks(text, origin, size, run_id + ":material:")
             parts.extend(pieces)
+        # Keep the material identity and unmodified excerpts visible, even
+        # when the reader has no tools. Full inputs remain in the Run archive.
+        protected["excerpts"] = [
+            {"field": field, "characters": len(text), **metadata,
+             **({"text": text} if len(text) <= 384 else {"start": text[:192], "end": text[-192:]})}
+            for field, text, metadata in materials if text]
         replacement = [*parts, message(run_id + ":contract", protected)]
         messages = [part for item in snapshot["messages"] for part in (replacement if item == frozen else [item])]
         return messages, {item["message_id"]: json.loads(item["content"][0]["text"])["source"] for item in parts}, False
@@ -315,15 +273,11 @@ class DreamingRecovery:
             if record.get("blocked_boundary") == record["boundary"]:
                 return
             record.update(status="organizing" if record.get("prepared") else "starting",
-                          continuation_id=None, error=None, chunk_size=None, memory_target=None)
-            record.pop("rebuild_size", None)
+                          continuation_id=None, error=None)
+            record.pop("last_resume_version", None)
             self._save(row, record)
             return
         if record["status"] == "starting":
-            if not snapshot["spec"].get("budget_group_id") and snapshot["spec"].get("budget", {}).get("max_total_tokens") is not None:
-                record.update(status="needs_capacity", error="A finite Run-only allowance cannot be copied to organizer Runs; bind an existing shared budget group")
-                self._save(row, record)
-                return
             try:
                 messages, derived, reading_view = self._initial(job, snapshot)
             except CapacityUnknown as error:
@@ -351,18 +305,7 @@ class DreamingRecovery:
         if ident is None:
             self._select(row, snapshot)
             return
-        if record["status"] == "splitting":
-            self._split(row, snapshot)
-            return
-        try:
-            continued = self.continuation.sync(ident)
-        finally:
-            self._enforce_control(job["job_id"])
-        organizer = continued["organizer"]
-        if organizer and organizer["status"] == "waiting" and organizer.get("waiting_reason") in CONTEXT_REASONS:
-            record.update(status="splitting", waiting_reason=organizer["waiting_reason"])
-            self._save(row, record)
-            return
+        continued = self.continuation.sync(ident)
         if continued["ready_for_apply"]:
             current = self.gateway.get(record["run_id"])
             if self._held(job["job_id"], current):
@@ -377,7 +320,7 @@ class DreamingRecovery:
             record.update(status="stale" if continued["status"] == "stale" else "needs_capacity",
                           error=continued.get("error") or continued["status"])
         else:
-            record["waiting_reason"] = organizer.get("waiting_reason") if organizer else None
+            record["waiting_reason"] = None
         self._save(row, record)
 
     def _select(self, row, snapshot):
@@ -391,41 +334,26 @@ class DreamingRecovery:
             record["reading_view"] = reading_view
             self._prepare(row, snapshot, messages, derived)
             return
-        memory, previous = self.continuation._base(snapshot)
+        _, previous = self.continuation._base(snapshot)
         derived = {item["message_id"] for item in snapshot["messages"] if item["message_id"] in record["derived"]}
-        candidates = _compressible(snapshot["messages"], previous, derived)
-        if not candidates:
-            if record.get("last_resume_version") == snapshot.get("context_version", 0) and previous:
-                self._rebuild_memory(row, snapshot, memory, previous)
-                return
-            if not record["completed_segments"]:
-                record.update(status="needs_capacity", error="No remaining compressible material; human context and the latest native group are retained")
-            else:
+        groups = _compressible(snapshot["messages"], previous, derived)
+        if not groups:
+            if record.get("completed_segments") and record.get("last_resume_version") != snapshot.get("context_version", 0):
                 self._prepare_resume(row, snapshot)
-                return
-            self._save(row, record)
+            else:
+                record.update(status="needs_capacity", error="Mandatory context still exceeds capacity. "
+                              "The original question and latest action are intact.")
+                self._save(row, record)
             return
-        group = candidates[0]
-        if len(group) == 1 and group[0]["message_id"] in derived and record.get("chunk_size"):
-            payload = json.loads(group[0]["content"][0]["text"])
-            if len(payload["text"]) > record["chunk_size"]:
-                self._reframe_segment(row, snapshot, group[0], record["chunk_size"])
-                return
+        ids = [item["message_id"] for group in groups for item in group]
         model = _model(snapshot)
-        window, output = model.get("context_window"), model.get("max_output_tokens")
-        target = min(8000, max(1, window // 8)) if window else 2048
-        if output:
-            target = min(target, output)
-        if record.get("memory_target"):
-            target = min(target, record["memory_target"])
-        record["memory_target"] = target
-        ident = "dreaming-context:" + digest([row["job_id"], record["boundary"], group, target,
-                                               snapshot["spec"].get("budget", {})])
+        from ..auxiliary_recovery import memory_target
+        ident = "dreaming-context:" + digest([row["job_id"], record["boundary"], ids])
         continued = self.continuation.submit(ident, run_id=record["run_id"], model=model,
-            budget=snapshot["spec"].get("budget", {}), memory_target_tokens=target,
-            source_message_ids=[item["message_id"] for item in group], derived_message_ids=sorted(derived), start=False)
-        record.update(continuation_id=ident, selected=[item["message_id"] for item in group], waiting_reason=None)
-        if continued["status"] != "running":
+            budget=snapshot["spec"].get("budget", {}), memory_target_tokens=memory_target(model),
+            source_message_ids=ids, derived_message_ids=sorted(derived), start=False)
+        record.update(continuation_id=ident, selected=ids, waiting_reason=None)
+        if continued["status"] not in {"ready", "running"}:
             record.update(status="needs_capacity", error=continued.get("error"))
         self._save(row, record)
 
@@ -435,71 +363,6 @@ class DreamingRecovery:
             "expected_revision": snapshot["revision"]}, resume_epoch=self._control(row["job_id"])["seq"],
             resume_source_ref=snapshot.get("context_source_ref"))
         self._save(row, row["record"])
-
-    def _split(self, row, snapshot):
-        record, ident = row["record"], row["record"]["continuation_id"]
-        if not self.continuation.settle_rejected(ident):
-            return
-        selected = [item for item in snapshot["messages"] if item["message_id"] in record["selected"]]
-        original = self.continuation._row(ident)["record"]["snapshot"]["messages"]
-        if selected != [item for item in original if item["message_id"] in record["selected"]]:
-            record.update(status="stale", error="The rejected source cut was changed; its coverage remains unadvanced")
-            self._save(row, record)
-            return
-        if len(selected) != 1 or selected[0]["message_id"] not in record["derived"]:
-            # A closed older assistant/tool group stays exact in the Harness
-            # archive; the organizer reads all its serialized ranges as history.
-            text = encode(selected)
-            origin = {"field": "closed_native_group", "context_version": snapshot.get("context_version", 0),
-                      "message_ids": record["selected"]}
-            parts = self._chunks(text, origin, max(1, len(text) // 2), record["run_id"] + ":material:")
-            messages, inserted = [], False
-            for item in snapshot["messages"]:
-                if item["message_id"] in record["selected"]:
-                    if not inserted:
-                        messages.extend(parts)
-                        inserted = True
-                else:
-                    messages.append(item)
-            derived = {**record["derived"], **{part["message_id"]: json.loads(part["content"][0]["text"])["source"] for part in parts}}
-            record.update(continuation_id=None, waiting_reason=None)
-            self._prepare(row, snapshot, messages, derived)
-            return
-        fragment = json.loads(selected[0]["content"][0]["text"])
-        size = len(fragment["text"]) // 2
-        if size < 1:
-            record.update(status="needs_capacity", error="Mandatory context exceeds the selected route capacity; no source was discarded")
-            self._save(row, record)
-            return
-        record.update(continuation_id=None, waiting_reason=None, chunk_size=size)
-        self._reframe_segment(row, snapshot, selected[0], size)
-
-    def _reframe_segment(self, row, snapshot, selected, size):
-        record = row["record"]
-        payload = json.loads(selected["content"][0]["text"])
-        parts = self._chunks(payload["text"], payload["source"], size, record["run_id"] + ":material:")
-        messages = [part for item in snapshot["messages"] for part in (parts if item == selected else [item])]
-        derived = {key: value for key, value in record["derived"].items() if key != selected["message_id"]}
-        derived.update({part["message_id"]: json.loads(part["content"][0]["text"])["source"] for part in parts})
-        self._prepare(row, snapshot, messages, derived)
-
-    def _rebuild_memory(self, row, snapshot, memory, previous):
-        record = row["record"]
-        old_size, target = record.get("rebuild_size"), record.get("memory_target", 2048)
-        if target <= 1 or (old_size is not None and len(memory["text"]) >= old_size):
-            record.update(status="needs_capacity", error="Organized memory did not shrink enough for this capacity boundary; complete sources remain saved")
-            self._save(row, record)
-            return
-        parts = self._chunks(memory["text"], {"field": "previous_continuation_memory",
-            "message_id": previous["message_id"], "source_ref": snapshot["context_source_ref"]},
-            record.get("chunk_size") or 8192, record["run_id"] + ":material:")
-        derived = {part["message_id"]: json.loads(part["content"][0]["text"])["source"] for part in parts}
-        messages = [part for item in snapshot["messages"] for part in (parts if item == previous else [item])]
-        # Reset only the text being rebuilt, not its inherited source coverage.
-        source_ref = encode({"schema": PARTITION, "rebuild_memory": True, "covered_sources": memory["covered_sources"],
-                             "memory_source_ref": snapshot["context_source_ref"]})
-        record.update(memory_target=max(1, target // 2), rebuild_size=len(memory["text"]), continuation_id=None)
-        self._prepare(row, {**snapshot, "context_source_ref": source_ref}, messages, derived)
 
     def _resume(self, row, snapshot):
         record = row["record"]

@@ -89,19 +89,16 @@ class ResearchService:
             admission_source = self.admission_context_source(state) if for_admission else None
             review = None
             if not task:
-                from .loops import context as loop_context
+                from aros_research.context.meta_trace import research_relay
                 from aros_research.spirit.boundary import continuation
-                loop = loop_context(self, state) or {}
                 review = continuation(self, session_id)
-                next_task = review.get("task") if review else None
-                if not next_task:
-                    previous = next((step for step in reversed(state["steps"])
-                        if step["loop_id"] == state["current_loop"] and step["status"] == "committed"), None)
-                    from aros_research.context.meta_trace import research_relay
-                    next_task = research_relay(previous["meta_trace"]).get("rx_task", "") if previous else ""
-                human = next((row for row in reversed(state["conversation"]) if row["actor"] == "human"), None)
+                previous = next((step for step in reversed(state["steps"])
+                    if step["loop_id"] == state["current_loop"] and step["status"] == "committed"), None)
+                relay = research_relay(previous["meta_trace"]).get("rx_task", "") if previous else ""
+                human = next((row for row in reversed(state["conversation"]) if row["actor"] == "human"
+                              and row["kind"] not in ("mode_revision", "goal_revision")), None)
                 text = "\n".join(block.get("text", "") for block in human["content"]) if human else ""
-                task = "\n".join(dict.fromkeys(item for item in (state["goal"], loop.get("task"), next_task, text) if item))
+                task = "\n".join(dict.fromkeys(item for item in (state["goal"], relay, text) if item))
         entries = deepcopy(self.shared_context(session["scope"], task=task))
         history = {}
         if self.history_context:
@@ -146,7 +143,9 @@ class ResearchService:
         from aros_research.instruction_access import main_tools
         model_mode = None if kwargs.get("kind") == "dialogue" else session["mode"]
         model, _ = resolve(self, session["id"], kwargs["actor"], mode=model_mode)
-        session = {**session, "model": model, "groups": self.organization.for_session(session["id"])}
+        from .context_policy import configuration
+        session = {**session, "model": model, "groups": self.organization.for_session(session["id"]),
+                   "context_policy": configuration(self, session["id"], model=model)["context_policy"]}
         shared = shared_snapshot if shared_snapshot is not None else self.read_shared_context(session["id"])
         session["instruction_record"] = read(self, session["id"],
             target="spirit" if kwargs["actor"] == "SessionSpirit" else "core")
@@ -353,17 +352,22 @@ class ResearchService:
             return self.snapshot(ident)
         return {"id": ident, "command_id": command_id}
 
-    def start_loop(self, session_id, *, goal=None, mode=None, max_steps=UNSET, stage=None, task=None, delivery_task=None, command_id=None, caller_run_id=None, expected_domain_revision=None, include_snapshot=True):
+    def start_loop(self, session_id, *, goal=None, mode=None, max_steps=UNSET, stage=None,
+                    agent=None, phase=None, delivery=False, command_id=None, caller_run_id=None,
+                    expected_domain_revision=None, include_snapshot=True):
         from aros_research.loop_work import coordinate, refresh
         with coordinate(self, session_id):
             if not self.db.in_transaction:
                 refresh(self, session_id)
-            result = self._start_loop(session_id, goal=goal, mode=mode, max_steps=max_steps, stage=stage, task=task, delivery_task=delivery_task,
+            result = self._start_loop(session_id, goal=goal, mode=mode, max_steps=max_steps, stage=stage,
+                                      agent=agent, phase=phase, delivery=delivery,
                                       command_id=command_id, caller_run_id=caller_run_id,
                                       expected_domain_revision=expected_domain_revision)
             return self.snapshot(session_id) if include_snapshot else result
 
-    def _start_loop(self, session_id, *, goal=None, mode=None, max_steps=UNSET, stage=None, task=None, delivery_task=None, command_id=None, caller_run_id=None, expected_domain_revision=None):
+    def _start_loop(self, session_id, *, goal=None, mode=None, max_steps=UNSET, stage=None,
+                    agent=None, phase=None, delivery=False, command_id=None, caller_run_id=None,
+                    expected_domain_revision=None):
         from aros_research.loop_work import can_start, cancelled_handoff, check
         from aros_research.client import HarnessError
         from .execution_control import command_cursor, dispatch_controls, read
@@ -374,10 +378,8 @@ class ResearchService:
             request["expected_domain_revision"] = expected_domain_revision
         if max_steps is not UNSET:
             request["max_steps"] = max_steps
-        if task is not None:
-            request["task"] = nonempty(task, "task")
-        if delivery_task is not None:
-            request["delivery_task"] = nonempty(delivery_task, "delivery_task")
+        from .loops import start_options
+        request.update(start_options(agent, phase, delivery))
         if stage is not None:
             if stage not in {"research", "delivery"}:
                 raise ValueError("Agent Loop stage must be research or delivery")
@@ -385,7 +387,8 @@ class ResearchService:
         if command_id and max_steps is UNSET:
             previous = self.store.one("SELECT operation,request FROM research_commands WHERE id=:id", {"id": command_id})
             if previous and previous["operation"] == "start_loop":
-                retained = json.loads(previous["request"])
+                from aros_research.loop_compat import start_fields
+                retained = start_fields(json.loads(previous["request"]))
                 if retained.get("max_steps") is None and {key: value for key, value in retained.items() if key != "max_steps"} == request:
                     request = retained
         domain_revision = None
@@ -435,18 +438,19 @@ class ResearchService:
                 count = self._step_count(session_id)
                 available = None if session["max_steps"] is None else session["max_steps"] - count
                 from .loops import create, completed_handoff
-                delivery = completed_handoff(self, session_id, research_only=True)
-                next_stage = stage or ("delivery" if delivery else "research")
+                prior_research = completed_handoff(self, session_id, research_only=True)
+                next_stage = stage or ("delivery" if prior_research else "research")
                 limit = available if max_steps in (UNSET, None) else max_steps
-                if delivery_task is not None and next_stage != "research":
-                    raise ValueError("An agreed delivery task belongs to the preceding research Loop")
+                if delivery and next_stage != "research":
+                    raise ValueError("Only a research Loop can schedule a delivery")
                 if available is not None and (available <= 0 or type(limit) is int and limit > available):
                     raise ValueError("Loop exceeds the remaining cumulative Step budget. "
                                      f"This Session has used {count} of {session['max_steps']} Steps.")
                 if limit is not None and (type(limit) is not int or limit < 1):
                     raise ValueError("The Loop Step limit must be a positive integer")
                 handoff = completed_handoff(self, session_id) or handoff
-                ident = create(self, session, mode=mode, max_steps=limit, stage=next_stage, task=task, delivery_task=delivery_task, handoff=handoff,
+                ident = create(self, session, mode=mode, max_steps=limit, stage=next_stage,
+                               agent=agent, phase=phase, delivery=delivery, handoff=handoff,
                                initiator_run_id=caller_run_id, expected_domain_revision=domain_revision)
                 transition = {"handoff": handoff} if handoff is not None else {}
                 if domain_revision is not None:
@@ -472,7 +476,7 @@ class ResearchService:
         from aros_research.guidance_trace import enqueue_goal
         enqueue_goal(self, session["id"], revision)
 
-    def revise_goal(self, session_id, goal, *, reason, expected_revision, source_message_id=None, command_id=None, include_snapshot=True):
+    def revise_goal(self, session_id, goal, *, reason, expected_revision, source_message_id=None, command_id=None, include_snapshot=True, author="human"):
         nonempty(goal, "goal")
         nonempty(reason, "reason")
         request = dict(session_id=session_id, goal=goal, reason=reason, expected_revision=expected_revision,
@@ -483,7 +487,7 @@ class ResearchService:
                 if expected_revision != session["goal_revision"]:
                     raise ValueError("Goal changed; read its current revision")
                 self._revise_goal(session, goal, reason, source_message_id)
-                mid = self.store.message(session_id, "human", [{"type": "text", "text": goal}],
+                mid = self.store.message(session_id, author, [{"type": "text", "text": goal}],
                                          kind="goal_revision", source_message_id=source_message_id)
                 self._deliver_message(mid)
                 self.store.remember(command_id, "revise_goal", request, {"revision": expected_revision + 1})
@@ -563,6 +567,8 @@ class ResearchService:
             "SELECT id,loop_id,ordinal,role,phase,status,run_id,meta_trace,artifacts,created_at,committed_at FROM research_steps WHERE session_id=:session ORDER BY ordinal", {"session": session_id})]
         session["conversation"] = [decoded(row, "content") for row in self.store.all(
             "SELECT * FROM research_messages WHERE session_id=:session ORDER BY seq", {"session": session_id})]
+        from .decisions import annotate
+        annotate(self, session_id, session["conversation"], for_model=True)
         session["pending_human_message_ids"] = [row["message_id"] for row in self.store.all(
             "SELECT message_id FROM research_replies WHERE session_id=:session AND state IN ('pending','awaiting','needs_attention')",
             {"session": session_id})]
@@ -769,26 +775,29 @@ class ResearchService:
     def communication(self, session_id, text, *, actor, command_id=None):
         return self.message(session_id, text, actor=actor, command_id=command_id)
 
-    def _deliver_message(self, message_id, *, source_run_id=None, observations=None, exclude_run_ids=(), reuse=False):
+    def _deliver_message(self, message_id, *, source_run_id=None, observations=None, exclude_run_ids=(), reuse=False, in_reply_to=None):
         from aros_research.knowledge.human_sources import content as message_content
         message = decoded(self.store.require("research_messages", message_id), "content")
         delivery_id = f"{message_id}:result:{source_run_id}" if reuse else message_id
         condition = "session_id=:session AND consumed=0 AND kind IN ('core','spirit','branch','dialogue')"
         params = {"session": message["session_id"]}
-        # A revised Session goal applies to every active Main, including a
-        # Spirit still working alongside Core. Ordinary chat keeps its owner.
-        if message["actor"] == "human" and message["kind"] != "goal_revision":
+        parallel_source = None
+        # A mode notice follows the same route as the selection that prompted it.
+        # A revised goal still applies to every active Main.
+        if message["kind"] == "mode_revision" or (message["actor"] == "human" and message["kind"] != "goal_revision"):
             from aros_research.spirit.routing import reply_route
             current, plan = reply_route(self, message["session_id"], message["recipient"])
             if current is None:
                 return
             condition += " AND (id=:main OR id=:reply)"
             params.update(main=current["id"], reply=plan.get("run_id"))
+            if message["kind"] == "communication" and (plan["kind"] == "branch" or plan.get("branch_id")):
+                parallel_source = current["id"]
         observation_text = None
         for run in self.store.all(f"SELECT id,actor,status FROM research_runs WHERE {condition}", params):
             if run["status"] in TERMINAL or run["id"] == source_run_id or run["id"] in exclude_run_ids:
                 continue
-            if source_run_id is None and run["actor"] == message["actor"]:
+            if source_run_id is None and run["actor"] == message["actor"] and message["kind"] != "goal_revision":
                 continue
             if message["recipient"] not in (None, run["actor"]):
                 continue
@@ -796,12 +805,22 @@ class ResearchService:
             if author == "human" and message.get("human_user_id"):
                 author += " " + encode({"user_id": message["human_user_id"]})
             tools = []
-            if not reuse:
+            if not reuse and message.get("sources"):
                 spec = self.store.one("SELECT spec FROM research_runs WHERE id=:id", {"id": run["id"]})
                 tools = json.loads(spec["spec"]).get("tools") or []
             content = ([{"type": "text", "text": "Additional observations for the previously published message."}]
                        if reuse else [{"type": "text", "text": f"Session message from {author} ({message['kind']})"},
                                       *message_content(message, tools=tools)])
+            if in_reply_to:
+                from .active_numbers import short_ref
+                from .decisions import prompt
+                content[0]["text"] += f" in reply to #{short_ref(in_reply_to)} " + encode(prompt(in_reply_to))
+            if run["id"] == parallel_source:
+                content[0]["text"] += ". A dialogue branch handles the reply. Apply any corrections here without replying twice."
+            if (observations and message["kind"] == "branch_result"
+                    and any(item["message_id"] == message["source_message_id"] for item in observations["messages"])):
+                # The branch's final message is already present in the observations below.
+                content = content[:1]
             wire = {"message_id": f"{delivery_id}:{run['id']}", "role": "user", "content": content}
             if source_run_id and observations is not None:
                 if observation_text is None:
@@ -817,7 +836,7 @@ class ResearchService:
             self.store.enqueue(message["session_id"], run["id"], "input", wire, f"input:{run['id']}:{delivery_id}")
 
     def request_decision(self, session_id, question, options, *, actor, questions=None, step_id=None,
-                         run_id=None, tool_call_id=None, command_id=None):
+                         run_id=None, tool_call_id=None, command_id=None, inquiry=False):
         from .decisions import questions as question_list, read as read_decision
         validate_actor(actor)
         nonempty(question, "question")
@@ -827,6 +846,8 @@ class ResearchService:
         command_id = command_id or (f"active:{run_id}:{tool_call_id}" if tool_call_id else None)
         request = dict(session_id=session_id, question=question, options=options, actor=actor,
                        step_id=step_id, run_id=run_id, tool_call_id=tool_call_id)
+        if inquiry:
+            request["inquiry"] = True
         if questions is not None:
             request["questions"] = questions
         with self.store.transaction(session_id, command_id=command_id):
@@ -845,14 +866,15 @@ class ResearchService:
                 ident = identity("decision")
                 self.db.execute("""INSERT INTO research_decisions
                     (id,session_id,actor,step_id,run_id,tool_call_id,question,options,questions,goal_revision,status,created_at)
-                    VALUES(:id,:session,:actor,:step,:run,:call,:question,:options,:questions,:revision,'pending',:created)""",
+                    VALUES(:id,:session,:actor,:step,:run,:call,:question,:options,:questions,:revision,:status,:created)""",
                     {"id": ident, "session": session_id, "actor": actor, "step": step_id, "run": run_id,
                      "call": tool_call_id, "question": question, "options": encode(options),
                      "questions": encode(questions) if questions is not None else None,
-                     "revision": session["goal_revision"], "created": now()})
+                     "revision": session["goal_revision"], "created": now(), "status": "open" if inquiry else "pending"})
                 mid = self.store.message(session_id, actor, [{"type": "text", "text": question}],
                     kind="decision_request", step_id=step_id, source_run_id=run_id, source_tool_call_id=tool_call_id)
-                self.store.event(session_id, "decision_requested", {"decision_id": ident, "actor": actor, "message_id": mid})
+                self.store.event(session_id, "decision_requested", {"decision_id": ident, "actor": actor, "message_id": mid,
+                    **({"inquiry": True} if inquiry else {})})
                 self.store.remember(command_id, "decision", request, {"id": ident})
         return read_decision(self, ident)
 
@@ -892,10 +914,10 @@ class ResearchService:
                     if reply and reply["human_user_id"] in (None, human_id):
                         replay_request = legacy
             if not self.store.replay(command_id, "resolve_decision", replay_request):
-                decision = decoded(self.store.require("research_decisions", decision_id), "answers")
+                decision = read_decision(self, decision_id)
                 if decision["status"] == "withdrawn":
                     raise ValueError("This decision was withdrawn; it has no human answer")
-                if decision["status"] != "pending":
+                if decision["status"] not in ("pending", "open"):
                     if decision["answer"] != answer or decision["answers"] != answers:
                         raise ValueError("Decision already answered; send a new correction")
                 else:
@@ -904,10 +926,14 @@ class ResearchService:
                                      "resolved": now(), "id": decision_id})
                     mid = self.store.message(decision["session_id"], "human", [{"type": "text", "text": answer}],
                                              kind="decision_reply", step_id=decision["step_id"])
-                    if decision["tool_call_id"]:
+                    if decision["status"] == "open":
+                        # The question already returned its receipt. Its answer belongs to the active Main.
+                        self._deliver_message(mid, in_reply_to=decision)
+                    elif decision["tool_call_id"]:
                         asked_by_session = self.store.one("SELECT id FROM research_commands WHERE id=:id",
                             {"id": f"session-decision:{decision['run_id']}:{decision['tool_call_id']}"})
-                        result = tool_result(decision["tool_call_id"], {"decision_id": decision_id,
+                        from .active_numbers import short_ref
+                        result = tool_result(decision["tool_call_id"], {"decision_id": short_ref(decision),
                             "status": "resolved", "human_response": answer,
                             **({"answers": answers} if answers is not None else {}),
                             "goal_revision_at_request": decision["goal_revision"],
@@ -931,27 +957,45 @@ class ResearchService:
         run = self.store.require("research_runs", run_id)
         if run["session_id"] != session_id or run["actor"] != actor:
             raise ValueError("Use the actual Run's actor and Session")
+        from .active_numbers import numbers, short_ref
         command = f"active:{run_id}:{tool_call_id}"
-        if arguments.get("mode") == "communication":
+        mode = arguments.get("mode")
+        if "inquiry_id" in arguments:
+            from .decisions import require_inquiry
+            if mode != "decision" or set(arguments) != {"mode", "inquiry_id"}:
+                raise ValueError("Use only mode=decision and inquiry_id to wait on the original question")
+            return require_inquiry(self, run, tool_call_id, arguments["inquiry_id"])
+        if mode == "communication":
             from aros_research.spirit.publication import publish_active
-            message = publish_active(self, run, tool_call_id, arguments["message"])
+            message = publish_active(self, run, tool_call_id, arguments.get("message"))
+            ref = str(numbers(self, session_id).get(message["id"], message["id"]))
+            if run["kind"] == "spirit" and run["step_id"]:
+                from aros_research.spirit.boundary import _review
+                if (_review(self, run_id) or {}).get("routing"):
+                    return {"status": "completed", "result": tool_result(tool_call_id, {
+                        "status": "recorded", "published_message_id": ref})}
             return {"status": "completed", "result": tool_result(tool_call_id, {
-                "status": "recorded", "published_message_id": message["id"],
+                "status": "recorded", "published_message_id": ref,
                 "final_response": {
                     **({} if run["kind"] == "core" else {"Method": "Spirit-Response" if actor == "SessionSpirit" else "Main-Response"}),
-                    "published_message_id": message["id"], "message": ""},
+                    "published_message_id": ref, "message": ""},
                 "instruction": "This message is already visible to the human; this publication receipt "
                     "needs no acknowledgement. When this Run's work is complete, return the final response "
                     "directly as assistant output, not through another active call. Include published_message_id "
                     "and omit message or leave it empty to reuse this answer. "
                     "Use message only for new human-facing content. Retain all required research fields, "
                     "including the full Meta-Trace for a Core Step."})}
-        if arguments.get("mode") == "decision_request":
-            decision = self.request_decision(session_id, arguments["message"], arguments.get("options", []),
+        if mode in ("inquiry", "decision", "decision_request"):
+            decision = self.request_decision(session_id, arguments.get("message"), arguments.get("options", []),
                 actor=actor, questions=arguments.get("questions"), run_id=run_id,
-                tool_call_id=tool_call_id, command_id=command)
+                tool_call_id=tool_call_id, command_id=command, inquiry=mode == "inquiry")
+            if mode == "inquiry":
+                return {"status": "completed", "result": tool_result(tool_call_id, {
+                    "status": "published", "inquiry_id": short_ref(decision),
+                    "published_message_id": short_ref(decision),
+                    "instruction": "Continue research. An optional reply will arrive as a Session message."})}
             return {"status": "waiting_for_human", "decision": decision}
-        raise ValueError("active supports communication or decision_request; there are no participation modes")
+        raise ValueError("active supports communication, inquiry or decision")
 
     def handle_session(self, session_id, arguments, *, actor, run_id, tool_call_id):
         from aros_research.spirit.control import handle_session

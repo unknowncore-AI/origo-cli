@@ -6,7 +6,7 @@ from ..context.capacity import input_limit
 from ..context.capacity import initial_input_limit as initial_limit
 from .store import encode, identity
 
-DEFAULT = {"target_input_tokens": 250000}
+DEFAULT = {"target_input_tokens": 300_000}
 UNSET = object()
 
 
@@ -30,12 +30,18 @@ def validate(policy):
     return deepcopy(policy)
 
 
-def configuration(service, session_id):
-    service.store.require("research_sessions", session_id)
+def working_target(model):
+    """Default for new contexts. Preserve configured limits and provider capacity separately."""
+    return DEFAULT.copy()
+
+
+def configuration(service, session_id, *, model=None):
+    session = service.store.require("research_sessions", session_id)
     row = service.store.one("SELECT policy,revision FROM research_context_policies WHERE session_id=:session",
                             {"session": session_id})
     return {"session_id": session_id, "revision": row["revision"] if row else 0,
-            "context_policy": json.loads(row["policy"]) if row else deepcopy(DEFAULT)}
+            "context_policy": json.loads(row["policy"]) if row else working_target(
+                model if model is not None else (json.loads(session["model"]) or {}))}
 
 
 def configure(service, session_id, *, context_policy, apply_to_running=False,

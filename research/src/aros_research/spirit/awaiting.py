@@ -195,7 +195,8 @@ def _human_inputs(service, run, tool_call_id, after, native):
     input_id = json_text(service.db.dialect, "o.payload", "message_id")
     humans = service.store.all(f"""SELECT m.id,m.seq,{input_id} AS input_id FROM research_messages m
         LEFT JOIN research_outbox o ON o.run_id=:run AND o.operation='input' AND o.command_id=:prefix || m.id
-        WHERE m.session_id=:session AND m.actor='human' AND (m.recipient IS NULL OR m.recipient=:actor)
+        WHERE m.session_id=:session AND m.actor='human' AND m.kind!='mode_revision'
+        AND (m.recipient IS NULL OR m.recipient=:actor)
         AND (o.command_id IS NOT NULL{unread}) ORDER BY m.seq""", params)
     from .continuity import organized_inputs
     visible = {message["message_id"] for message in native[:call_index] if message.get("role") == "user"}
@@ -209,7 +210,7 @@ def _human_inputs(service, run, tool_call_id, after, native):
     if not selected:
         return []
     params = {f"message{index}": identifier for index, identifier in enumerate(selected)}
-    return service.store.all("SELECT id,content,sources FROM research_messages WHERE id IN ("
+    return service.store.all("SELECT id,kind,content,sources FROM research_messages WHERE id IN ("
                              + ",".join(":" + key for key in params) + ") ORDER BY seq", params)
 
 
@@ -240,7 +241,7 @@ def handle_wait(service, session_id, arguments, *, actor, run_id, tool_call_id):
         return {"status": "completed", "result": tool_result(tool_call_id, json.loads(saved["result"]))}
     initial_human_seq = service.db.execute(
         """SELECT COALESCE(MAX(seq),0) FROM research_messages WHERE session_id=:session AND actor='human'
-        AND (recipient IS NULL OR recipient=:actor)""", {"session": session_id, "actor": actor}).fetchone()[0]
+        AND kind!='mode_revision' AND (recipient IS NULL OR recipient=:actor)""", {"session": session_id, "actor": actor}).fetchone()[0]
     after = saved["human_seq"] if saved else initial_human_seq
     native = json.loads(run["snapshot"] or "{}").get("messages", [])
     if _human_inputs(service, run, tool_call_id, after, native):
@@ -274,9 +275,16 @@ def handle_wait(service, session_id, arguments, *, actor, run_id, tool_call_id):
             return {"status": "waiting_for_condition", "wait_id": identifier}
         result = {"status": status, "condition": condition, "observed": observed}
         if status == "human_input":
-            result["human_messages"] = [{"id": human["id"], "content": json.loads(human["content"]),
-                **({"sources": json.loads(human["sources"])} if human["sources"] != "[]" else {})} for human in humans]
-            result["human_message"] = result["human_messages"][-1]
+            from ..core.decisions import annotate
+            annotate(service, session_id, humans, for_model=True)
+            for human in humans:
+                human.pop("kind")
+                human["content"] = json.loads(human["content"])
+                sources = json.loads(human.pop("sources"))
+                if sources:
+                    human["sources"] = sources
+            result["human_messages"] = humans
+            result["human_message"] = humans[-1]
         service.db.execute("UPDATE research_waits SET status=:status,result=:result,resolved_at=:time WHERE id=:id",
                            {"status": status, "result": encode(result), "time": now(), "id": identifier})
         service.store.event(session_id, "wait_resolved", {"run_id": run_id, "tool_call_id": tool_call_id, "status": status})

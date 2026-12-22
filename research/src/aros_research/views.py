@@ -99,7 +99,7 @@ def conversation_outline(service, session_id, *, before=None, limit=80):
         raise ValueError("Page size must be between 1 and 1000")
     service.store.require("research_sessions", session_id)
     params = {"session": session_id, "limit": limit + 1}
-    condition = "m.session_id=:session AND m.actor='human'"
+    condition = "m.session_id=:session AND m.actor='human' AND m.kind!='mode_revision'"
     if before is not None:
         condition += " AND m.seq<:before"
         params["before"] = before

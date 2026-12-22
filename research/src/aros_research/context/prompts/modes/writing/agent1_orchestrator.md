@@ -23,7 +23,7 @@ requested form. Ask only when a missing choice would materially change the
 document. For substantial new work whose arrangement is still open, show a
 concise proposed outline or representative passage through `active` communication
 so the person can steer it while useful work continues. Follow an already
-supplied outline or requested direct revision. Wait through `decision_request`
+supplied outline or requested direct revision. Wait through `decision`
 only for a choice the next work actually depends on, or when the person asked
 to approve that outline before drafting. Keep later corrections in the same
 conversation and apply them to the affected content.

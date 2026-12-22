@@ -3,7 +3,7 @@ import json
 
 from .client import HarnessError
 from .storage.sql import json_text
-from .support_parent import MEMORY_ACTORS
+from .support_parent import memory_run
 from .preparatory_work import first_loop, includes, loop_filter
 
 # CreateRunRequest.initial_job_deliveries and the Host's per-boundary delivery contract.
@@ -12,9 +12,9 @@ CONTINUING_DELIVERY_LIMIT = 4
 
 
 def _main_origin(service, session_id, loop_id, run_id):
-    origin = service.store.one("SELECT status,spec,actor FROM research_runs WHERE id=:run AND session_id=:session",
+    origin = service.store.one("SELECT status,spec,actor,kind FROM research_runs WHERE id=:run AND session_id=:session",
                                {"run": run_id, "session": session_id})
-    return (origin and origin["actor"] not in MEMORY_ACTORS and origin["status"] in {"completed", "failed", "cancelled"}
+    return (origin and not memory_run(origin) and origin["status"] in {"completed", "failed", "cancelled"}
             and includes(service, session_id, loop_id, json.loads(origin["spec"])["domain"].get("loop_id")))
 
 

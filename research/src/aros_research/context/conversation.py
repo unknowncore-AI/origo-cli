@@ -1,5 +1,7 @@
 """Select original dialogue not yet represented by published working memory."""
 
+from aros_research.human_identity import attributed
+
 
 def authored_goal_revision(session, conversation):
     source = session.get("goal_source") or {}
@@ -11,7 +13,7 @@ def authored_goal_revision(session, conversation):
 
 
 def select_conversation(session, actor, published=None):
-    rows = [row for row in session["conversation"] if row.get("recipient") in (None, actor)]
+    rows = [attributed(row) for row in session["conversation"] if row.get("recipient") in (None, actor)]
     latest = next((row["id"] for row in reversed(rows) if row["actor"] == "human"), None)
     pending = set(session.get("pending_human_message_ids", []))
     through = (published.get("source_cut") or {}).get("through_message", 0) if published else 0

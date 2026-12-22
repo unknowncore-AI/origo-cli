@@ -4,6 +4,7 @@ from __future__ import annotations
 from aros_research.context.compiler import text_message
 from aros_research.core.service import TERMINAL, decoded
 from aros_research.core.store import encode, now
+from aros_research.human_identity import message_author
 from aros_research.ttcs import Conflict
 from .dialogue import DialoguePreparationChanged, NativeBranchUnavailable, association, branch, main_dialogue, spirit
 from .routing import branch_plan, reply_route
@@ -27,6 +28,7 @@ def _assignment_wait(service, reply, error):
 
 
 def _has_answer(service, run, messages):
+    from aros_research.core.active_numbers import message_id
     from aros_research.context.meta_trace import output_object, result_text
     from aros_research.outputs import messages as authored_messages
     from .publication import _published
@@ -61,14 +63,15 @@ def _has_answer(service, run, messages):
                     receipt = output_object(result_text({"result": {"content": message.get("content", [])}}))
                 except ValueError:
                     continue
-                if receipt.get("published_message_id", receipt.get("message_id")) == item["id"]:
+                ref = receipt.get("published_message_id", receipt.get("message_id"))
+                if message_id(service, run["session_id"], ref) == item["id"]:
                     return True
     return False
 
 
 def response_to_message(service, session_id, message_id, command_id=None):
     message = service.store.require("research_messages", message_id)
-    if message["session_id"] != session_id or message["actor"] != "human":
+    if message["session_id"] != session_id or message_author(message) != "human":
         raise ValueError("Reply to an actual human message in this Session")
     command_id = command_id or f"respond:{message_id}"
     request = dict(session_id=session_id, message_id=message_id)
@@ -104,7 +107,7 @@ def retry_reply(service, session_id, message_id, *, command_id):
                 raise Conflict("Session is cancelled")
             message = service.store.require("research_messages", message_id)
             reply = reply_record(service, message_id)
-            if message["session_id"] != session_id or message["actor"] != "human":
+            if message["session_id"] != session_id or message_author(message) != "human":
                 raise ValueError("Retry an actual human message in this Session")
             if not reply or reply["state"] != "needs_attention":
                 raise Conflict("This human reply does not need retry")
@@ -268,6 +271,12 @@ def reconcile_replies(service, session_id):
                 answered = (boundary is not None
                             and _has_answer(service, run, messages[boundary + 1:]))
                 if paused and not answered:
+                    continue
+                # A worker can consume a branch before another worker merges
+                # its answer. Only the merge publishes the final branch result.
+                if (finished and not answered and run["kind"] == "branch"
+                        and service.store.one("""SELECT id FROM research_branches
+                            WHERE run_id=:run AND owns_pause=0 AND status!='merged'""", {"run": run["id"]})):
                     continue
                 if reply["state"] == "needs_attention" and not answered:
                     continue

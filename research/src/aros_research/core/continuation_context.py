@@ -32,9 +32,10 @@ def messages(service, session, step, prior, checkpoint):
     seen = {message["message_id"] for message in native}
     from aros_research.spirit.continuity import organized_inputs
     seen.update(organized_inputs(service, prior["id"], native))
-    conversation = {row["id"]: row for row in session["conversation"]}
-    covered = seen.intersection(conversation)
     from aros_research.context.conversation import authored_goal_revision
+    from aros_research.human_identity import attributed
+    conversation = {row["id"]: attributed(row) for row in session["conversation"]}
+    covered = seen.intersection(conversation)
     authored_goal = authored_goal_revision(checkpoint, conversation.values())
     if authored_goal:
         frozen_goal = next((row for row in checkpoint.get("messages", [])

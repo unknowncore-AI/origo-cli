@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 from aros_research.context.meta_trace import is_meta_trace, output_object, result_source, result_text
 from aros_research.context.native_source import _continuation_snapshots, reference
+from aros_research.human_identity import message_author
 from aros_research.outputs import authored
 from aros_research.spirit.observations import project
 from aros_research.storage.sql import json_text
@@ -172,7 +173,7 @@ class _Sources:
         if kind == "message":
             row = self.one("SELECT * FROM research_messages WHERE id=:id AND session_id=:session",
                            id=data.get("message_id"))
-            if not row or row["actor"] != "human" or _observer(row.get("recipient")) or _observer(row["kind"]):
+            if not row or message_author(row) != "human" or _observer(row.get("recipient")) or _observer(row["kind"]):
                 return None
             if row.get("source_run_id") and not self.main(self.run(row["source_run_id"])):
                 return None

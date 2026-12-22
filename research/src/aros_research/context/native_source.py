@@ -3,7 +3,7 @@ from copy import deepcopy
 from contextlib import closing
 import json
 
-from aros_research.core.run_identity import registered
+from aros_research.core.run_identity import registered, same_owner
 from aros_research.core.store import encode
 from aros_research.database import connect
 from aros_research.spirit.observations import project
@@ -45,10 +45,15 @@ def inherited_steps(service, context):
     return [(session_id, step, cuts[session_id]) for session_id, step in records if session_id in cuts]
 
 
-def _continuation_snapshots(service, session_id, run_id, *, revision=None, job_id=None, through=None):
-    owners = {row["id"] for row in service.store.all("""SELECT id FROM research_context_requests
-        WHERE session_id=:session AND run_id=:run AND (CAST(:cut AS TEXT) IS NULL OR created_at<=:cut)""",
-        {"session": session_id, "run": run_id, "cut": through})}
+def _continuation_snapshots(service, session_id, run_id, *, revision=None, job_id=None, through=None, observer=None):
+    if observer:
+        # Observer continuations are private to that Run and have no entry in
+        # the main Session's context requests.
+        owners = {job_id}
+    else:
+        owners = {row["id"] for row in service.store.all("""SELECT id FROM research_context_requests
+            WHERE session_id=:session AND run_id=:run AND (CAST(:cut AS TEXT) IS NULL OR created_at<=:cut)""",
+            {"session": session_id, "run": run_id, "cut": through})}
     if not owners or (job_id is not None and job_id not in owners):
         return []
     # ResearchApplication uses sibling domain targets with the same storage
@@ -73,6 +78,8 @@ def _continuation_snapshots(service, session_id, run_id, *, revision=None, job_i
                 if not snapshot or (revision is not None and snapshot.get("revision") != revision):
                     continue
                 spec = snapshot.get("spec", {})
+                if observer and not same_owner(spec, observer):
+                    continue
                 if spec.get("run_id") == run_id and spec.get("domain", {}).get("session_id") == session_id:
                     result.append((row["rowid"], {"continuation_job_id": row["job_id"]}, snapshot))
         return [(origin, snapshot) for _, origin, snapshot in
@@ -167,18 +174,28 @@ def read_source(service, ref, *, caller, offset=0, limit=65536, original=False, 
                 raise KeyError(index)
             message["content"] = [message["content"][index]]
         return _page(ref, spec, message, offset, limit)
+    directory = "continuation_job_id" in ref and "message_id" not in ref
     if (ref.get("kind") != KIND or set(ref) - {"kind", *FIELDS}
-            or any(not isinstance(ref.get(key), str) or not ref[key] for key in ("run_id", "message_id"))
+            or not isinstance(ref.get("run_id"), str) or not ref["run_id"]
+            or (directory and (original or "content_index" in ref))
+            or (not directory and (not isinstance(ref.get("message_id"), str) or not ref["message_id"]))
             or type(ref.get("revision")) is not int or ref["revision"] < 0
             or any(key in ref and (not isinstance(ref[key], str) or not ref[key])
                    for key in ("snapshot_id", "continuation_job_id"))
             or {"snapshot_id", "continuation_job_id"} <= set(ref)):
         raise ValueError("Select run_id, revision, message_id and optionally one snapshot_id or continuation_job_id")
-    missing = KeyError(f"Native observation unavailable: {ref['run_id']} revision {ref['revision']} message {ref['message_id']}")
+    missing = KeyError(f"Native observation unavailable: {ref['run_id']} revision {ref['revision']} message {ref.get('message_id', '')}")
     run = service.store.one("SELECT session_id,step_id,kind FROM research_runs WHERE id=:run", {"run": ref["run_id"]})
     session_id = caller.get("domain", {}).get("session_id")
-    if run is None or not session_id:
+    if not session_id:
         raise missing
+    observer = None
+    if run is None:
+        if (caller["domain"].get("kind") != "observer" or caller.get("run_id") != ref["run_id"]
+                or "continuation_job_id" not in ref or not registered(service, session_id, caller)):
+            raise missing
+        observer = caller
+        run = {"session_id": session_id}
     current = json.loads(service.store.require("research_sessions", session_id)["scope"])
     scope = caller["scope"]
     if (any(scope.get(key) != current.get(key) for key in ("user_id", "workspace_id"))
@@ -205,7 +222,8 @@ def read_source(service, ref, *, caller, offset=0, limit=65536, original=False, 
     elif "continuation_job_id" in ref:
         saved = None
         origin, snapshot = next(iter(_continuation_snapshots(service, source_session, ref["run_id"],
-            revision=ref["revision"], job_id=ref["continuation_job_id"], through=through)), ({}, None))
+            revision=ref["revision"], job_id=ref["continuation_job_id"], through=through,
+            observer=observer)), ({}, None))
     else:
         saved = service.store.one("""SELECT id,snapshot FROM research_native_snapshots
             WHERE run_id=:run AND revision=:revision AND session_id=:session
@@ -227,6 +245,11 @@ def read_source(service, ref, *, caller, offset=0, limit=65536, original=False, 
             or spec.get("domain", {}).get("session_id") != source_session
             or any(spec.get("scope", {}).get(key) != current.get(key) for key in ("user_id", "workspace_id"))):
         raise missing
+    if directory:
+        entries = [{"message_id": item["message_id"], "role": item["role"],
+                    **({"tools": [call["name"] for call in item["tool_calls"]]} if item.get("tool_calls") else {})}
+                   for item in snapshot["messages"]]
+        return _page(ref, spec, {"messages": entries}, offset, limit)
     messages = [message for message in snapshot.get("messages", []) if message["message_id"] == ref["message_id"]]
     if len(messages) != 1:
         raise missing

@@ -49,6 +49,28 @@ fn notice_due(previous: Option<&Value>, current: &Value) -> bool {
     false
 }
 
+// Compare the original tool content, without budget observations added at admission.
+fn repeated_observation(messages: &[Message]) -> bool {
+    fn exchange(pair: &[Message]) -> Option<(&str, &Value, &[ContentBlock])> {
+        let [request, response] = pair else { return None };
+        let [call] = request.tool_calls.as_slice() else { return None };
+        if request.role != MessageRole::Assistant || response.role != MessageRole::Tool
+            || response.tool_call_id.as_ref() != Some(&call.tool_call_id)
+        {
+            return None;
+        }
+        let mut content = response.content.as_slice();
+        if let Some(observation) = response.provider_extensions.get(USAGE_EXTENSION) {
+            content = content.get(..observation["content_index"].as_u64()? as usize)?;
+        }
+        Some((&call.name, &call.arguments, content))
+    }
+
+    let mut pairs = messages.rchunks_exact(2);
+    let Some(last) = pairs.next().and_then(exchange) else { return false };
+    pairs.next().and_then(exchange) == Some(last) && pairs.next().and_then(exchange) != Some(last)
+}
+
 impl Harness {
     pub(crate) fn add_usage_observation(
         &self,
@@ -66,6 +88,9 @@ impl Harness {
         if message.provider_extensions.contains_key(USAGE_EXTENSION) {
             return Ok(());
         }
+        let repeated = snapshot.finalization.is_none()
+            && crate::scheduling::is_ttcs(&snapshot.spec.domain)
+            && repeated_observation(messages);
         let previous = messages.iter().rev().find_map(|message| {
             message.provider_extensions.get(USAGE_EXTENSION).and_then(|value| value.get("facts"))
         });
@@ -73,6 +98,7 @@ impl Harness {
             && snapshot.spec.budget.max_turns.is_none()
             && snapshot.spec.budget_group_id.is_none()
             && previous.is_none()
+            && !repeated
         {
             return Ok(());
         }
@@ -93,7 +119,11 @@ impl Harness {
             facts["shared"] = usage(&group.usage, group.max_total_tokens);
         }
         db.commit()?;
-        if !notice_due(previous, &facts) { return Ok(()); }
+        if repeated {
+            facts["repeated_observation"] = json!("The same call returned the same content twice. Continue if the next step can change the finding. If an experiment is pending, wait for it. Otherwise return what is established and what remains open.");
+        } else if !notice_due(previous, &facts) {
+            return Ok(());
+        }
         if let Some(previous) = previous {
             // A lifted limit must be explicit: historical notices stay intact.
             for scope in ["run", "shared"] {
@@ -122,6 +152,33 @@ impl Harness {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identical_tool_returns_give_one_reminder_without_confusing_admission_facts_with_data() {
+        let pair = |id: &str, path: &str, value: &str| {
+            let mut call = Message::text(format!("request-{id}"), MessageRole::Assistant, "");
+            call.tool_calls.push(aros_protocol::ToolCall {
+                tool_call_id: id.into(), name: "read".into(), arguments: json!({"path":path}),
+                ..Default::default()
+            });
+            let mut result = Message::text(format!("result-{id}"), MessageRole::Tool, value);
+            result.tool_call_id = Some(id.into());
+            [call, result]
+        };
+        let mut messages = pair("first", "raw", "42").to_vec();
+        messages[1].provider_extensions.insert(USAGE_EXTENSION.into(), json!({"content_index":1}));
+        messages[1].content.push(ContentBlock::Text { text: "Usage observation".into() });
+        assert!(!repeated_observation(&messages));
+        messages.extend(pair("second", "raw", "42"));
+        assert!(repeated_observation(&messages));
+        messages.extend(pair("third", "raw", "42"));
+        assert!(!repeated_observation(&messages));
+        messages.extend(pair("control", "other", "42"));
+        assert!(!repeated_observation(&messages));
+        messages.extend(pair("changed", "other", "43"));
+        assert!(!repeated_observation(&messages));
+    }
+
     #[test]
     fn incomplete_usage_reports_only_a_remaining_upper_bound() {
         let mut summary = UsageSummary {

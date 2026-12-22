@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 import json
 from pathlib import Path
 import sys
@@ -31,6 +32,7 @@ TOOLS = [
 
 
 async def serve(workspace=None, *, connection_file=None):
+    loop = asyncio.get_running_loop()
     sources = Sources(workspace, connection_file=connection_file)
     pending = {}
     actions = {tool["name"]: getattr(sources, tool["name"]) for tool in TOOLS}
@@ -58,7 +60,11 @@ async def serve(workspace=None, *, connection_file=None):
                 name, arguments = params.get("name"), params.get("arguments", {})
                 if name not in actions or not isinstance(arguments, dict):
                     raise ValueError("unknown tool or invalid arguments")
-                result = await asyncio.to_thread(actions[name], **arguments, cancelled=cancelled)
+                if name == "arxiv_search":
+                    request = partial(actions[name], **arguments, cancelled=cancelled)
+                    result = await loop.run_in_executor(arxiv, request)
+                else:
+                    result = await asyncio.to_thread(actions[name], **arguments, cancelled=cancelled)
                 summary = f"Retrieved {len(result['items'])} {result['source']} record(s)."
                 value = {"content": [{"type": "text", "text": summary}],
                          "structuredContent": result, "isError": False}
@@ -82,8 +88,9 @@ async def serve(workspace=None, *, connection_file=None):
             pending.pop(request_id, None)
 
     reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mcp-stdin")
+    arxiv = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mcp-arxiv")
     try:
-        while line := await asyncio.get_running_loop().run_in_executor(reader, sys.stdin.buffer.readline):
+        while line := await loop.run_in_executor(reader, sys.stdin.buffer.readline):
             try:
                 message = json.loads(line)
                 if not isinstance(message, dict):
@@ -105,6 +112,7 @@ async def serve(workspace=None, *, connection_file=None):
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        arxiv.shutdown(wait=False, cancel_futures=True)
         reader.shutdown(wait=False, cancel_futures=True)
 
 

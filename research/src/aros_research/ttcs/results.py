@@ -58,7 +58,8 @@ def reader_tool(tool, actions=("read",), *, report=False):
         schema["properties"]["text"] = {"type": "string", "minLength": 1,
             "description": "For report, send a new finding, useful interim result or blocker to Main. Include conditions and evidence locations."}
         schema["required"] = ["action"]
-        result["description"] += (" Report with text when Main can act on a finding before you finish. Your task is implicit. "
+        result["description"] += (" Read your own work, declared dependencies and sources assigned by Main. "
+                                  "Report with text when Main can act on a finding before you finish. Your task is implicit. "
                                   "Continue the assignment within its scope. Omit routine progress and repeated findings.")
     return result
 

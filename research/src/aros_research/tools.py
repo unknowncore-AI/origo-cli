@@ -61,7 +61,7 @@ TTCS_TOOL = {
             "materials": {"type": "array", "items": {"type": "object", "properties": {
                 "ref": {"type": "object"}, "content": TTCS_CONTENT},
                 "required": ["ref", "content"], "additionalProperties": False},
-                "description": "Already acquired sources as exact references and native content blocks. Original sources remain available through their references."},
+                "description": "Supply acquired sources as exact references and native content. To share a retained TTCS result, include its ttcs_run or ttcs_material reference in ref. A reference in prose alone does not grant access."},
         }, "required": ["action"],
     },
 }
@@ -345,7 +345,9 @@ class ResearchTools:
                 from .ttcs.results import report_origin
                 task_id, branch_id = report_origin(service.path, spec)
             else:
-                task_id = args["task_id"]
+                task_id = args.get("task_id")
+                if not isinstance(task_id, str) or not task_id.strip():
+                    raise ValueError(f"ttcs {action} requires a task_id from the original delegation")
             task = service.identity(task_id)
             from .core.run_identity import registered_scope
             session_id = spec["domain"].get("session_id")
@@ -364,8 +366,9 @@ class ResearchTools:
                 return tool_result(call, {"task_id": task_id, "branch_id": branch_id, "result_id": saved["id"]})
             if action == "read":
                 from .ttcs.read_scope import check_branch_read
-                if args.get("run_id") and args.get("source_id"):
-                    raise ValueError("Select a Run record or a source material, not both")
+                selected = [args[name] for name in ("run_id", "source_id") if args.get(name) is not None]
+                if len(selected) != 1 or not isinstance(selected[0], str) or not selected[0].strip():
+                    raise ValueError("ttcs read requires exactly one nonempty run_id or source_id")
                 check_branch_read(service.path, spec, args)
                 if args.get("run_id"):
                     value = service.read_run(task_id, args["run_id"], record=args.get("record", "snapshot"),

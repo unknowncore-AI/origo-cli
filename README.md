@@ -112,7 +112,9 @@ Type `/` and use Tab to complete a command. Ctrl+P and Ctrl+N recall earlier inp
 | Working files and deliverables | `/files`, `/results` |
 | Earlier messages | `/history` |
 
-In full screen, type `/answer` and press Tab to fill in the ID of a single pending decision. Type your reply and press Enter to send it. For multiple decisions, use `/decisions` to choose the ID.
+In a [source build](#build-from-source), questions keep their numbers within a session. Type `/decisions` to see the choices. If only one question is open, type `/answer` and press Tab to fill in its number. An optional question lets the study continue. A required decision pauses it until you reply.
+
+You can also reply from another terminal with `origo session answer 2 "use milliseconds" --session "$ID"`. The published preview uses the full question ID shown by `/decisions`. Source builds accept that ID too.
 
 Use `/pause` and `/resume` to control execution. `/exit` detaches. Start a message with `//` to send a literal leading slash.
 
@@ -139,7 +141,7 @@ origo run --goal-file goal.md --wait --json
 origo session wait "$ID" --jsonl --after "$SEQ"
 ```
 
-`--print` writes only the closing text. `--wait --json` writes one summary with the outcome, last step, budget, pending decisions, answer and results directory. These modes follow scheduled report writing and exit successfully on completion. If research pauses for a decision or runs out of budget, use `origo status "$ID" --json` to see what it needs. Use `origo session budget "$ID" --max-steps N` to change the total step limit.
+`--print` writes only the closing text. `--wait --json` writes one summary with the outcome, last step, budget, answer and results directory. Both modes follow scheduled report writing through completion. Source builds separate required `pending_decisions` from optional `open_inquiries`. Use `origo status "$ID" --json` to see why a study paused and `origo session budget "$ID" --max-steps N` to change the total step limit.
 
 `--max-total-tokens` counts usage across runs in the same budget group. If earlier runs used 80,000 tokens, `origo session budget "$ID" --max-total-tokens 100000` leaves 20,000. Without prior usage data to estimate its first request, a new run can exceed that balance. Further requests then wait. The token budget cannot enforce a hard spending cap.
 

@@ -181,7 +181,11 @@ fn concurrent_session_tools_leave_workers_for_files_controls_and_recovered_resul
             workloads.1.push(execution_id);
         }
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !(0..8).all(|index| executor.workspace().root().join(format!("Sessions/session-{index}/workspace/ready")).exists()) {
+        // A child can write its marker before the supervisor publishes its PID.
+        while !workloads.1.iter().enumerate().all(|(index, id)| {
+            executor.workspace().root().join(format!("Sessions/session-{index}/workspace/ready")).exists()
+                && executor.receipt_snapshot(id).unwrap().is_some_and(|r| r.status == ExecutionStatus::Running && r.pid.is_some())
+        }) {
             assert!(Instant::now() < deadline, "native computations did not start");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

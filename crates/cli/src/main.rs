@@ -657,6 +657,21 @@ fn control(
         .send()
 }
 
+#[derive(Debug)]
+struct ApiFailure {
+    status: reqwest::StatusCode,
+    code: Option<String>,
+    text: String,
+}
+
+impl std::fmt::Display for ApiFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl Error for ApiFailure {}
+
 pub(crate) fn checked(response: Response) -> Result<Response, Box<dyn Error>> {
     if response.status().is_success() {
         return Ok(response);
@@ -666,16 +681,20 @@ pub(crate) fn checked(response: Response) -> Result<Response, Box<dyn Error>> {
         .and_then(|value| value.to_str().ok())
         .is_some_and(|mime| mime.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("text/html"))
     {
-        return Err(format!("HTTP {status} at {}", response.url().path()).into());
+        return Err(ApiFailure {
+            status,
+            code: None,
+            text: format!("HTTP {status} at {}", response.url().path()),
+        }
+        .into());
     }
     let body = response.text()?;
     let value: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({"message": body}));
-    Err(format!(
-        "HTTP {status}: {}",
-        value
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("request failed")
-    )
+    let message = value["message"].as_str().unwrap_or("request failed");
+    Err(ApiFailure {
+        status,
+        code: value["code"].as_str().map(str::to_owned),
+        text: format!("HTTP {status}: {message}"),
+    }
     .into())
 }

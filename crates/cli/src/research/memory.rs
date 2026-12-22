@@ -31,7 +31,7 @@ struct Configuration {
 }
 #[derive(Subcommand)]
 enum MemoryCommand {
-    /// Read and organize the SessionSpirit's continuing research understanding.
+    /// Read and organize Spirit's continuing research understanding.
     Spirit {
         #[command(subcommand)]
         command: super::spirit_memory::SpiritMemoryCommand,

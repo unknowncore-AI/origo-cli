@@ -119,8 +119,8 @@ impl Transcript {
             log.push("Use /history for earlier messages.");
         }
         for message in &messages[start..] {
-            if message["kind"] != "original_goal" && !display::covered_request(session, message) {
-                log.push(&display::message(message));
+            if message["kind"] != "original_goal" && !display::pending_message(session, message) {
+                log.push(&display::history_message(message, &session["decisions"]));
             }
         }
         log.push(&display::panel_questions(session));

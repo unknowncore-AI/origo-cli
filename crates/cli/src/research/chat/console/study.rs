@@ -42,17 +42,25 @@ impl Study {
 
         let pending: Vec<_> = display::pending_decisions(snapshot).collect();
         self.answer_id = match pending.as_slice() {
-            [only] => only["id"]
-                .as_str()
-                .filter(|id| !id.is_empty())
-                .map(str::to_owned),
+            [only] => Some(display::question_ref(only)).filter(|id| !id.is_empty()),
             _ => None,
         };
-        if !pending.is_empty() {
-            self.section("Awaiting your answer");
-            for decision in pending {
-                self.lines
-                    .push((Tone::Normal, display::decision_prompt(decision), usize::MAX));
+        for (status, title) in [("pending", "Awaiting your answer"), ("open", "Optional feedback")] {
+            let mut questions = pending
+                .iter()
+                .copied()
+                .filter(|d| d["status"] == status)
+                .peekable();
+            if questions.peek().is_none() {
+                continue;
+            }
+            self.section(title);
+            for decision in questions {
+                let mut question = display::decision_prompt(decision);
+                if let Some(number) = decision["active_number"].as_u64() {
+                    question = format!("#{number} · {question}");
+                }
+                self.lines.push((Tone::Normal, question, usize::MAX));
             }
             let hint = if self.answer_id.is_some() {
                 "/answer + Tab"
@@ -270,4 +278,19 @@ fn answer_completion_tracks_only_a_single_pending_decision() {
     snapshot["decisions"][1]["status"] = json!("resolved");
     study.update(&snapshot);
     assert!(study.answer_id.is_none());
+}
+
+#[test]
+fn answer_completion_keeps_the_optional_number_when_promoted() {
+    use serde_json::json;
+    let mut snapshot = json!({"decisions":[
+        {"id":"opaque", "active_number":7, "status":"open", "question":"Why?"}
+    ]});
+    let mut study = Study::new(&snapshot);
+    assert_eq!(study.answer_id.as_deref(), Some("7"));
+    assert!(study.rows(45, 8, 0).join("\n").contains("Optional feedback"));
+    snapshot["decisions"][0]["status"] = json!("pending");
+    study.update(&snapshot);
+    assert_eq!(study.answer_id.as_deref(), Some("7"));
+    assert!(study.rows(45, 8, 0).join("\n").contains("Awaiting your answer"));
 }

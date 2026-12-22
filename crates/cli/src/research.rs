@@ -235,17 +235,19 @@ pub enum SessionCommand {
         /// Attach a Knowledge or Universe selection. Repeat for more files, or use '-' for stdin.
         #[arg(long)]
         sources_file: Vec<PathBuf>,
-        #[arg(long, value_parser = ["Agent1", "Agent2", "Agent3", "Agent4", "SessionSpirit"])]
+        #[arg(long, value_parser = ["Agent1", "Agent2", "Agent3", "Agent4", "Spirit", "SessionSpirit"])]
         to: Option<String>,
         #[arg(long)]
         command_id: Option<String>,
         #[arg(long)]
         json: bool,
     },
-    /// Respond to a pending decision by ID.
+    /// Answer a question by number within --session, or by its original ID.
     Answer {
         decision_id: String,
         text: String,
+        #[arg(long)]
+        session: Option<String>,
         #[arg(long)]
         command_id: Option<String>,
         #[arg(long)]
@@ -353,7 +355,7 @@ pub struct ChatArgs {
     inline: bool,
     #[arg(long)]
     session: String,
-    #[arg(long, value_parser = ["Agent1", "Agent2", "Agent3", "Agent4", "SessionSpirit"])]
+    #[arg(long, value_parser = ["Agent1", "Agent2", "Agent3", "Agent4", "Spirit", "SessionSpirit"])]
     to: Option<String>,
     #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u64).range(100..=60_000))]
     poll_ms: u64,
@@ -624,6 +626,7 @@ impl ResearchApi {
         if first || cursor.more_messages || before != cursor.events {
             update.messages = self.message_page(session, cursor, u64::MAX)?;
             let snapshot = self.workspace(session)?;
+            update.messages.retain(|item| !display::pending_message(&snapshot, item));
             update.lines = self.status_changes(&snapshot, cursor);
             update.snapshot = Some(snapshot);
         }
@@ -637,13 +640,7 @@ impl ResearchApi {
             output.push(status.clone());
             cursor.status = status;
         }
-        let decisions = display::decisions(snapshot);
-        if cursor.decisions != decisions {
-            if !decisions.is_empty() {
-                output.push(decisions.clone());
-            }
-            cursor.decisions = decisions;
-        }
+        output.extend(display::decision_updates(snapshot, &mut cursor.decisions, cursor.panel));
         output
     }
 }
@@ -653,6 +650,14 @@ struct PollUpdate {
     lines: Vec<String>,
     messages: Vec<Value>,
     snapshot: Option<Value>,
+}
+
+impl PollUpdate {
+    fn decisions(&self) -> &Value {
+        self.snapshot
+            .as_ref()
+            .map_or(&Value::Null, |session| &session["decisions"])
+    }
 }
 
 pub fn projects_scoped(
@@ -696,7 +701,8 @@ struct Cursor {
     events: u64,
     messages: u64,
     status: String,
-    decisions: String,
+    decisions: display::DecisionStates,
+    panel: bool,
     more_events: bool,
     more_messages: bool,
 }
@@ -704,6 +710,17 @@ struct Cursor {
 fn field<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or("")
 }
+
+fn decision_id<'a>(decisions: &'a Value, reference: &'a str) -> Result<&'a str> {
+    let Ok(number) = reference.parse::<u64>() else {
+        return Ok(reference);
+    };
+    decisions.as_array().into_iter().flatten()
+        .find(|item| item["active_number"] == number)
+        .and_then(|item| item["id"].as_str())
+        .ok_or_else(|| format!("No question #{number} in this session.").into())
+}
+
 fn last_message_seq(snapshot: &Value) -> u64 {
     snapshot["conversation"]
         .as_array()
@@ -1214,7 +1231,7 @@ pub fn run_scoped(
                 body["sources"] = serde_json::to_value(selected)?;
             }
             if let Some(to) = to {
-                body["recipient"] = to.into();
+                body["recipient"] = if to == "Spirit" { "SessionSpirit".into() } else { to.into() };
             }
             print(
                 &api.command(&["sessions", &session_id, "messages"], body, command_id)?,
@@ -1253,19 +1270,30 @@ pub fn run_scoped(
             display::status,
         ),
         SessionCommand::Answer {
-            decision_id,
+            decision_id: reference,
+            session,
             text,
             command_id,
             json,
-        } => print(
-            &api.command(
-                &["decisions", &decision_id, "resolve"],
-                json!({"answer":input_text(text)?}),
-                command_id,
-            )?,
-            json,
-            |decision| format!("{} · {}", field(decision, "id"), field(decision, "status")),
-        ),
+        } => {
+            let snapshot = if reference.parse::<u64>().is_ok() {
+                let scope = session.or_else(|| api.shared.as_ref()?.session.clone())
+                    .ok_or("A question number requires --session <session>.")?;
+                api.workspace(&scope)?
+            } else {
+                Value::Null
+            };
+            let id = decision_id(&snapshot["decisions"], &reference)?;
+            print(
+                &api.command(
+                    &["decisions", id, "resolve"],
+                    json!({"answer":input_text(text)?}),
+                    command_id,
+                )?,
+                json,
+                |decision| format!("{} · {}", display::question_ref(decision), field(decision, "status")),
+            )
+        }
         SessionCommand::Wait {
             session_id,
             json,
@@ -1351,7 +1379,9 @@ pub fn run_scoped(
                     let through = last_message_seq(snapshot);
                     if cursor.messages < through {
                         for message in api.message_page(&session_id, &mut cursor, through)? {
-                            writeln!(out, "{}", display::message(&message))?;
+                            if !display::pending_message(snapshot, &message) {
+                                writeln!(out, "{}", display::history_message(&message, &snapshot["decisions"]))?;
+                            }
                         }
                     }
                     if !cursor.more_messages {
@@ -1361,12 +1391,10 @@ pub fn run_scoped(
                     }
                 } else {
                     let update = api.poll_update(&session_id, &mut cursor, first)?;
-                    for line in update
-                        .messages
-                        .iter()
-                        .map(display::message)
-                        .chain(update.lines)
-                    {
+                    for message in &update.messages {
+                        writeln!(out, "{}", display::history_message(message, update.decisions()))?;
+                    }
+                    for line in update.lines {
                         writeln!(out, "{line}")?;
                     }
                 }

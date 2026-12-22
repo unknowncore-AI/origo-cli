@@ -64,30 +64,42 @@ pub(super) fn actor(name: &str) -> &str {
         "Agent2" => "Constructor",
         "Agent3" => "Actuator",
         "Agent4" => "Preceptor",
-        "SessionSpirit" => "Spirit",
+        "SessionSpirit" | "Memory/Spirit" => "Spirit",
         "human" => "You",
         actor => actor,
     }
 }
 
 pub(super) fn message(message: &Value) -> String {
-    render_message(message, false)
+    history_message(message, &Value::Null)
 }
 
-fn render_message(message: &Value, skip_goal: bool) -> String {
+pub(super) fn history_message(message: &Value, decisions: &Value) -> String {
+    render_message(message, false, decisions)
+}
+
+fn render_message(message: &Value, skip_goal: bool, decisions: &Value) -> String {
     let mut actor = actor(field(message, "actor")).to_owned();
     if field(message, "actor") == "human" {
         if let Some(human) = message["human_user_id"].as_str() {
             actor = format!("Human · {human}");
         }
     }
+    if let Some(number) = message["active_number"].as_u64() {
+        actor.push_str(&format!(" · #{number}"));
+    }
+    let question = published_question(decisions, message)
+        .filter(|item| matches!(field(item, "status"), "resolved" | "withdrawn"));
     let mut content: Vec<_> = message["content"]
         .as_array()
         .into_iter()
         .flatten()
         .skip(usize::from(skip_goal))
         .filter_map(|block| match field(block, "type") {
-            "text" => Some(plain(field(block, "text"))),
+            "text" => Some(match question {
+                Some(item) if item["question"] == block["text"] => decision_prompt(item),
+                _ => plain(field(block, "text")),
+            }),
             "image" | "audio" | "file" => Some(format!(
                 "[{}] {}{}",
                 field(block, "type"),
@@ -358,57 +370,92 @@ pub(super) fn pending_decisions(session: &Value) -> impl Iterator<Item = &Value>
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|decision| field(decision, "status") == "pending")
+        .filter(|item| matches!(field(item, "status"), "pending" | "open"))
 }
 
-// The same request can arrive as both a conversation message and a pending decision.
-// Keep the message if it has a separate identity or adds any visible content.
-pub(super) fn covered_request(session: &Value, request: &Value) -> bool {
-    let Some(id) = request["id"].as_str() else {
+fn published_question<'a>(decisions: &'a Value, message: &Value) -> Option<&'a Value> {
+    if message["kind"] != "decision_request" {
+        return None;
+    }
+    let id = message["id"].as_str()?;
+    decisions
+        .as_array()?
+        .iter()
+        .find(|item| item["message_id"] == id && item["actor"] == message["actor"])
+}
+
+pub(super) fn pending_message(session: &Value, message: &Value) -> bool {
+    let [text] = message["content"].as_array().map_or(&[][..], Vec::as_slice) else {
         return false;
     };
-    request["kind"] == "decision_request"
-        && pending_decisions(session).any(|d| {
-            d["message_id"] == id
-                && request["actor"] == d["actor"]
-                && message(request)
-                    == format!("{}\n{}", actor(field(d, "actor")), field(d, "question"))
+    text["type"] == "text"
+        && !message["sources"].as_array().is_some_and(|sources| !sources.is_empty())
+        && published_question(&session["decisions"], message).is_some_and(|item| {
+            matches!(field(item, "status"), "pending" | "open") && item["question"] == text["text"]
         })
+}
+
+pub(super) type DecisionStates = std::collections::HashMap<String, String>;
+
+pub(super) fn decision_states(session: &Value) -> DecisionStates {
+    pending_decisions(session)
+        .map(|item| (field(item, "id").to_owned(), field(item, "status").to_owned()))
+        .collect()
+}
+
+pub(super) fn question_ref(item: &Value) -> String {
+    item["active_number"].as_u64()
+        .map(|number| number.to_string())
+        .unwrap_or_else(|| field(item, "id").to_owned())
+}
+
+fn prompt(item: &Value) -> String {
+    let suffix = if item["status"] == "open" { " (optional)" } else { "" };
+    let reference = question_ref(item);
+    let scope = if item["active_number"].is_u64() { " --session <session>" } else { "" };
+    format!(
+        "{} asks{}: {}\n/answer {reference} <text> · origo session answer {reference} <text>{scope}",
+        actor(field(item, "actor")), suffix, decision_prompt(item)
+    )
+}
+
+pub(super) fn decisions(session: &Value) -> String {
+    pending_decisions(session).map(prompt).collect::<Vec<_>>().join("\n\n")
+}
+
+fn panel_prompt(item: &Value, single: bool) -> String {
+    let title = actor(field(item, "actor"));
+    let number = item["active_number"].as_u64().map(|n| format!(" · #{n}")).unwrap_or_default();
+    let optional = if item["status"] == "open" { " (optional)" } else { "" };
+    let action = if single {
+        "/answer + Tab".into()
+    } else {
+        format!("/answer {} <text>", question_ref(item))
+    };
+    format!("{title}{number}{optional}\n{}\n{action}", decision_prompt(item))
 }
 
 pub(super) fn panel_questions(session: &Value) -> String {
     let pending: Vec<_> = pending_decisions(session).collect();
-    pending
-        .iter()
-        .map(|d| {
-            let action = if pending.len() == 1 {
-                "/answer + Tab".into()
-            } else {
-                format!("/answer {} <text>", field(d, "id"))
-            };
-            format!(
-                "{}\n{}\n{}",
-                actor(field(d, "actor")),
-                decision_prompt(d),
-                action
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    pending.iter().map(|item| panel_prompt(item, pending.len() == 1)).collect::<Vec<_>>().join("\n\n")
 }
 
-pub(super) fn decisions(session: &Value) -> String {
-    pending_decisions(session)
-        .map(|decision| {
-            format!(
-                "{} asks: {}\nAnswer: origo session answer {} <text> (in chat: /answer)",
-                field(decision, "actor"),
-                decision_prompt(decision),
-                field(decision, "id")
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n")
+pub(super) fn decision_updates(session: &Value, previous: &mut DecisionStates, panel: bool) -> Vec<String> {
+    let mut updates = Vec::new();
+    let single = panel && pending_decisions(session).count() == 1;
+    for item in pending_decisions(session) {
+        let id = field(item, "id");
+        match previous.get(id) {
+            Some(status) if status == field(item, "status") => {}
+            Some(_) if item["status"] == "pending" => updates.push(format!(
+                "Answer now required. Use /answer {} <text> or /decisions to review.", question_ref(item)
+            )),
+            _ if panel => updates.push(panel_prompt(item, single)),
+            _ => updates.push(prompt(item)),
+        }
+    }
+    *previous = decision_states(session);
+    updates
 }
 
 pub(super) fn session(session: &Value) -> String {
@@ -501,7 +548,7 @@ fn session_text(session: &Value, status: &str, recent: bool) -> String {
         0
     };
     for item in &messages[start..] {
-        if recent && item["kind"] == "original_goal" {
+        if (recent && item["kind"] == "original_goal") || pending_message(session, item) {
             continue;
         }
         let first = &item["content"][0];
@@ -509,7 +556,7 @@ fn session_text(session: &Value, status: &str, recent: bool) -> String {
             && item["actor"] == "human"
             && first["type"] == "text"
             && field(first, "text").trim() == goal;
-        let rendered = render_message(item, repeated_goal);
+        let rendered = render_message(item, repeated_goal, &session["decisions"]);
         if !rendered.is_empty() {
             text.push_str("\n\n");
             text.push_str(&rendered);
@@ -616,6 +663,69 @@ pub(super) fn sessions(sessions: &Value) -> String {
 mod status_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn promotion_keeps_one_question_and_does_not_repeat_other_inquiries() {
+        let mut session = json!({"decisions": [
+            {"id":"opaque-id","active_number":7,"actor":"SessionSpirit","message_id":"m","question":"Which route?","status":"open"},
+            {"id":"b","actor":"Agent2","question":"Preferred format?","status":"open"}
+        ]});
+        let mut states = DecisionStates::new();
+        let first = decision_updates(&session, &mut states, false);
+        assert_eq!(first.len(), 2);
+        assert!(first[0].contains("Spirit asks"));
+        assert!(first[0].contains("/answer 7 "));
+        assert!(!first[0].contains("opaque-id"));
+        let publication = json!({"kind":"decision_request","id":"m","actor":"SessionSpirit",
+            "active_number":7, "content":[{"type":"text","text":"Which route?"}]});
+        assert!(pending_message(&session, &publication));
+        assert!(!pending_message(&session, &json!({"kind":"decision_request","id":"old"})));
+        session["decisions"][0]["status"] = json!("pending");
+        let updates = decision_updates(&session, &mut states, false);
+        assert_eq!(updates.len(), 1);
+        assert!(updates[0].contains("/answer 7 "));
+        assert!(!updates[0].contains("Which route?"));
+        assert!(decision_updates(&session, &mut states, false).is_empty());
+        session["decisions"][0]["status"] = json!("resolved");
+        assert!(decision_updates(&session, &mut states, false).is_empty());
+    }
+
+    #[test]
+    fn attached_question_shows_choices_once_before_and_after_the_reply() {
+        let mut session = json!({
+            "id":"session", "goal":"Research", "status":"running",
+            "conversation":[{"kind":"decision_request","id":"question","actor":"Agent1",
+                "active_number":2, "content":[{"type":"text","text":"Which unit?"},
+                    {"type":"file","source":{"uri":"workspace:///sample.csv"}}]}],
+            "decisions":[{"id":"decision","active_number":2,"actor":"Agent1",
+                "message_id":"question","question":"Which unit?","options":["Hz","kHz"],"status":"open"}]
+        });
+        for state in ["open", "resolved"] {
+            session["decisions"][0]["status"] = json!(state);
+            let text = session_with_status(&session, "Running");
+            assert_eq!(text.matches("Hz · kHz").count(), 1);
+            assert_eq!(text.matches("sample.csv").count(), 1);
+            assert_eq!(text.contains("/answer"), state == "open");
+        }
+    }
+
+    #[test]
+    fn optional_feedback_keeps_its_choices_without_putting_research_on_hold() {
+        let mut session = json!({"status": "running", "decisions": []});
+        let before = status(&session);
+        session["decisions"] = json!([{
+            "id": "sampling", "actor": "Agent3", "status": "open", "question": "Preferred interval?",
+            "questions": [{"question": "Preferred interval?", "options": ["1 s", {"label": "2 s"}]}]
+        }]);
+        assert_eq!(status(&session), before);
+        let prompt = decisions(&session);
+        assert!(prompt.contains("(optional)"));
+        assert_eq!(prompt.matches("Preferred interval?").count(), 1);
+        assert!(prompt.contains("1 s · 2 s"));
+        assert!(prompt.contains("origo session answer sampling"));
+        session["decisions"][0]["status"] = json!("resolved");
+        assert!(decisions(&session).is_empty());
+    }
 
     #[test]
     fn pending_decision_shows_each_question_with_its_choices_and_one_answer_command() {

@@ -101,6 +101,12 @@ fn summary(api: &ResearchApi, session: &Value) -> Result<Value> {
         .flatten()
         .filter(|d| d["status"] == "pending")
         .collect::<Vec<_>>();
+    let inquiries = session["decisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["status"] == "open")
+        .collect::<Vec<_>>();
     let main = &session["main_run"];
     let result = outcome(session).unwrap_or("in_progress");
     let step = session["steps"]
@@ -128,7 +134,7 @@ fn summary(api: &ResearchApi, session: &Value) -> Result<Value> {
         "actor": main["actor"], "waiting_reason": main["waiting_reason"],
         "last_event_seq": session["last_event_seq"], "last_message_seq": super::last_message_seq(session),
         "results_directory": display::results_directory(session),
-        "pending_decisions": decisions, "answer": answer
+        "pending_decisions": decisions, "open_inquiries": inquiries, "answer": answer
     }))
 }
 

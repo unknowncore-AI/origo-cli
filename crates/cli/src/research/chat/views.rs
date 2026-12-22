@@ -95,7 +95,7 @@ impl View {
         }))
     }
 
-    pub fn read(self, api: &ResearchApi, id: &str) -> Result<String> {
+    pub fn read(self, api: &ResearchApi, id: &str, known_decisions: &Value) -> Result<String> {
         if let Self::History(before) = self {
             let mut query = vec![("limit", "10".into())];
             if let Some(seq) = before {
@@ -106,7 +106,7 @@ impl View {
                 .as_array()
                 .ok_or("Missing messages.")?
                 .iter()
-                .map(display::message)
+                .map(|message| display::history_message(message, known_decisions))
                 .collect::<Vec<_>>();
             if page["has_more"] == true {
                 items.push(format!(

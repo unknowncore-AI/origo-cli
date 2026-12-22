@@ -1,16 +1,20 @@
 //! Ordered command delivery, independent of terminal editing and observation.
 use super::super::{field, reply};
 use super::{Outbox, Pending, ResearchApi, Value};
-use std::{sync::mpsc, thread};
+use std::{
+    sync::{mpsc, Arc},
+    thread,
+};
 
 pub(super) enum Action {
     Send(Pending),
-    Inspect(super::views::View),
+    Inspect(super::views::View, Arc<Value>),
     Retry(Option<Pending>),
 }
 
 pub(super) enum Completion {
     Sent(Pending, Value),
+    Rejected(String),
     Failed(Pending, String),
     Text(String),
 }
@@ -30,8 +34,8 @@ impl Actions {
         thread::spawn(move || {
             while let Ok(action) = actions.recv() {
                 let result = match action {
-                    Action::Inspect(view) => Completion::Text(
-                        view.read(&api, &session)
+                    Action::Inspect(view, decisions) => Completion::Text(
+                        view.read(&api, &session, &decisions)
                             .unwrap_or_else(|error| error.to_string()),
                     ),
                     Action::Send(request) => send(&api, &delivered, request),
@@ -93,13 +97,25 @@ fn send(api: &ResearchApi, outbox: &Outbox, request: Pending) -> Completion {
             Err(error) => Completion::Failed(request, format!("The server accepted this command; its local copy could not be cleared: {error}")),
         },
         Err(error) => {
-            let mut text = error.to_string();
-            if request.reply.is_some() && text.starts_with("HTTP 409") {
-                if let Err(error) = outbox.acknowledge(&request) {
-                    text.push_str(&format!("\nCould not clear the stale reply command: {error}"));
+            let Some(failure) = error.downcast_ref::<crate::ApiFailure>() else {
+                return Completion::Failed(request, error.to_string());
+            };
+            let mut text = match failure.status {
+                reqwest::StatusCode::BAD_REQUEST
+                    if request.answer_id().is_some()
+                        && failure.code.as_deref() == Some("invalid_request") =>
+                {
+                    failure.to_string()
                 }
+                reqwest::StatusCode::CONFLICT if request.reply.is_some() => {
+                    format!("{failure}\nThe reply state changed. /retry reads the current state again.")
+                }
+                _ => return Completion::Failed(request, error.to_string()),
+            };
+            if let Err(error) = outbox.acknowledge(&request) {
+                text.push_str(&format!("\nCould not clear the rejected command: {error}"));
             }
-            Completion::Failed(request, text)
+            Completion::Rejected(text)
         },
     }
 }

@@ -1,5 +1,5 @@
 //! Observe native Run events without putting model traffic on the input thread.
-use super::super::{checked, display, field, number, Result};
+use super::super::{checked, display, field, number, reply, Result};
 use super::{projection::Projection, Observation, ResearchApi, Value};
 use std::{
     collections::{HashMap, HashSet},
@@ -40,11 +40,7 @@ impl Streams {
 
     pub fn observe(&mut self, session: &Value) {
         for run in session["runs"].as_array().into_iter().flatten() {
-            if !matches!(
-                field(run, "actor"),
-                "Agent1" | "Agent2" | "Agent3" | "Agent4" | "SessionSpirit"
-            ) || matches!(field(run, "status"), "completed" | "cancelled" | "failed")
-            {
+            if !reply::active_main(run) {
                 continue;
             }
             let id = field(run, "id").to_owned();
@@ -62,7 +58,7 @@ impl Streams {
 
     /// Keep the durable domain message authoritative; avoid printing the exact
     /// same authored text twice when its live response was already displayed.
-    pub fn message(&self, message: &Value) -> Option<String> {
+    pub fn message(&self, message: &Value, decisions: &Value) -> Option<String> {
         let id = field(message, "source_run_id");
         // Decisions and progress messages share a run with its later response.
         if !id.is_empty() && matches!(field(message, "kind"), "response" | "branch_result") {
@@ -88,7 +84,7 @@ impl Streams {
                 return None;
             }
         }
-        Some(display::message(message))
+        Some(display::history_message(message, decisions))
     }
 }
 

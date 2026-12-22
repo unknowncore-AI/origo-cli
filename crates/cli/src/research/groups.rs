@@ -88,7 +88,7 @@ enum GroupCommand {
         text: String,
         #[arg(long = "target")]
         targets: Vec<String>,
-        #[arg(long,value_parser=["Agent1","Agent2","Agent3","Agent4","SessionSpirit"])]
+        #[arg(long,value_parser=["Agent1","Agent2","Agent3","Agent4","Spirit","SessionSpirit"])]
         to: Option<String>,
         #[arg(long)]
         command_id: Option<String>,
@@ -247,7 +247,7 @@ pub(super) fn run(api: &ResearchApi, args: GroupArgs) -> Result<()> {
             let mut body = json!({"text":input_text(text)?});
             targets(&mut body, to);
             if let Some(to) = recipient {
-                body["recipient"] = to.into();
+                body["recipient"] = if to == "Spirit" { "SessionSpirit".into() } else { to.into() };
             }
             api.command(&["groups", &group_id, "messages"], body, command_id)?
         }

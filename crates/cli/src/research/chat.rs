@@ -22,10 +22,10 @@ use uuid::Uuid;
 
 const HELP: &str = "Study      /study  /goal  /status  /budget  /steps [count]  /decisions
 Files      /files [directory]  /results [directory]
-Chat       /history [before]  /answer <id> <text>  /to <recipient>
+Chat       /history [before]  /answer <number> <text>  /to <recipient>
 Research   /start [steps]  /pause  /resume  /cancel  /retry-step
 Delivery   /retry (reply)  /pending  /retry-send [id]  /discard-send <id>
-Recipients Agent1, Agent2, Agent3, Agent4, SessionSpirit or all
+Recipients Agent1, Agent2, Agent3, Agent4, Spirit or all
 
 Panel      Tab focus   F2 study   F3 files   F4 results   Esc return\nReading    PgUp / PgDn scroll   End follow   Ctrl+B sidebar\nType / for commands. Use ↑↓ to select, Tab to complete or Esc to close.\nEnter sends. Alt+Enter adds a line.
 Use // to send a leading slash. /exit or Ctrl+C detaches.";
@@ -62,6 +62,27 @@ struct Pending {
     reply: Option<String>,
 }
 impl Pending {
+    fn answer_id(&self) -> Option<&str> {
+        match self.path.as_slice() {
+            [area, id, action] if area == "decisions" && action == "resolve" => Some(id),
+            _ => None,
+        }
+    }
+
+    fn preview(&self, decisions: &Value) -> String {
+        let Some(id) = self.answer_id() else {
+            return field(&self.body, "text").to_owned();
+        };
+        let number = decisions
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|item| item["id"] == id)
+            .map(display::question_ref)
+            .unwrap_or_else(|| id.to_owned());
+        format!("/answer {number} {}", field(&self.body, "answer"))
+    }
+
     fn new(path: &[&str], mut body: Value) -> Self {
         body["command_id"] = json!(Uuid::new_v4().to_string());
         Self {
@@ -89,14 +110,14 @@ impl Pending {
 }
 
 pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> Result<()> {
-    let snapshot = api.workspace(&args.session)?;
+    let mut snapshot = api.workspace(&args.session)?;
     let outbox = Outbox::open(&api, &snapshot, state)?;
     let status = api.conversation_status(&snapshot);
-    let cursor = Cursor {
+    let mut cursor = Cursor {
         events: number(&snapshot, "last_event_seq")?,
         messages: super::last_message_seq(&snapshot),
         status: status.clone(),
-        decisions: display::decisions(&snapshot),
+        decisions: display::decision_states(&snapshot),
         ..Default::default()
     };
     let (updates, receiver) = mpsc::sync_channel(16);
@@ -118,6 +139,7 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
     );
     let full = !args.inline && console.workspace(&api, &snapshot, &resume)?;
     console.status(status_line);
+    cursor.panel = full;
     if !full {
         console.opening(&display::opening(&snapshot, &status))?;
         console.write(&format!(
@@ -134,6 +156,7 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
             console.write("In research trash")?;
         }
     }
+    let mut decisions = Arc::new(snapshot["decisions"].take());
     let initial = snapshot;
     let poller = Poller {
         stop,
@@ -146,24 +169,16 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
                 let mut next = cursor.clone();
                 match poll_api.poll_update(&session_id, &mut next, false) {
                     Ok(update) => {
-                        let questions = update.snapshot.as_ref().filter(|_| {
-                            full && !next.decisions.is_empty() && next.decisions != cursor.decisions
-                        });
                         let mut lines: Vec<String> = update
                             .messages
                             .iter()
-                            .filter(|m| !questions.is_some_and(|s| display::covered_request(s, m)))
-                            .filter_map(|message| streams.message(message))
+                            .filter_map(|message| streams.message(message, update.decisions()))
                             .collect();
                         for line in update.lines {
                             if full && line == next.status {
                                 if let Some((_, detail)) = line.split_once('\n') {
                                     lines.push(detail.to_owned());
                                 }
-                            } else if let Some(session) =
-                                questions.filter(|_| line == next.decisions)
-                            {
-                                lines.push(display::panel_questions(session));
                             } else {
                                 lines.push(line);
                             }
@@ -175,7 +190,10 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
                             refresh |= last_status != status;
                             last_status = status;
                         }
-                        if full {
+                        if full
+                            || cursor.decisions != next.decisions
+                            || update.messages.iter().any(|item| item["kind"] == "decision_request")
+                        {
                             if let Some(snapshot) = update.snapshot {
                                 if updates.send(Observation::Workspace(snapshot)).is_err() {
                                     break;
@@ -225,15 +243,18 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
     };
     let mut recipient = args.to;
     let mut actions = Actions::start(api.clone(), args.session.clone(), outbox.clone());
-    let mut pending = outbox.pending()?;
-    if !pending.is_empty() {
-        console.write(&format!("{} unconfirmed commands retained on this device. /pending lists them; /retry-send repeats the original command identity.", pending.len()))?;
+    let pending = outbox.pending()?.len();
+    if pending > 0 {
+        console.write(&format!("{pending} unconfirmed commands retained on this device. /pending lists them; /retry-send repeats the original command identity."))?;
     }
     let mut closing = false;
     loop {
         for update in receiver.try_iter().take(64) {
             match update {
-                Observation::Workspace(snapshot) => console.update(&snapshot),
+                Observation::Workspace(mut snapshot) => {
+                    console.update(&snapshot);
+                    decisions = Arc::new(snapshot["decisions"].take());
+                }
                 Observation::Status(text) => console.status(text),
                 Observation::Text(lines) => {
                     for text in lines {
@@ -250,32 +271,24 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
             match completed {
                 Completion::Text(text) => console.inspect(&text)?,
                 Completion::Sent(request, value) => {
-                    pending.retain(|old| old.body["command_id"] != request.body["command_id"]);
                     if request.reply.is_some() {
                         console.write("Continuing the current reply.")?;
-                    } else if request.path.first().is_some_and(|part| part == "decisions") {
-                        console.write(&format!("Answer recorded for {}.", field(&value, "id")))?;
+                    } else if request.answer_id().is_some() {
+                        console.write(&format!("Answer recorded for {}.", display::question_ref(&value)))?;
                     } else if request.path.last().is_some_and(|part| part != "messages") {
                         console.write(&display::status(&value))?;
                     }
                     poller.thread.thread().unpark();
                 }
+                Completion::Rejected(error) => {
+                    console.write(&error)?;
+                    poller.thread.thread().unpark();
+                }
                 Completion::Failed(request, error) => {
-                    if request.reply.is_some() && error.starts_with("HTTP 409") {
-                        pending.retain(|old| old.body["command_id"] != request.body["command_id"]);
-                        console.write(&format!("{error}\nThe reply state changed. /retry reads the current state again."))?;
-                    } else {
-                        console.write(&format!(
-                            "{error}\nDelivery is unconfirmed; /retry-send {} retains this input.",
-                            field(&request.body, "command_id")
-                        ))?;
-                        if !pending
-                            .iter()
-                            .any(|old| old.body["command_id"] == request.body["command_id"])
-                        {
-                            pending.push(request);
-                        }
-                    }
+                    console.write(&format!(
+                        "{error}\nDelivery is unconfirmed; /retry-send {} retains this input.",
+                        field(&request.body, "command_id")
+                    ))?;
                 }
             }
         }
@@ -288,7 +301,7 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
         }
         let label = recipient
             .as_deref()
-            .map(|name| format!("You → {name}"))
+            .map(|name| format!("You → {}", display::actor(name)))
             .unwrap_or_else(|| "You".into());
         let prompt = if actions.outstanding > 0 {
             format!(" {label} (sending) › ")
@@ -323,11 +336,12 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
         if let Some(to) = line.strip_prefix("/to ") {
             match to.trim() {
                 "all" => recipient = None,
+                "Spirit" => recipient = Some("SessionSpirit".into()),
                 "Agent1" | "Agent2" | "Agent3" | "Agent4" | "SessionSpirit" => {
                     recipient = Some(to.trim().into())
                 }
                 _ => {
-                    console.write("Choose Agent1, Agent2, Agent3, Agent4, SessionSpirit or all.")?
+                    console.write("Choose Agent1, Agent2, Agent3, Agent4, Spirit or all.")?
                 }
             }
             continue;
@@ -337,7 +351,7 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
         }
         match views::View::parse(line) {
             Ok(Some(view)) => {
-                actions.submit(Action::Inspect(view))?;
+                actions.submit(Action::Inspect(view, decisions.clone()))?;
                 continue;
             }
             Err(error) => {
@@ -347,14 +361,13 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
             Ok(None) => (),
         }
         if line == "/pending" {
-            pending = outbox.pending()?;
-            let records = pending
+            let records = outbox.pending()?
                 .iter()
                 .map(|request| {
                     format!(
                         "{}  {}",
                         field(&request.body, "command_id"),
-                        field(&request.body, "text")
+                        request.preview(&decisions)
                     )
                 })
                 .collect::<Vec<_>>();
@@ -366,13 +379,11 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
             continue;
         }
         if let Some(id) = line.strip_prefix("/discard-send ") {
-            pending = outbox.pending()?;
-            if let Some(request) = pending
+            if let Some(request) = outbox.pending()?
                 .iter()
                 .find(|request| field(&request.body, "command_id") == id.trim())
             {
                 outbox.acknowledge(request)?;
-                pending.retain(|request| field(&request.body, "command_id") != id.trim());
                 console.write("Removed the local unconfirmed copy. Any command already accepted by the server remains in effect.")?;
             } else {
                 console.write("No matching retained command. /pending lists local copies.")?;
@@ -380,25 +391,22 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
             continue;
         }
         if matches!(line, "/retry" | "/retry-reply") {
-            pending = outbox.pending()?;
             actions.submit(Action::Retry(
-                pending
-                    .iter()
+                outbox.pending()?
+                    .into_iter()
                     .rev()
-                    .find(|request| request.reply.is_some())
-                    .cloned(),
+                    .find(|request| request.reply.is_some()),
             ))?;
             continue;
         }
         let request = if line == "/retry-send" || line.starts_with("/retry-send ") {
-            pending = outbox.pending()?;
             let id = line.strip_prefix("/retry-send").unwrap_or_default().trim();
-            match pending
-                .iter()
+            match outbox.pending()?
+                .into_iter()
                 .rev()
                 .find(|request| id.is_empty() || field(&request.body, "command_id") == id)
             {
-                Some(request) => request.clone(),
+                Some(request) => request,
                 None => {
                     console.write(
                         "No matching unconfirmed command. /pending shows retained inputs.",
@@ -407,7 +415,7 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
                 }
             }
         } else {
-            match command(&args.session, line, recipient.as_deref()) {
+            match command(&args.session, line, recipient.as_deref(), &decisions) {
                 Ok(request) => request,
                 Err(error) => {
                     console.write(&error.to_string())?;
@@ -429,7 +437,7 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
     Ok(())
 }
 
-fn command(session: &str, line: &str, recipient: Option<&str>) -> Result<Pending> {
+fn command(session: &str, line: &str, recipient: Option<&str>, decisions: &Value) -> Result<Pending> {
     let (command, argument) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
     match command {
         "/pause" | "/resume" | "/cancel" | "/retry-step" if argument.trim().is_empty() => {
@@ -461,7 +469,8 @@ fn command(session: &str, line: &str, recipient: Option<&str>) -> Result<Pending
                 .trim()
                 .split_once(' ')
                 .filter(|(_, answer)| !answer.trim().is_empty())
-                .ok_or("Use /answer <decision-id> <answer>.")?;
+                .ok_or("Use /answer <number> <answer>.")?;
+            let id = super::decision_id(decisions, id)?;
             Ok(Pending::new(
                 &["decisions", id, "resolve"],
                 json!({"answer":answer}),
@@ -479,9 +488,31 @@ fn command(session: &str, line: &str, recipient: Option<&str>) -> Result<Pending
             };
             let mut body = json!({"text":text});
             if let Some(to) = recipient {
-                body["recipient"] = to.into();
+                body["recipient"] = if to == "Spirit" { "SessionSpirit" } else { to }.into();
             }
             Ok(Pending::new(&["sessions", session, "messages"], body))
         }
+    }
+}
+
+#[cfg(test)]
+mod answer_tests {
+    use super::*;
+
+    #[test]
+    fn question_number_is_session_local_and_bound_before_retry() {
+        let decisions = json!([
+            {"id":"earlier", "active_number":2},
+            {"id":"saved-request", "active_number":8}
+        ]);
+        let answer = command("here", "/answer 8 use cm", None, &decisions).unwrap();
+        assert_eq!(answer.path, ["decisions", "saved-request", "resolve"]);
+        assert_eq!(answer.body["answer"], "use cm");
+        assert!(command("here", "/answer 1 yes", None, &decisions).is_err());
+        let legacy = command("here", "/answer saved-request use cm", None, &decisions).unwrap();
+        assert_eq!(answer.path, legacy.path);
+        let other = json!([{"id":"another-request", "active_number":8}]);
+        let elsewhere = command("elsewhere", "/answer 8 yes", None, &other).unwrap();
+        assert_eq!(elsewhere.path[1], "another-request");
     }
 }

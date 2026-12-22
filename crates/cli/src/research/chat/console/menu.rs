@@ -25,7 +25,7 @@ const CHAT: &[Entry] = &[
     ("/files", "Open the workspace browser"),
     ("/budget", "Check steps and token use"),
     ("/history", "Read earlier messages"),
-    ("/answer ", "Reply to a decision by ID"),
+    ("/answer ", "Reply to a question by number"),
     ("/to ", "Choose a recipient or send to all"),
     ("/pause", "Pause research"),
     ("/resume", "Continue paused research"),

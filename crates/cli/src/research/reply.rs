@@ -2,16 +2,18 @@
 use super::{checked, display, endpoint, field, ResearchApi, Result, Value};
 use std::time::Duration;
 
+pub(super) fn active_main(run: &Value) -> bool {
+    matches!(
+        field(run, "actor"),
+        "Agent1" | "Agent2" | "Agent3" | "Agent4" | "SessionSpirit"
+    ) && matches!(
+        field(run, "kind"),
+        "core" | "spirit" | "dialogue" | "branch"
+    ) && !matches!(field(run, "status"), "completed" | "cancelled" | "failed")
+}
+
 pub(super) fn current(session: &Value) -> Option<&Value> {
-    session["runs"].as_array()?.iter().rev().find(|run| {
-        matches!(
-            field(run, "actor"),
-            "Agent1" | "Agent2" | "Agent3" | "Agent4" | "SessionSpirit"
-        ) && matches!(
-            field(run, "kind"),
-            "core" | "spirit" | "dialogue" | "branch"
-        ) && !matches!(field(run, "status"), "completed" | "cancelled" | "failed")
-    })
+    session["runs"].as_array()?.iter().rev().find(|run| active_main(run))
 }
 
 fn model_wait(run: &Value) -> bool {

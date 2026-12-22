@@ -39,7 +39,7 @@ pub(super) fn run(api: &ResearchApi, args: HistoryArgs) -> Result<()> {
             .flatten()
             .map(|message| {
                 format!(
-                    "#{} · {}\n{}",
+                    "Message {} · {}\n{}",
                     message["seq"],
                     display::plain(message["created_at"].as_str().unwrap_or_default()),
                     display::message(message)

@@ -10,7 +10,7 @@ from urllib.parse import quote
 
 from aros_research.human_identity import message_author
 from aros_research.loop_compat import start_fields
-from aros_research.spirit.observations import model_messages, project
+from aros_research.spirit.observations import SCHEMA as OBSERVATIONS_SCHEMA, model_messages, project
 from .history_selection import history_step_is_complete
 from .measurement import measure, text_size
 from .meta_trace import output_object, result_source, result_text
@@ -268,8 +268,11 @@ def _model_event(event, call_ids):
     view["source"] = source(origin)
     view.pop("body_bytes", None)
     if "content" in view:
-        view["content"] = model_messages({"messages": [{"message_id": "event", "role": "user", "content": view["content"]}]},
-                                         read_refs=[origin.get("read_ref", {})])[0]["content"]
+        message = {"message_id": "event", "role": "user", "content": view["content"]}
+        observations = {"messages": [message]}
+        if all(block.get("type") in ("text", "source_reference") for block in view["content"]):
+            observations["schema"] = OBSERVATIONS_SCHEMA
+        view["content"] = model_messages(observations, read_refs=[origin.get("read_ref", {})])[0]["content"]
     if "tool_call_id" in view:
         view["tool_call_id"] = call_ids[(origin.get("run_id"), event["tool_call_id"])]
     if "tool_calls" in view:

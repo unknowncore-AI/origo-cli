@@ -7,14 +7,15 @@ from aros_research.loop_compat import metadata
 import base64
 from uuid import uuid4
 
-from aros_research.storage.sql import json_array_length, json_bool, json_int, json_text
+from aros_research.storage.sql import json_array_length, json_bool, json_text
 from aros_research.context.contribution import closing_policy
-from ._runs import Conflict, RunBindings, TERMINAL, binding_status, digest, encode, project_run, transaction, usage_sum
+from ._runs import Conflict, RunBindings, TERMINAL, digest, encode, project_run, transaction, usage_sum
 from .run_projection import uncreated_projection
 from .materials import MaterialError, block_view, capacity, content_block, content_blocks, measure, pack, prepare_source, source_ids, source_items, source_reference, source_requests
 from .prompts import role_prompt
 from .results import evidence, has_run_reader, legacy_evidence, trace_ref
-from .branches import configurations, dependencies, goal_blocks, input_recipients, retained_inputs
+from .branches import admit_branches, configurations, dependencies, goal_blocks, input_recipients, retained_inputs
+from .status import material_plan, pending_status, run_states, task_status, unfinished_material_branches
 
 
 PARTITION = """This input is one source partition, not the complete material bundle.
@@ -35,21 +36,6 @@ it as the entire source bundle. Original sources and prior analyses remain retai
 def empty_run(status="pending", error=None):
     return dict(run_id=None, status=status, content=[], assets=[], tool_results=[], messages=[],
                 usage={}, events_complete=status in TERMINAL, error=error, partial=status != "completed")
-
-
-def task_status(outcomes):
-    statuses = [item["status"] for item in outcomes]
-    terminal = bool(statuses) and all(status in TERMINAL for status in statuses)
-    if statuses and all(status == "completed" for status in statuses):
-        return "completed", True
-    if terminal:
-        output = any(item.get("_has_output") or item.get("content") or item.get("assets") or item.get("completed_parts") for item in outcomes)
-        return ("partial" if output else "cancelled" if all(s == "cancelled" for s in statuses) else "failed"), True
-    if "cancelling" in statuses:
-        return "cancelling", False
-    if any(status in {"running", "ready", "pending"} for status in statuses):
-        return "running", False
-    return ("paused" if all(status in TERMINAL | {"paused"} for status in statuses) else "waiting"), False
 
 
 class MaterialWorkflow:
@@ -233,40 +219,14 @@ class MaterialWorkflow:
                               range_unit="characters" if is_text else "native_block")
         return result
 
-    def _status_rows(self, task_id, *, summary=False):
-        if summary:
-            from .status import run_states
-            return run_states(self.path, task_id, material=True)
-        with transaction(self.path) as db:
-            fields = (f"{binding_status(db.dialect, control='r.control_data')} AS status,"
-                      f"{json_text(db.dialect, 'r.control_data', 'snapshot', 'waiting_reason')} AS waiting_reason")
-            rows = db.execute(f"""SELECT r.run_id,r.branch_id,r.cursor,u.branch_id AS logical_branch_id,u.stage,
-                {fields},{json_int(db.dialect, 'r.control_data', 'snapshot', 'revision')} AS revision,
-                {json_int(db.dialect, 'r.control_data', 'snapshot', 'last_event_seq')} AS last_event_seq,
-                {uncreated_projection(db.dialect, control='r.control_data')} AS not_created,
-                {json_bool(db.dialect, 'r.control_data', 'observations', 'has_usage')} AS has_usage,
-                {json_text(db.dialect, 'r.control_data', 'observations', 'usage')} AS usage,
-                {json_text(db.dialect, 'r.control_data', 'snapshot', 'result_usage')} AS result_usage
-                FROM auxiliary_runs r JOIN ttcs_work_units u ON u.task_id=:task AND u.unit_id=r.branch_id
-                WHERE r.owner=:owner ORDER BY u.level,u.position,u.unit_id""", {"task": task_id, "owner": "ttcs:" + task_id}).fetchall()
-        return [{"branch_id": row["branch_id"], "logical_branch_id": row["logical_branch_id"], "stage": row["stage"],
-                 "run_id": None if row["not_created"] else row["run_id"],
-                 **({"planned_run_id": row["run_id"], "native_created": False} if row["not_created"] else {}),
-                 "status": row["status"] or "pending", "revision": row["revision"] or 0,
-                 "waiting_reason": row["waiting_reason"], "event_cursor": row["cursor"],
-                 "events_complete": bool(row["not_created"]) or row["last_event_seq"] is not None and row["cursor"] >= row["last_event_seq"],
-                 "usage": json.loads((row["usage"] if row["has_usage"] else row["result_usage"]) or "{}")} for row in rows]
-
-    def _root_result(self, task_id, unit_id):
-        values = {"owner": "ttcs:" + task_id, "unit": unit_id}
-        with transaction(self.path) as db:
-            row = db.execute("SELECT snapshot,observations FROM auxiliary_runs WHERE owner=:owner AND branch_id=:unit",
-                             values).fetchone()
+    def _root_result(self, db, task_id, unit_id):
+        row = db.execute("""SELECT run_id,cursor,snapshot,observations FROM auxiliary_runs
+            WHERE owner=:owner AND branch_id=:unit""", {"owner": "ttcs:" + task_id, "unit": unit_id}).fetchone()
         snapshot = json.loads(row["snapshot"] or "{}")
         final = snapshot.get("result") or {}
         content = final.get("content", [])
         if not content:
-            partial = self._projections(task_id, [unit_id])[unit_id]
+            partial = project_run(row)
             return {key: partial[key] for key in ("content", "assets", "error")}
         assets = list(final.get("assets", []))
         for tool in json.loads(row["observations"]).get("tools", {}).values():
@@ -275,44 +235,33 @@ class MaterialWorkflow:
                     assets.append(asset)
         return {"content": content, "assets": assets, "error": snapshot.get("error")}
 
-    def get(self, task_id, *, summary=False):
-        if summary:
-            from .status import material_plan
-            plan = material_plan(self.path, task_id)
-        else:
-            plan = self.load(task_id, summary=True)
+    def view(self, db, task_id, plan, *, summary):
         request, record = plan["request"], plan["record"]
         roles = {ident: progress["role"] for ident, progress in record["branches"].items()}
-        runs = [{**row, "role": roles[row["logical_branch_id"]]} for row in self._status_rows(task_id, summary=summary)]
+        runs = [{**row, "role": roles[row["logical_branch_id"]]}
+                for row in run_states(db, task_id, material=True, summary=summary)]
         actual = {row["branch_id"]: row for row in runs}
-        with transaction(self.path) as db:
-            counts = {row["branch_id"]: row["count"] for row in db.execute("SELECT branch_id,count(*) AS count FROM ttcs_work_units WHERE task_id=:task GROUP BY branch_id", {"task": task_id})}
-            sources = [] if summary else db.execute(f"SELECT source_id,reference,{json_array_length(db.dialect, 'content')} AS blocks FROM ttcs_material_sources WHERE task_id=:task ORDER BY position", {"task": task_id}).fetchall()
+        by_branch = {}
+        for row in runs:
+            by_branch.setdefault(row["logical_branch_id"], []).append(row)
+        counts = {row["branch_id"]: row["count"] for row in db.execute(
+            "SELECT branch_id,count(*) AS count FROM ttcs_work_units WHERE task_id=:task GROUP BY branch_id",
+            {"task": task_id})}
+        sources = [] if summary else db.execute(f"""SELECT source_id,reference,
+            {json_array_length(db.dialect, 'content')} AS blocks FROM ttcs_material_sources
+            WHERE task_id=:task ORDER BY position""", {"task": task_id}).fetchall()
         branches = []
         for branch_id, role in roles.items():
             progress = record["branches"][branch_id]
-            input_error = next((record["input_versions"][version]["error"]
-                for version in progress.get("input_versions", [])
-                if record["input_versions"][version]["state"] == "failed"), None)
-            children = [row for row in runs if row["logical_branch_id"] == branch_id]
+            children = by_branch.get(branch_id, [])
             completed = sum(child["status"] == "completed" for child in children)
             if progress["root"] in actual:
                 value = {**empty_run(), **actual[progress["root"]],
-                         **({} if summary else self._root_result(task_id, progress["root"]))}
+                         **({} if summary else self._root_result(db, task_id, progress["root"]))}
                 value["partial"] = value["status"] != "completed"
             else:
-                status = "pending"
-                if plan["control"] == "cancel" or progress["control"] == "cancel":
-                    status = "cancelled" if all(c["status"] in TERMINAL for c in children) else "cancelling"
-                elif plan["state"] == "failed" or progress.get("error") or input_error:
-                    status = "failed" if all(c["status"] in TERMINAL for c in children) else "running"
-                elif plan["control"] == "pause" or progress["control"] == "pause":
-                    status = "paused"
-                elif any(child["status"] in {"failed", "cancelled"} for child in children):
-                    status = "failed" if all(c["status"] in TERMINAL for c in children) else "running"
-                elif children and not all(child["status"] == "completed" for child in children):
-                    status, _ = task_status(children)
-                value = empty_run(status, progress.get("error") or input_error or plan["error"])
+                status, error = pending_status(plan, progress, children)
+                value = empty_run(status, error)
                 value["events_complete"] = status in TERMINAL and all(c["events_complete"] for c in children)
             value.update(branch_id=branch_id, role=role, completed_parts=completed,
                          work_units=counts.get(branch_id, 0),
@@ -493,7 +442,8 @@ class MaterialWorkflow:
                    for version in progress.get("input_versions", [])):
                 continue
             units = {unit["unit_id"]: unit for unit in self.units(task_id)}
-            actual = {row["branch_id"]: row for row in self._status_rows(task_id)}
+            with transaction(self.path) as db:
+                actual = {row["branch_id"]: row for row in run_states(db, task_id, material=True)}
             frontier = progress["frontier"]
             pending = [units[ident] for ident in frontier if units[ident]["state"] == "planned"]
             inflight = [actual[ident] for ident in frontier if ident in actual
@@ -520,7 +470,7 @@ class MaterialWorkflow:
                 human = self._inputs(task_id, branch["branch_id"])
                 predecessor_ids = dependencies(plan["request"], branch)
                 if not frontier and predecessor_ids:
-                    task = self.get(task_id)
+                    task = self.service.status(task_id)
                     predecessors = [item for item in [*task["branches"], *([task["integration"]] if task["integration"] else [])]
                                     if item["branch_id"] in predecessor_ids]
                     if not all(item["status"] in TERMINAL and item["events_complete"] for item in predecessors):
@@ -545,7 +495,7 @@ class MaterialWorkflow:
                               for index, ident in enumerate(frontier)]
                     if branch["role"] == "Integrator":
                         logical = {unit["unit_id"]: unit["branch_id"] for unit in units.values()}
-                        statuses = {item["branch_id"]: item["status"] for item in self.get(task_id)["branches"]}
+                        statuses = {item["branch_id"]: item["status"] for item in self.service.status(task_id)["branches"]}
                         for item in inputs:
                             item["branch_status"] = statuses.get(logical[item["unit_id"]], "intermediate")
                     stage = "integration" if branch["role"] == "Integrator" else "synthesis"
@@ -583,16 +533,23 @@ class MaterialWorkflow:
                     record["branches"][branch["branch_id"]]["error"] = str(error)
                     db.execute("UPDATE ttcs_material_plans SET record=:record WHERE task_id=:task", {"task": task_id, "record": encode(record)})
         self.runs.flush("ttcs:" + task_id)
-        task = self.get(task_id)
+        with transaction(self.path) as db:
+            plan = material_plan(db, task_id)
+            task = self.view(db, task_id, plan, summary=True)
         if task["terminal"] or task["status"] == "waiting" and all(run["status"] in TERMINAL for run in task["runs"]):
             with transaction(self.path, write=True, owner=("ttcs", task_id)) as db:
+                if material_plan(db, task_id) != plan:
+                    return
                 db.execute("UPDATE ttcs_material_plans SET state=:state WHERE task_id=:task",
                            {"task": task_id, "state": task["status"]})
 
     def control(self, task_id, operation, command_id, *, branch_id=None):
         owner = "ttcs:" + task_id
-        with transaction(self.path, write=True, owner=("ttcs", task_id)) as db:
-            row = db.execute("SELECT record FROM ttcs_material_plans WHERE task_id=:task", {"task": task_id}).fetchone()
+        request = self.service.identity(task_id) if operation == "resume" else None
+        change = (self.service.branch_transaction(task_id, request) if request else
+                  transaction(self.path, write=True, owner=("ttcs", task_id)))
+        with change as db:
+            row = db.execute("SELECT * FROM ttcs_material_plans WHERE task_id=:task", {"task": task_id}).fetchone()
             if row is None:
                 task = db.execute("SELECT request FROM ttcs_tasks WHERE task_id=:task", {"task": task_id}).fetchone()
                 if task is None:
@@ -604,8 +561,8 @@ class MaterialWorkflow:
                 existing = db.execute("SELECT branch_id FROM auxiliary_runs WHERE owner=:owner", {"owner": owner}).fetchall()
                 self.initialize(db, task_id, metadata(json.loads(task["request"])), existing,
                                 control=operation if branch_id is None and previous is None else None)
-                row = db.execute("SELECT record FROM ttcs_material_plans WHERE task_id=:task", {"task": task_id}).fetchone()
-            record = json.loads(row[0])
+                row = db.execute("SELECT * FROM ttcs_material_plans WHERE task_id=:task", {"task": task_id}).fetchone()
+            record = json.loads(row["record"])
             if branch_id is not None and branch_id not in record["branches"]:
                 raise KeyError(branch_id)
             identity = encode([command_id, branch_id])
@@ -622,6 +579,7 @@ class MaterialWorkflow:
             if old is None:
                 db.execute("INSERT INTO ttcs_controls(task_id,command_id,operation) VALUES(:task,:command,:operation)",
                            {"task": task_id, "command": identity, "operation": operation})
+                plan = {**row, "record": record}
                 for ident, progress in record["branches"].items():
                     if branch_id is None or ident == branch_id:
                         progress["control"] = operation
@@ -632,15 +590,16 @@ class MaterialWorkflow:
                                 batch = record["input_versions"][version]
                                 if batch["state"] == "failed":
                                     batch.update(state="preparing", error=None)
-                                    db.execute("UPDATE ttcs_material_plans SET state='ready' WHERE task_id=:task",
-                                               {"task": task_id})
-                values = {"task": task_id, "record": encode(record)}
-                db.execute("UPDATE ttcs_material_plans SET record=:record WHERE task_id=:task", values)
+                                    plan["state"] = "ready"
                 if branch_id is None:
-                    db.execute("UPDATE ttcs_material_plans SET control=:operation WHERE task_id=:task", {"task": task_id, "operation": operation})
+                    plan["control"] = operation
                     if operation == "resume":
-                        db.execute("UPDATE ttcs_material_plans SET state=:state,error=NULL WHERE task_id=:task",
-                                   {"task": task_id, "state": "ready" if record["prepared"] else "preparing"})
+                        plan.update(state="ready" if record["prepared"] else "preparing", error=None)
+                if request and request["parent"].get("session_id"):
+                    previous = {**row, "record": json.loads(row["record"])}
+                    admit_branches(db, request, unfinished_material_branches(db, task_id, plan, previous=previous))
+                db.execute("""UPDATE ttcs_material_plans SET record=:record,control=:control,state=:state,error=:error
+                    WHERE task_id=:task_id""", {**plan, "record": encode(record)})
                 units = {item["unit_id"]: item["branch_id"] for item in db.execute(
                     "SELECT unit_id,branch_id FROM ttcs_work_units WHERE task_id=:task", {"task": task_id})}
                 for run in db.execute(f"""SELECT branch_id,{json_text(db.dialect, 'control_data', 'snapshot', 'status')} AS status,
@@ -651,7 +610,7 @@ class MaterialWorkflow:
                     if run["status"] not in TERMINAL and not run["not_created"]:
                         RunBindings.enqueue(db, owner, run["branch_id"], operation, {}, command_id)
         self.runs.flush(owner)
-        task = self.get(task_id)
+        task = self.service.get(task_id)
         for row in self.runs.rows(owner):
             if row["snapshot"]:
                 self.service._observed(task, row["branch_id"], metadata(json.loads(row["snapshot"])))
@@ -669,7 +628,7 @@ class MaterialWorkflow:
             if old and old[0] != encode(message):
                 raise Conflict("command_id identifies another input")
             if old is None:
-                task = self.get(task_id)
+                task = self.view(db, task_id, material_plan(db, task_id), summary=True)
                 recipients = input_recipients(self.load(task_id)["request"], branch_id)
                 selected = [item for item in [*task["branches"], *([task["integration"]] if task["integration"] else [])]
                             if item["branch_id"] in recipients]
@@ -689,4 +648,4 @@ class MaterialWorkflow:
                 for run in runs:
                     RunBindings.enqueue(db, owner, run["branch_id"], "input", message, command_id)
         self.runs.flush(owner)
-        return self.get(task_id)
+        return self.service.get(task_id)

@@ -298,6 +298,7 @@ async fn embedding_attempts_share_admission_budget_and_durable_results_without_r
         crate::HarnessOptions {
             concurrent_models: 1,
             concurrent_models_per_user: 1,
+            ..Default::default()
         },
     )
     .unwrap();

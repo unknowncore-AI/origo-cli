@@ -229,16 +229,9 @@ class ResearchTools:
             tools = backend_tools(tools)
         return catalog(spec, tools)
 
-    def _branches(self, spec, args, native):
+    def _branches(self, spec, requests, native):
         from .ttcs import BranchSpec
         external = [tool["name"] for tool in native if tool["name"] in spec.get("external_tools", [])]
-        requests = args.get("branches")
-        if requests is None:
-            replicas = args.get("replicas", 1)
-            if type(replicas) is not int or replicas < 1:
-                raise ValueError("replicas must be a positive integer")
-            requests = [{"branch_id": f"{index + 1}:{replica + 1}", "role": role}
-                        for index, role in enumerate(args.get("roles", ["Generator"])) for replica in range(replicas)]
         branches = []
         for request in requests:
             model, fallbacks = self._model(spec, "TTCS/" + request["role"])
@@ -326,7 +319,8 @@ class ResearchTools:
             write_scope = {"roots": [directory]}
             native = self._child_tools({**spec, "write_scope": write_scope})
             external = [tool["name"] for tool in native if tool["name"] in spec.get("external_tools", [])]
-            branches = self._branches(spec, args, native)
+            from .ttcs.branches import submission_branches
+            branches = self._branches(spec, submission_branches(service.path, spec, args), native)
             integrator = None
             if args.get("integrate", False):
                 model, fallbacks = self._model(spec, "TTCS/Integrator")
@@ -385,7 +379,7 @@ class ResearchTools:
                 evidence = {name: args[name] for name in ("context", "context_files", "materials") if name in args}
                 if args.get("branches"):
                     native = self._child_tools({**spec, "write_scope": {"roots": []}})
-                    task = service.extend(task_id, branches=self._branches(spec, args, native),
+                    task = service.extend(task_id, branches=self._branches(spec, args["branches"], native),
                                           command_id=key, feedback=args.get("text", ""), **evidence)
                 else:
                     task = service.continue_task(task_id, command_id=key, text=args.get("text", ""), **evidence)

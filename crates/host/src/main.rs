@@ -44,6 +44,10 @@ struct Args {
     /// Simultaneous model attempts for each scope.user_id.
     #[arg(long, default_value_t = 4)]
     user_model_concurrency: usize,
+    #[arg(long, env = "AROS_USER_TTCS_MODEL_CONCURRENCY",
+        default_value_t = HarnessOptions::default().concurrent_ttcs_models_per_user,
+        help = "Simultaneous TTCS model requests per user within the shared model limits")]
+    user_ttcs_model_concurrency: usize,
     #[arg(long, env = "AROS_USER_ID", default_value = "local")]
     user_id: String,
     #[arg(long, env = "AROS_WORKSPACE_ID", default_value = "default")]
@@ -128,6 +132,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         HarnessOptions {
             concurrent_models: args.model_concurrency,
             concurrent_models_per_user: args.user_model_concurrency,
+            concurrent_ttcs_models_per_user: args.user_ttcs_model_concurrency,
         },
         Default::default(),
         Some(&migration_observer),

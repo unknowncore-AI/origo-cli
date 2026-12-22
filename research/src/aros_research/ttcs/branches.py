@@ -1,6 +1,50 @@
 """Logical research dependencies, separate from material partition dependencies."""
 from dataclasses import asdict
 import json
+import os
+
+from ._runs import transaction
+from .status import session_occupancy
+
+
+def session_branch_limit():
+    value = os.environ.get("AROS_TTCS_MAX_BRANCHES_PER_SESSION", "6").strip()
+    if not value.isdecimal() or int(value) < 1:
+        raise ValueError("AROS_TTCS_MAX_BRANCHES_PER_SESSION must be a positive integer")
+    return int(value)
+
+
+def admit_branches(db, request, requested):
+    session = request["parent"].get("session_id")
+    if not session or requested <= 0:
+        return
+    limit = session_branch_limit()
+    occupied = session_occupancy(db, request)
+    remaining = max(0, limit - occupied)
+    if requested > remaining:
+        raise ValueError(f"Scaling requested {requested} new branches. Only {remaining} of {limit} slots remain "
+                         "in this Session. Request fewer branches or wait for existing work to finish.")
+
+
+def submission_branches(path, spec, args):
+    branches = args.get("branches")
+    if branches is None:
+        replicas = args.get("replicas", 1)
+        if type(replicas) is not int or replicas < 1:
+            raise ValueError("replicas must be a positive integer")
+        roles = args.get("roles", ["Generator"])
+        count = len(roles) * replicas
+        branches = ({"branch_id": f"{index + 1}:{replica + 1}", "role": role}
+                    for index, role in enumerate(roles) for replica in range(replicas))
+    else:
+        count = len(branches)
+    count += int(bool(args.get("integrate")))
+    # Reject impossible requests before expanding replicas. Feasible submissions
+    # compete for the remaining slots in the same transaction that creates them.
+    if count > session_branch_limit():
+        with transaction(path) as db:
+            admit_branches(db, {"scope": spec["scope"], "parent": spec["domain"]}, count)
+    return branches
 
 
 def configuration(branch):

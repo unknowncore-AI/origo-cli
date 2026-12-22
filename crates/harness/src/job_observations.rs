@@ -20,7 +20,11 @@ impl Default for Observations {
     fn default() -> Self {
         Self {
             slots: Mutex::default(),
-            admission: Scheduler::with_limits(16, 2),
+            admission: Scheduler::with_options(crate::HarnessOptions {
+                concurrent_models: 16,
+                concurrent_models_per_user: 2,
+                ..Default::default()
+            }),
             finished: Arc::new(Notify::new()),
         }
     }

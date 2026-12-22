@@ -4,8 +4,9 @@ import json
 from aros_research.loop_compat import metadata
 
 from ._runs import Conflict, digest, encode, transaction
-from .branches import configuration, configurations, dependencies, validate
+from .branches import admit_branches, configuration, configurations, dependencies, validate
 from .workflow import MaterialWorkflow
+from .status import unfinished_material_branches
 from .materials import input_fields, restore_inputs, stage_inputs
 
 
@@ -47,6 +48,12 @@ def _extend(db, task_id, request, plan, record, additions, command_id, feedback,
     request["branches"].extend(additions)
     validate(request)
     created = [*additions, *([new_integration] if new_integration else [])]
+    state = "ready" if record["prepared"] else "preparing"
+    requested = len(created)
+    if plan["state"] == "failed":
+        previous = {**plan, "record": record}
+        requested += unfinished_material_branches(db, task_id, {**previous, "state": state}, previous=previous)
+    admit_branches(db, request, requested)
     for branch in created:
         names = {tool["name"] for tool in branch["tools"]}
         if any(name not in names for name in branch["external_tools"]):
@@ -78,7 +85,7 @@ def _extend(db, task_id, request, plan, record, additions, command_id, feedback,
                  "message": encode(message), "branch": branch["branch_id"]})
     db.execute("UPDATE ttcs_tasks SET request=:request WHERE task_id=:task", {"task": task_id, "request": encode(request)})
     db.execute("UPDATE ttcs_material_plans SET record=:record,state=:state WHERE task_id=:task",
-        {"task": task_id, "record": encode(record), "state": "ready" if record["prepared"] else "preparing"})
+        {"task": task_id, "record": encode(record), "state": state})
 
 
 def extend(service, task_id, *, branches, command_id, feedback, context=(), context_files=(), materials=()):
@@ -88,7 +95,7 @@ def extend(service, task_id, *, branches, command_id, feedback, context=(), cont
         raise ValueError("Follow-ups require named Generator/Verifier/Reviewer contributions")
     additions = [configuration(branch) for branch in branches]
     fields = input_fields(context, context_files, materials)
-    with transaction(service.path, write=True, owner=("ttcs", task_id)) as db:
+    with service.branch_transaction(task_id) as db:
         request, plan, record = _load(db, task_id)
         _extend(db, task_id, request, plan, record, additions, command_id, feedback, fields,
                 {"operation": "extend", "branches": additions, "feedback": feedback})
@@ -102,7 +109,7 @@ def continue_task(service, task_id, *, command_id, text, branches, context=(), c
         raise ValueError("branches must be a nonempty list of contribution requests")
     fields = input_fields(context, context_files, materials)
     intent = digest({"text": text, "branches": branches, **fields})
-    with transaction(service.path, write=True, owner=("ttcs", task_id)) as db:
+    with service.branch_transaction(task_id) as db:
         request, plan, record = _load(db, task_id)
         continuations = record.setdefault("continuations", {})
         if command_id in continuations:

@@ -1,27 +1,40 @@
+use super::ModelSlots;
 use crate::{HarnessError, Result};
 use aros_protocol::DomainKind;
 use std::{
     collections::{HashSet, VecDeque},
     sync::{Arc, Mutex},
 };
-use tokio::sync::Notify;
+use tokio::sync::{Notify, OwnedSemaphorePermit};
 
-/// Round-robin admission across responsibilities, then workspace/Session owners.
-/// Required and ordinary work alternate within a responsibility, with owner
-/// rotation and FIFO within each class. A bulk import shares one owner queue.
-/// Cancelled waiters remove their own ticket, so they cannot strand the queue.
 pub(super) struct Lane {
+    slots: Arc<ModelSlots>,
     state: Mutex<State>,
 }
 struct State {
     limit: usize,
     active: usize,
+    ttcs_limit: usize,
+    ttcs_active: usize,
     next: u64,
     waiting: VecDeque<Group>,
     required_runs: HashSet<String>,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Class {
+    Domain(DomainKind),
+    Ttcs,
+}
+impl Class {
+    fn is_main(self) -> bool {
+        matches!(
+            self,
+            Self::Domain(DomainKind::ResearchStep | DomainKind::Spirit | DomainKind::Standalone)
+        )
+    }
+}
 struct Group {
-    kind: DomainKind,
+    class: Class,
     owners: VecDeque<OwnerQueue>,
     required_next: bool,
 }
@@ -87,35 +100,64 @@ struct Waiter {
     run_id: Option<String>,
 }
 impl State {
-    // Wake only the next eligible ticket. On admission it passes the signal
-    // onward if another slot is free, preserving owner FIFO without waking all Runs.
+    fn selected(&self) -> Option<(usize, Selection)> {
+        if self.active >= self.limit {
+            return None;
+        }
+        let skip_ttcs = self.waiting.front()?.class == Class::Ttcs
+            && (self.ttcs_active >= self.ttcs_limit
+                || self.waiting.iter().any(|group| group.class.is_main()));
+        let index = usize::from(skip_ttcs);
+        let group = self.waiting.get(index)?;
+        let next = group.next(&self.required_runs)?;
+        Some((index, next))
+    }
+
+    fn admit(&mut self, index: usize, next: Selection) {
+        let mut group = self.waiting.remove(index).unwrap();
+        let mut owner = group.owners.remove(next.owner).unwrap();
+        owner.waiters.remove(next.waiter);
+        owner.last_served[usize::from(next.required)] = self.next;
+        self.next += 1;
+        self.active += 1;
+        self.ttcs_active += usize::from(group.class == Class::Ttcs);
+        group.required_next = !next.required;
+        if !owner.waiters.is_empty() {
+            group.owners.push_back(owner);
+        }
+        if !group.owners.is_empty() {
+            self.waiting.push_back(group);
+        }
+        self.notify_next();
+    }
+
     fn notify_next(&self) {
-        if self.active < self.limit {
-            if let Some(group) = self.waiting.front() {
-                if let Some(next) = group.next(&self.required_runs) {
-                    group.owners[next.owner].waiters[next.waiter]
-                        .ready
-                        .notify_one();
-                }
-            }
+        if let Some((index, next)) = self.selected() {
+            self.waiting[index].owners[next.owner].waiters[next.waiter]
+                .ready
+                .notify_one();
         }
     }
 }
 pub(crate) struct Permit {
     lane: Arc<Lane>,
     ticket: u64,
-    admitted: bool,
+    class: Class,
+    slot: Option<OwnedSemaphorePermit>,
 }
 impl Lane {
-    pub fn new(limit: usize) -> Self {
+    pub fn new(slots: Arc<ModelSlots>) -> Self {
         Self {
             state: Mutex::new(State {
-                limit,
+                limit: slots.options.concurrent_models_per_user,
                 active: 0,
+                ttcs_limit: slots.options.concurrent_ttcs_models_per_user,
+                ttcs_active: 0,
                 next: 0,
                 waiting: VecDeque::new(),
                 required_runs: HashSet::new(),
             }),
+            slots,
         }
     }
     pub fn resize(&self, limit: usize) -> Result<()> {
@@ -143,12 +185,13 @@ impl Lane {
         kind: DomainKind,
         session: Option<&str>,
     ) -> Result<Permit> {
-        self.acquire_for_run(workspace, kind, session, None).await
+        self.acquire_for_run(workspace, Class::Domain(kind), session, None)
+            .await
     }
     pub async fn acquire_for_run(
         self: &Arc<Self>,
         workspace: &str,
-        kind: DomainKind,
+        class: Class,
         session: Option<&str>,
         run_id: Option<&str>,
     ) -> Result<Permit> {
@@ -166,10 +209,10 @@ impl Lane {
                 let position = state
                     .waiting
                     .iter()
-                    .position(|group| group.kind == kind)
+                    .position(|group| group.class == class)
                     .unwrap_or_else(|| {
                         state.waiting.push_back(Group {
-                            kind,
+                            class,
                             owners: VecDeque::new(),
                             required_next: true,
                         });
@@ -188,58 +231,58 @@ impl Lane {
                         last_served: [ticket; 2],
                     });
                 }
+                if class.is_main() && state.waiting[0].class == Class::Ttcs {
+                    state.notify_next();
+                }
                 ticket
             };
         let mut permit = Permit {
             lane: self.clone(),
             ticket,
-            admitted: false,
+            class,
+            slot: None,
         };
+        let total = self.slots.shared.get().unwrap_or(&self.slots.total);
+        let mut slot = None;
         loop {
             let notified = ready.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            {
+            let selected = {
                 let mut state = self.state.lock().map_err(|_| HarnessError::LockPoisoned)?;
-                let next = if state.active < state.limit {
-                    state
-                        .waiting
-                        .front()
-                        .and_then(|group| group.next(&state.required_runs))
-                } else {
-                    None
-                };
-                if next.is_some_and(|next| {
-                    state.waiting[0].owners[next.owner].waiters[next.waiter].ticket == ticket
-                }) {
-                    let next = next.unwrap();
-                    let mut group = state.waiting.pop_front().unwrap();
-                    let mut owner = group.owners.remove(next.owner).unwrap();
-                    owner.waiters.remove(next.waiter);
-                    owner.last_served[usize::from(next.required)] = state.next;
-                    state.next += 1;
-                    group.required_next = !next.required;
-                    if !owner.waiters.is_empty() {
-                        group.owners.push_back(owner);
+                let selected = state.selected().filter(|(index, next)| {
+                    state.waiting[*index].owners[next.owner].waiters[next.waiter].ticket == ticket
+                });
+                if let Some((index, next)) = selected {
+                    if let Some(granted) = slot
+                        .take()
+                        .or_else(|| total.clone().try_acquire_owned().ok())
+                    {
+                        state.admit(index, next);
+                        permit.slot = Some(granted);
+                        return Ok(permit);
                     }
-                    if !group.owners.is_empty() {
-                        state.waiting.push_back(group);
-                    }
-                    state.active += 1;
-                    permit.admitted = true;
-                    state.notify_next();
-                    return Ok(permit);
                 }
+                selected.is_some()
+            };
+            if selected {
+                slot =
+                    Some(total.clone().acquire_owned().await.map_err(|_| {
+                        HarnessError::Configuration("model scheduler closed".into())
+                    })?);
+            } else {
+                drop(slot.take());
+                notified.await;
             }
-            notified.await;
         }
     }
 }
 impl Drop for Permit {
     fn drop(&mut self) {
         if let Ok(mut state) = self.lane.state.lock() {
-            if self.admitted {
+            if self.slot.is_some() {
                 state.active -= 1;
+                state.ttcs_active -= usize::from(self.class == Class::Ttcs);
             } else {
                 for group in &mut state.waiting {
                     for owner in &mut group.owners {
@@ -264,6 +307,15 @@ mod tests {
 
     #[derive(Default)]
     struct Wakes(AtomicUsize);
+
+    fn test_lane(limit: usize) -> Arc<Lane> {
+        Arc::new(Lane::new(Arc::new(ModelSlots::new(
+            crate::HarnessOptions {
+                concurrent_models_per_user: limit,
+                ..Default::default()
+            },
+        ))))
+    }
     impl Wake for Wakes {
         fn wake(self: Arc<Self>) {
             self.0.fetch_add(1, Ordering::Relaxed);
@@ -284,7 +336,7 @@ mod tests {
                 _ => panic!("the next fair request must receive the slot"),
             }
         }
-        let lane = Arc::new(Lane::new(1));
+        let lane = test_lane(1);
         let waker = Waker::from(Arc::new(Wakes::default()));
         let active = admitted(
             &mut Box::pin(lane.acquire("workspace", DomainKind::ResearchTask, None)),
@@ -293,8 +345,12 @@ mod tests {
         let queued = |kind, session: Option<&'static str>, run_id: &'static str| {
             let wakes = Arc::new(Wakes::default());
             let waker = Waker::from(wakes.clone());
-            let mut future =
-                Box::pin(lane.acquire_for_run("workspace", kind, session, Some(run_id)));
+            let mut future = Box::pin(lane.acquire_for_run(
+                "workspace",
+                Class::Domain(kind),
+                session,
+                Some(run_id),
+            ));
             assert!(future
                 .as_mut()
                 .poll(&mut Context::from_waker(&waker))
@@ -372,7 +428,7 @@ mod tests {
                 _ => panic!("the selected owner must receive the available slot"),
             }
         }
-        let lane = Arc::new(Lane::new(1));
+        let lane = test_lane(1);
         let waker = Waker::from(Arc::new(Wakes::default()));
         let active = admitted(
             &mut Box::pin(lane.acquire("workspace", DomainKind::ResearchTask, None)),
@@ -451,7 +507,7 @@ mod tests {
 
     #[test]
     fn releasing_one_slot_wakes_only_the_next_live_ticket() {
-        let lane = Arc::new(Lane::new(1));
+        let lane = test_lane(1);
         let active_waker = Waker::from(Arc::new(Wakes::default()));
         let mut active = Box::pin(lane.acquire("workspace", DomainKind::ResearchTask, None));
         let Poll::Ready(Ok(active)) = active
@@ -499,7 +555,7 @@ mod tests {
 
     #[tokio::test]
     async fn bulk_background_work_cannot_starve_dialogue_or_main_research() {
-        let lane = Arc::new(Lane::new(1));
+        let lane = test_lane(1);
         let active = lane
             .acquire("workspace", DomainKind::ResearchTask, None)
             .await
@@ -548,7 +604,7 @@ mod tests {
 
     #[tokio::test]
     async fn resize_preserves_active_calls_and_cancelled_waiters_do_not_block() {
-        let lane = Arc::new(Lane::new(2));
+        let lane = test_lane(2);
         let first = lane
             .acquire("workspace", DomainKind::ResearchTask, None)
             .await

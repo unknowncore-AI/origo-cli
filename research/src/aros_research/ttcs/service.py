@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Mapping, Sequence
 from uuid import uuid4
 
-from aros_research.database import connect, migrate
+from aros_research.database import connect, migrate, transaction as database_transaction
 from aros_research.context.contribution import closing_policy
 from aros_research.harness import RunGateway
 from aros_research.storage.heads import HEADS
@@ -16,8 +16,9 @@ from aros_research.storage.sql import json_text
 from ._runs import Conflict, NotReady, RunBindings, TERMINAL, digest, encode, pending_binding, project_run, transaction, usage_sum
 from .prompts import role_prompt
 from .results import collection_key, collection_ready, evidence, has_run_reader, legacy_evidence, prepare_reader
+from .status import material_plan, project_status, request_identity, run_states, task_status
 from .workflow import MaterialWorkflow
-from .branches import configuration, input_recipients, retained_inputs, validate
+from .branches import admit_branches, configuration, input_recipients, retained_inputs, validate
 from .materials import input_fields, source_reference
 
 if TYPE_CHECKING:
@@ -63,6 +64,15 @@ class TTCSService:
     def branch_configuration(self, task_id, branch):
         selected = self.model_update(task_id, "TTCS/" + branch["role"]) if self.model_update else None
         return prepare_reader({**branch, **(selected or {})})
+
+    def branch_transaction(self, task_id, request=None):
+        identity = request if request is not None else self.identity(task_id)
+        session_id = identity["parent"].get("session_id")
+        owners = [("ttcs", task_id)]
+        if session_id:
+            scope = identity["scope"]
+            owners.append(("ttcs-session", encode([scope["user_id"], scope["workspace_id"], session_id])))
+        return database_transaction(self.path, write=True, owners=owners)
 
     def _register_run(self, owner, branch_id, spec):
         with transaction(self.path) as db:
@@ -129,7 +139,7 @@ class TTCSService:
         staged = bool(context or context_files or materials or any(
             branch.goal is not None or branch.depends_on for branch in [*branches, *([integrator] if integrator else [])]))
         owner = "ttcs:" + task_id
-        with transaction(self.path, write=True, owner=("ttcs", task_id)) as db:
+        with self.branch_transaction(task_id, request) as db:
             old = db.execute("SELECT request FROM ttcs_tasks WHERE task_id=:task_id", {"task_id": task_id}).fetchone()
             if old and encode(metadata(json.loads(old["request"]))) != encode(request):
                 saved = json.loads(old["request"])
@@ -140,6 +150,7 @@ class TTCSService:
                 if saved.get("submission_hash") != digest(original):
                     raise Conflict("task_id already identifies a different task")
             if old is None:
+                admit_branches(db, request, len(branches) + int(integrator is not None))
                 db.execute("INSERT INTO ttcs_tasks(task_id,request) VALUES(:task_id,:request)",
                            dict(task_id=task_id, request=encode(request)))
                 if integrator:
@@ -189,55 +200,37 @@ class TTCSService:
         branches/integration/runs retain their original IDs and event-completeness
         fields. No sync, dispatch or collection occurs; get/collect keep content.
         """
-        from .status import project_status
         return project_status(self._view(task_id, summary=True))
 
     def _view(self, task_id: str, *, summary: bool) -> dict:
-        if self.material_work.exists(task_id):
-            return self.material_work.get(task_id, summary=summary)
         with transaction(self.path) as db:
+            plan = material_plan(db, task_id)
+            if plan is not None:
+                return self.material_work.view(db, task_id, plan, summary=summary)
+            request = request_identity(db, task_id)
             if summary:
-                from .status import request_identity
-                request = request_identity(db, task_id)
+                rows = run_states(db, task_id)
             else:
-                task = db.execute("SELECT request FROM ttcs_tasks WHERE task_id=:task_id", {"task_id": task_id}).fetchone()
-                if task is None:
-                    raise KeyError(task_id)
-                request = metadata(json.loads(task["request"]))
+                rows = db.execute("""SELECT branch_id,run_id,cursor,snapshot,observations FROM auxiliary_runs
+                    WHERE owner=:owner ORDER BY rowid""", {"owner": "ttcs:" + task_id}).fetchall()
+            if request["integrator"]:
+                progress = db.execute("SELECT state,control FROM ttcs_integrations WHERE task_id=:task",
+                                      {"task": task_id}).fetchone()
         roles = {branch["branch_id"]: branch["role"] for branch in request["branches"]}
         integration = None
-        if request.get("integrator"):
+        if request["integrator"]:
             roles[request["integrator"]["branch_id"]] = "Integrator"
-        if summary:
-            from .status import run_states
-            projections = [{**row, "role": roles[row["branch_id"]]} for row in run_states(self.path, task_id)]
-        else:
-            projections = [{"branch_id": row["branch_id"], "role": roles[row["branch_id"]], **project_run(row)}
-                           for row in self.runs.rows("ttcs:" + task_id)]
+        projections = [{"branch_id": row["branch_id"], "role": roles[row["branch_id"]],
+                        **(row if summary else project_run(row))} for row in rows]
         branches = [row for row in projections if row["role"] != "Integrator"]
-        if request.get("integrator"):
-            with transaction(self.path) as db:
-                progress = db.execute("SELECT state,control FROM ttcs_integrations WHERE task_id=:task_id", {"task_id": task_id}).fetchone()
+        if request["integrator"]:
             integration = next((row for row in projections if row["role"] == "Integrator"), None)
             if integration is None:
                 integration = {"branch_id": request["integrator"]["branch_id"], "role": "Integrator",
                                "run_id": None, "status": "paused" if progress["control"] == "pause" else progress["state"],
                                "content": [], "assets": [], "tool_results": [], "usage": {}, "events_complete": True}
         outcomes = [*branches, *([integration] if integration else [])]
-        statuses = [branch["status"] for branch in outcomes]
-        terminal = all(status in TERMINAL for status in statuses)
-        if all(status == "completed" for status in statuses):
-            status = "completed"
-        elif terminal:
-            has_output = any(branch.get("_has_output") or branch.get("content") or branch.get("assets")
-                             or branch.get("tool_results") for branch in outcomes)
-            status = "partial" if has_output else "cancelled" if all(s == "cancelled" for s in statuses) else "failed"
-        elif "cancelling" in statuses:
-            status = "cancelling"
-        elif any(s in {"running", "ready", "pending"} for s in statuses):
-            status = "running"
-        else:
-            status = "paused" if all(s in TERMINAL | {"paused"} for s in statuses) else "waiting"
+        status, terminal = task_status(outcomes)
         return {"task_id": task_id, "goal": request["goal"], "scope": request["scope"],
                 "parent": request["parent"], "status": status, "terminal": terminal,
                 "branches": branches, "integration": integration,
@@ -334,8 +327,11 @@ class TTCSService:
         owner = "ttcs:" + task_id
         selected = self.model_update(task_id, "TTCS/Integrator") if self.model_update else None
         with transaction(self.path, write=True, owner=("ttcs", task_id)) as db:
-            progress = db.execute("SELECT * FROM ttcs_integrations WHERE task_id=:task_id", {"task_id": task_id}).fetchone()
-            if progress["state"] != "pending" or progress["control"] != "resume":
+            progress = db.execute("""SELECT config FROM ttcs_integrations WHERE task_id=:task_id
+                AND state='pending' AND control='resume'
+                AND NOT EXISTS (SELECT 1 FROM ttcs_material_plans WHERE task_id=:task_id)""",
+                {"task_id": task_id}).fetchone()
+            if progress is None:
                 return
             if all(b["status"] == "cancelled" for b in task["branches"]):
                 db.execute("UPDATE ttcs_integrations SET state='cancelled' WHERE task_id=:task_id", {"task_id": task_id})

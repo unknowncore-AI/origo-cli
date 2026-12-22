@@ -187,7 +187,7 @@ impl Harness {
                 return self.blocking_run(id, Self::get_run).await;
             }
             let (scope, domain) = self.blocking_run(id, Self::run_identity).await?;
-            let admission = self.inner.scheduler.acquire_for_run(&scope, domain.kind, domain.session_id.as_deref(), id);
+            let admission = self.inner.scheduler.acquire_for_run(&scope, &domain, id);
             tokio::pin!(admission);
             let immediate = poll_fn(|cx| Poll::Ready(match admission.as_mut().poll(cx) {
                 Poll::Ready(permits) => Some(permits),

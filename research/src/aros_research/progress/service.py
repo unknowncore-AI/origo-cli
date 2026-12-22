@@ -219,7 +219,7 @@ def admit(service, session_id):
             break
         queued, targets = queued[:count], selected_targets
     messages = context.expand_traces(request, messages, tools,
-                                     lambda item: sources.trace_text(service, session_id, item["ref"]))
+                                     lambda item: sources.record_text(service, session_id, item))
     request["explanation_config"] = {key: config[key] for key in ("revision", "enabled", "languages")}
     with service.store.transaction(session_id):
         state = _state(service, session_id)

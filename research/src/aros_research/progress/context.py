@@ -10,7 +10,7 @@ from .document import system_prompt
 from .references import model_view
 from .explanations import select_targets
 from .output import instructions as output_instructions
-from .sources import _clip
+from .sources import STEP_RECORDS, _clip
 
 INPUT_TOKENS = 24_000
 SOURCE_TOKENS = 8_000
@@ -101,7 +101,7 @@ def expand_traces(request, messages, tools, read):
     fresh = request["fresh"]
     capacity = None
     for index, item in enumerate(fresh):
-        if item["kind"] != "meta_trace" or not item.get("excerpt"):
+        if item["kind"] not in STEP_RECORDS or not item.get("excerpt"):
             continue
         text = read(item)
         if not text or len(text) <= len(item["text"]):

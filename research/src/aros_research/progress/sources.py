@@ -19,6 +19,7 @@ from aros_research.loop_compat import EVENTS, metadata
 
 
 TEXT_LIMIT = 3200
+STEP_RECORDS = frozenset({"meta_trace", "spirit_record"})
 EVENT_LIMIT = 256
 NATIVE_LIMIT = 6
 MAIN_KINDS = frozenset({"core", "spirit", "dialogue"})
@@ -40,14 +41,19 @@ def spirit_content(value):
     return value
 
 
-def spirit_text(text):
+def _spirit_record(text, *, unwrap=False):
     try:
         record = output_object(text)
-        if isinstance(record.get("content"), list):
+        if unwrap and isinstance(record.get("content"), list):
             record = output_object(result_text({"result": record}))
     except ValueError:
-        return text
-    return _render(spirit_content(record)) if record.get("Method") == "Spirit-Response" else text
+        return None
+    if record.get("Method") == "Spirit-Response":
+        return _render(spirit_content(record))
+
+
+def spirit_text(text):
+    return _spirit_record(text, unwrap=True) or text
 
 
 def _clip(value, limit=TEXT_LIMIT):
@@ -63,7 +69,7 @@ def _clip(value, limit=TEXT_LIMIT):
 
 
 def queue_item(item):
-    if item["kind"] != "meta_trace" or len(item["text"]) <= TEXT_LIMIT:
+    if item["kind"] not in STEP_RECORDS or len(item["text"]) <= TEXT_LIMIT:
         return item
     return {**item, "text": _clip(item["text"]), "excerpt": True}
 
@@ -89,6 +95,21 @@ def trace_text(service, session_id, ref, *, frozen=None):
     if ref.get("snapshot_id") != native.get("id") or ref.get("revision") != native.get("revision"):
         return None
     return _render(step["meta_trace"])
+
+
+def record_text(service, session_id, item):
+    ref = item["ref"]
+    if item["kind"] == "meta_trace":
+        return trace_text(service, session_id, ref)
+    if item["kind"] != "spirit_record" or ref.get("kind") not in {"native_observation", "run_result"}:
+        return None
+    saved = {**ref, "id": item["id"], "event_seq": item["event_seq"]}
+    try:
+        record, = read_frozen(service, session_id, [saved])
+    except KeyError:
+        return None
+    if record["kind"] == "spirit_record":
+        return record["text"]
 
 
 def _text(blocks):
@@ -163,7 +184,10 @@ class _Sources:
             run = self.run(parent)
         return False
 
-    def snapshot(self, run, revision):
+    def snapshot(self, run, revision, *, job_id=None):
+        if job_id is not None:
+            return next(iter(_continuation_snapshots(self.service, self.session_id, run["id"],
+                                                     revision=revision, job_id=job_id)), ({}, None))
         key = run["id"], revision
         if key in self.snapshots:
             return self.snapshots[key]
@@ -187,6 +211,15 @@ class _Sources:
         text = _render(text)
         return {"id": ident, "event_seq": event["seq"], "kind": kind,
                 "text": _clip(text), "excerpt": excerpt or len(text) > TEXT_LIMIT, "ref": ref}
+
+    def frozen_spirit(self, event, ident, text, ref):
+        if EVENTS.get(event["kind"], event["kind"]) != "run_consumed" or event["data"].get("run_id") != ref["run_id"]:
+            raise KeyError(ident)
+        record = _spirit_record(text, unwrap=ref["kind"] == "run_result")
+        if record is None:
+            return self.item(event, "spirit_message", ident, text, ref)
+        return {"id": ident, "event_seq": event["seq"], "kind": "spirit_record",
+                "text": record, "excerpt": False, "ref": ref}
 
     def select(self, event):
         data, kind = metadata(event["data"]), EVENTS.get(event["kind"], event["kind"])
@@ -420,17 +453,9 @@ def read_frozen(service, session_id, refs, *, step=None):
                 offset = page["next_offset"]
             message = json.loads("".join(pages))
             if EVENTS.get(event["kind"], event["kind"]) == "run_consumed":
-                text = result_text({"result": message})
-                kind = "spirit_message"
-                try:
-                    record = output_object(text)
-                except ValueError:
-                    pass
-                else:
-                    if record.get("Method") == "Spirit-Response":
-                        kind, text = "spirit_record", spirit_content(record)
+                item = reader.frozen_spirit(event, saved["id"], result_text({"result": message}), ref)
             else:
-                kind, text = "authored_changes", _text(message.get("content", []))
+                text = _text(message.get("content", []))
                 actions = [{"name": call["name"], "arguments": call.get("arguments", {})}
                            for call in message.get("tool_calls", [])
                            if call["name"] in WRITES or (
@@ -438,20 +463,15 @@ def read_frozen(service, session_id, refs, *, step=None):
                                {"submit", "continue", "input"})]
                 if actions:
                     text = {"text": text, "actions": actions}
-            item = reader.item(event, kind, saved["id"], text, ref)
+                item = reader.item(event, "authored_changes", saved["id"], text, ref)
         elif ref.get("kind") == "run_result":
             run = reader.run(ref["run_id"])
-            if run is None:
+            if not reader.main(run) or run["kind"] != "spirit":
                 raise KeyError(saved["id"])
-            _, snapshot = reader.snapshot(run, ref["revision"])
-            if snapshot is None:
+            origin, snapshot = reader.snapshot(run, ref["revision"], job_id=ref.get("continuation_job_id"))
+            if snapshot is None or ("snapshot_id" in ref and origin.get("snapshot_id") != ref["snapshot_id"]):
                 raise KeyError(saved["id"])
-            text = spirit_text(result_text(snapshot))
-            try:
-                formal = output_object(text).get("Method") == "Spirit-Response"
-            except ValueError:
-                formal = False
-            item = reader.item(event, "spirit_record" if formal else "spirit_message", saved["id"], text, ref)
+            item = reader.frozen_spirit(event, saved["id"], result_text(snapshot), ref)
         else:
             item = reader.select(event)
             if item is None or item["id"] != saved["id"]:

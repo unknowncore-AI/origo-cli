@@ -1201,19 +1201,7 @@ pub fn run_scoped(
             print(
                 &api.request(&["sessions", &session_id, "support-results"], &query, None)?,
                 json,
-                |value| {
-                    display::page(
-                        value,
-                        &[
-                            "task_id",
-                            "kind",
-                            "loop_id",
-                            "result",
-                            "delivered_at",
-                            "observed_at",
-                        ],
-                    )
-                },
+                display::support_results,
             )
         }
         SessionCommand::Message {

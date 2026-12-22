@@ -29,12 +29,46 @@ pub(super) fn record(value: &Value, fields: &[&str]) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+pub(super) fn support_results(value: &Value) -> String {
+    render_page(value, |item| {
+        let body = record(
+            item,
+            &[
+                "task_id",
+                "kind",
+                "loop_id",
+                "result",
+                "delivered_at",
+                "observed_at",
+            ],
+        );
+        if item["result"]["terminal"] != false {
+            return body;
+        }
+        let state = if item["observed_at"].is_string() {
+            " · present before a subsequent response"
+        } else if item["delivered_at"].is_string() {
+            " · message delivery recorded"
+        } else if item.get("observed_at").is_some() {
+            " · no subsequent response recorded"
+        } else {
+            ""
+        };
+        format!("Interim update{state}\n{body}")
+    })
+}
+
 pub(super) fn page(value: &Value, fields: &[&str]) -> String {
+    render_page(value, |item| record(item, fields))
+}
+
+fn render_page(value: &Value, render: impl Fn(&Value) -> String) -> String {
     let items = value.as_array().or_else(|| value["items"].as_array());
     let mut output = items
         .into_iter()
         .flatten()
-        .map(|item| record(item, fields))
+        .map(render)
         .collect::<Vec<_>>()
         .join("\n\n");
     if output.is_empty() {
@@ -698,6 +732,24 @@ pub(super) fn sessions(sessions: &Value) -> String {
 mod status_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn interim_updates_keep_delivery_distinct_from_a_subsequent_response() {
+        let page = json!({"items":[
+            {"result":{"terminal":false,"text":"early"},"observed_at":null},
+            {"result":{"terminal":false},"delivered_at":"now","observed_at":null},
+            {"result":{"terminal":false},"delivered_at":"then","observed_at":"now"},
+            {"result":{"terminal":true}},
+            {"result":{"text":"legacy"}}
+        ],"next_after":"cursor"});
+        let text = support_results(&page);
+        assert_eq!(text.matches("Interim update").count(), 3);
+        assert!(text.contains("no subsequent response recorded"));
+        assert!(text.contains("message delivery recorded"));
+        assert!(text.contains("present before a subsequent response"));
+        assert!(text.contains("early") && text.contains("legacy"));
+        assert!(text.ends_with("next_after: \"cursor\""));
+    }
 
     #[test]
     fn reservations_are_not_exhaustion_or_model_failures() {

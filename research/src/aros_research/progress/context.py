@@ -10,8 +10,10 @@ from .document import system_prompt
 from .references import model_view
 from .explanations import select_targets
 from .output import instructions as output_instructions
+from .sources import _clip
 
 INPUT_TOKENS = 24_000
+SOURCE_TOKENS = 8_000
 OUTPUT_TOKENS = 8_192
 EXPLANATION_OUTPUT_TOKENS = 2_048
 OVERVIEW_OUTPUT_TOKENS = 2_048
@@ -80,6 +82,48 @@ def derived_message_ids(messages):
     return [message["message_id"] for message in messages if message["message_id"] == "progress-update"]
 
 
+def _trace_input(request, index, text, length, prompt):
+    body = _clip(text, length)
+    if text_size(body) > SOURCE_TOKENS:
+        return None
+    trial = request["fresh"].copy()
+    part = {**trial[index], "text": body, "excerpt": length < len(text)}
+    if part["excerpt"]:
+        part["source_characters"] = len(text)
+    else:
+        part.pop("source_characters", None)
+    trial[index] = part
+    messages = messages_for({**request, "fresh": trial}, prompt=prompt)
+    return part, messages, text_size(encode(messages))
+
+
+def expand_traces(request, messages, tools, read):
+    fresh = request["fresh"]
+    capacity = None
+    for index, item in enumerate(fresh):
+        if item["kind"] != "meta_trace" or not item.get("excerpt"):
+            continue
+        text = read(item)
+        if not text or len(text) <= len(item["text"]):
+            continue
+        if capacity is None:
+            capacity = INPUT_TOKENS - text_size(encode(list(tools)))
+        lower = 0 if item.get("source_characters") else len(item["text"])
+        upper = len(text)
+        length = min(upper, 2 * max(1, len(item["text"])))
+        while lower < upper:
+            trial = _trace_input(request, index, text, length, messages[0]["content"][0]["text"])
+            if trial and trial[2] <= capacity:
+                fresh[index], messages, size = trial
+                if size == capacity:
+                    return messages
+                lower = length
+            else:
+                upper = length - 1
+            length = min(upper, 2 * length) if upper == len(text) else (lower + upper + 1) // 2
+    return messages
+
+
 def prepare(session, goal, previous, items, *, tools=(), name_session=False, step_explanations=(),
             overview_only=False, output_tokens=OUTPUT_TOKENS):
     """Keep complete previous interpretation; leave unselected events pending.
@@ -112,7 +156,7 @@ def prepare(session, goal, previous, items, *, tools=(), name_session=False, ste
     consumed = 0
     for item in items:
         target = targets.get(item["id"])
-        group = [{**part, **_excerpt(part["text"], 8_000)} for part in _evidence(item)]
+        group = [{**part, **_excerpt(part["text"], SOURCE_TOKENS)} for part in _evidence(item)]
         candidate, rendered, total = render([*request["fresh"], *group])
         if target and not any(item["id"] in entry["queue_source_ids"] for entry in candidate["step_explanations"]):
             break

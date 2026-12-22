@@ -5,6 +5,7 @@ from aros_research import spectrum_sources, step_explanations
 from aros_research.core.store import encode
 from aros_research.ttcs import NotReady
 from . import context, models, sources
+from .tools import RESEARCH_READ
 
 
 def _target(service, session_id, step_id, language, command_id):
@@ -40,11 +41,11 @@ def _source_input(service, source):
     payload = json.loads(source["payload"])
     refs = payload.get("source_refs", [])
     if refs:
-        fresh = sources.read_frozen(service, sid, refs)
+        fresh = sources.read_frozen(service, sid, refs, step=payload.get("step"))
     else:
         ref = {"step_id": step_id, "explanation_source": {"step_id": step_id, "source_version": source["version"]}}
         item = {"id": source["version"], "event_seq": source["source_event"],
-                "kind": "step_explanation_source", "ref": ref, **context._excerpt(encode(payload), 8_000)}
+                "kind": "step_explanation_source", "ref": ref, **context._excerpt(encode(payload), context.SOURCE_TOKENS)}
         fresh = [item]
     target = {"source_id": fresh[0]["id"], "source_ids": [item["id"] for item in fresh], "step_id": step_id,
               "ordinal": payload["step"]["ordinal"] if payload["step"] else 0, "evidence_refs": refs}
@@ -55,7 +56,7 @@ def _source_input(service, source):
     return request, target, payload.get("previous_source_version")
 
 
-def _input(service, source, language):
+def _input(service, source, language, *, tools=()):
     """Reuse the original observation cuts, not previous rewrites or the current Run."""
     request, target, previous = _source_input(service, source)
     observations = [(request, target)]
@@ -71,7 +72,7 @@ def _input(service, source, language):
     for observation, observed_target in reversed(observations):
         fresh.update((item["id"], item) for item in observation["fresh"])
         refs.update((ref["id"], ref) for ref in observed_target.get("evidence_refs", []))
-    request["fresh"] = list(fresh.values())
+    request["fresh"] = [sources.queue_item(item) for item in fresh.values()]
     request["previous"] = None
     target["source_ids"] = list(fresh)
     if refs:
@@ -82,7 +83,9 @@ def _input(service, source, language):
     request["explanations_only"] = True
     request.pop("overview_only", None)
     request.pop("name_session", None)
-    return request, context.messages_for(request)
+    messages = context.expand_traces(request, context.messages_for(request), tools,
+                                     lambda item: fresh[item["id"]]["text"])
+    return request, messages
 
 
 def refresh(service, session_id, step_id, *, language="auto", command_id):
@@ -96,9 +99,9 @@ def refresh(service, session_id, step_id, *, language="auto", command_id):
         if isinstance(target, str):
             return step_explanations.get(service, target)
         source, state = target
-    request, messages = _input(service, source, language)
     from aros_research.observers import runs
     native_tools = runs.read_tools(service)
+    request, messages = _input(service, source, language, tools=[*native_tools, RESEARCH_READ])
     model, fallbacks, selection = models.select(service, session_id)
     with service.store.transaction(session_id, command_id=command_id):
         current = _target(service, session_id, step_id, language, command_id)

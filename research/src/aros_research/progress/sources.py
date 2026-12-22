@@ -62,6 +62,35 @@ def _clip(value, limit=TEXT_LIMIT):
     return text[:head] + EXCERPT + (text[-tail:] if tail else "")
 
 
+def queue_item(item):
+    if item["kind"] != "meta_trace" or len(item["text"]) <= TEXT_LIMIT:
+        return item
+    return {**item, "text": _clip(item["text"]), "excerpt": True}
+
+
+def _committed_step(service, session_id, step_id):
+    native = json_text(service.db.dialect, "checkpoint", "completed_run_snapshot")
+    row = service.store.one(f"""SELECT id,run_id,meta_trace,{native} AS native FROM research_steps
+        WHERE session_id=:session AND id=:step AND status='committed'""",
+        {"session": session_id, "step": step_id})
+    if row and row["meta_trace"]:
+        row["native"] = json.loads(row["native"]) if row["native"] else {}
+        return row
+
+
+def trace_text(service, session_id, ref, *, frozen=None):
+    if ref.get("session_id") != session_id or ref.get("kind") != "research_step" or ref.get("field") != "meta_trace":
+        return None
+    step = frozen if frozen is not None else _committed_step(service, session_id, ref.get("step_id"))
+    if (not step or not step.get("meta_trace")
+            or step["id"] != ref.get("step_id") or step["run_id"] != ref.get("run_id")):
+        return None
+    native = step.get("native") or step.get("checkpoint", {}).get("completed_run_snapshot") or {}
+    if ref.get("snapshot_id") != native.get("id") or ref.get("revision") != native.get("revision"):
+        return None
+    return _render(step["meta_trace"])
+
+
 def _text(blocks):
     return "\n".join(block["text"] for block in blocks
                      if block.get("type") == "text" and isinstance(block.get("text"), str))
@@ -194,15 +223,13 @@ class _Sources:
                     {"kind": "goal_revision", "session_id": self.session_id, "revision": row["revision"],
                      "message_id": row["source_message_id"]})
         if kind == "step_committed":
-            row = self.one("""SELECT * FROM research_steps
-                WHERE id=:step AND session_id=:session AND status='committed'""", step=data.get("step_id"))
-            if not row or not row["meta_trace"]:
+            row = _committed_step(self.service, self.session_id, data.get("step_id"))
+            if not row:
                 return None
             run = self.run(row["run_id"])
             if not self.main(run):
                 return None
-            checkpoint = json.loads(row["checkpoint"])
-            native = checkpoint.get("completed_run_snapshot") or {}
+            native = row["native"]
             ref = {"kind": "research_step", "session_id": self.session_id, "step_id": row["id"],
                    "run_id": row["run_id"], "field": "meta_trace",
                    "uri": f"/v1/research/sessions/{quote(self.session_id, safe='')}/steps/{quote(row['id'], safe='')}"}
@@ -361,7 +388,7 @@ class _Sources:
                 "parts": selected}
 
 
-def read_frozen(service, session_id, refs):
+def read_frozen(service, session_id, refs, *, step=None):
     from aros_research.context.native_source import read_source
 
     reader = _Sources(service, session_id, {})
@@ -369,12 +396,19 @@ def read_frozen(service, session_id, refs):
               "domain": {"session_id": session_id}}
     items = []
     for saved in refs:
+        ref = {key: value for key, value in saved.items() if key not in {"id", "event_seq"}}
+        if ref.get("kind") == "research_step" and step is not None:
+            text = trace_text(service, session_id, ref, frozen=step)
+            if text is None:
+                raise KeyError(saved["id"])
+            items.append({"id": saved["id"], "queue_source_id": saved["id"], "event_seq": saved["event_seq"],
+                          "kind": "meta_trace", "text": text, "excerpt": False, "ref": ref})
+            continue
         event = reader.one("SELECT seq,kind,data FROM research_events WHERE session_id=:session AND seq=:seq",
                            seq=saved["event_seq"])
         if event is None:
             raise KeyError(saved["id"])
         event["data"] = json.loads(event["data"])
-        ref = {key: value for key, value in saved.items() if key not in {"id", "event_seq"}}
         if ref.get("kind") == "research_event":
             ref["event_seq"] = saved["event_seq"]
         if ref.get("kind") == "native_observation":

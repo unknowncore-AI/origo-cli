@@ -202,11 +202,12 @@ def admit(service, session_id):
     queued = prepared["queue"]
     targets = step_explanations.progress_targets(service, session_id, queued)
     native_tools = runs.read_tools(service)
+    tools = [*native_tools, RESEARCH_READ]
     model, fallbacks, selection = models.select(service, session_id)
     output_tokens = models.explanation_output_tokens(model, *fallbacks)
     while True:
         request, messages, count = context.prepare(prepared["session"], prepared["goal"],
-            prepared["previous"], queued, tools=[*native_tools, RESEARCH_READ],
+            prepared["previous"], queued, tools=tools,
             name_session=prepared["name_session"], step_explanations=targets, output_tokens=output_tokens)
         if count == len(queued):
             break
@@ -217,6 +218,8 @@ def admit(service, session_id):
                                   for target in request["step_explanations"]}:
             break
         queued, targets = queued[:count], selected_targets
+    messages = context.expand_traces(request, messages, tools,
+                                     lambda item: sources.trace_text(service, session_id, item["ref"]))
     request["explanation_config"] = {key: config[key] for key in ("revision", "enabled", "languages")}
     with service.store.transaction(session_id):
         state = _state(service, session_id)
@@ -545,7 +548,8 @@ def advance(service, job_id):
         if (state == "failed" or failed_sources) and not request.get("overview_only") and not explanations_only:
             # Keep the evidence for the next substantive update, without a
             # self-triggered retry loop or pretending that it was published.
-            retained = [item for item in request["fresh"] if state == "failed" or item["id"] in failed_sources]
+            retained = [sources.queue_item(item) for item in request["fresh"]
+                        if state == "failed" or item["id"] in failed_sources]
             remaining = json.loads(owner["pending_sources"])
             remaining_ids = {item["id"] for item in remaining}
             queued = [*({**item, "attempted": True} for item in retained if item["id"] not in remaining_ids),

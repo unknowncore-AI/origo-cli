@@ -36,12 +36,12 @@ def _target(service, session_id, step_id, language, command_id):
     return source, state
 
 
-def _source_input(service, source):
+def _source_input(service, source, previews):
     sid, step_id = source["session_id"], source["step_id"]
     payload = json.loads(source["payload"])
     refs = payload.get("source_refs", [])
     if refs:
-        fresh = sources.read_frozen(service, sid, refs, step=payload.get("step"))
+        fresh = sources.read_frozen(service, sid, refs, step=payload.get("step"), previews=previews)
     else:
         ref = {"step_id": step_id, "explanation_source": {"step_id": step_id, "source_version": source["version"]}}
         item = {"id": source["version"], "event_seq": source["source_event"],
@@ -58,7 +58,8 @@ def _source_input(service, source):
 
 def _input(service, source, language, *, tools=()):
     """Reuse the original observation cuts, not previous rewrites or the current Run."""
-    request, target, previous = _source_input(service, source)
+    previews = {}
+    request, target, previous = _source_input(service, source, previews)
     observations = [(request, target)]
     while previous:
         ancestor = service.store.one(f"""SELECT * FROM research_step_explanation_sources
@@ -66,7 +67,7 @@ def _input(service, source, language, *, tools=()):
             {"session": source["session_id"], "step": source["step_id"], "version": previous})
         if ancestor is None:
             raise KeyError(previous)
-        prior_request, prior_target, previous = _source_input(service, ancestor)
+        prior_request, prior_target, previous = _source_input(service, ancestor, previews)
         observations.append((prior_request, prior_target))
     fresh, refs = {}, {}
     for observation, observed_target in reversed(observations):
@@ -83,8 +84,7 @@ def _input(service, source, language, *, tools=()):
     request["explanations_only"] = True
     request.pop("overview_only", None)
     request.pop("name_session", None)
-    messages = context.expand_traces(request, context.messages_for(request), tools,
-                                     lambda item: fresh[item["id"]]["text"])
+    messages = context.rewrite_messages(request, tools, fresh, previews)
     return request, messages
 
 

@@ -152,32 +152,50 @@ def _result_content(value):
     return body
 
 
-def _support_preview(content):
+def _support_preview(content, *, previews=None, ident=None):
     """A single head/tail cut can hide an entire contribution between two long ones."""
     text = _render(content)
     branches = content.get("branches", [])
-    if len(text) <= TEXT_LIMIT or len(branches) < 2:
+    if len(branches) < 2 or (len(text) <= TEXT_LIMIT and previews is None):
         return text
 
     parts = [branch["text"] if branch.keys() == {"text"} else _render(branch) for branch in branches]
     other = {key: value for key, value in content.items() if key != "branches"}
     shared = _render(other) if other else ""
-    # Reserve up to half for the combined result. Mark the whole excerpt once.
-    available = TEXT_LIMIT - len(EXCERPT)
+    if len(text) > TEXT_LIMIT:
+        limited = _support_parts(parts, shared, TEXT_LIMIT)
+        if limited is None:
+            return text
+        parts, shared = limited
+        text = _reports(parts, shared)
+    if previews is not None:
+        previews[ident] = parts, shared
+    return text
+
+
+def _support_parts(parts, shared, limit):
+    available = limit - len(EXCERPT)
     remaining = available - len(parts) + 1
     if shared:
         remaining -= min(len(shared), available // 2) + 1
-    if remaining < 3 * len(parts):  # One character on each side of an ellipsis.
-        return text
-    # Short contributions leave their unused space to the others. Keep the
-    # published order and the original source reference for an exact read.
+    if remaining < 3 * len(parts):
+        return None
+    parts = parts.copy()
     for rank, index in enumerate(sorted(range(len(parts)), key=lambda i: len(parts[i]))):
         parts[index] = _clip(parts[index], remaining // (len(parts) - rank), marker="…")
         remaining -= len(parts[index])
-    reports = "\n".join(parts)
     if shared:
-        reports = _clip(shared, available - len(reports) - 1, marker="…") + "\n" + reports
-    return reports + EXCERPT
+        shared = _clip(shared, available - sum(map(len, parts)) - len(parts), marker="…")
+    return parts, shared
+
+
+def _reports(parts, shared):
+    return (shared + "\n" if shared else "") + "\n".join(parts) + EXCERPT
+
+
+def support_excerpt(parts, shared, limit):
+    limited = _support_parts(parts, shared, limit)
+    return _reports(*limited) if limited else "…"
 
 
 class _Sources:
@@ -249,7 +267,7 @@ class _Sources:
         return {"id": ident, "event_seq": event["seq"], "kind": "spirit_record",
                 "text": record, "excerpt": False, "ref": ref}
 
-    def select(self, event):
+    def select(self, event, *, previews=None):
         data, kind = metadata(event["data"]), EVENTS.get(event["kind"], event["kind"])
         if kind in {"spirit_completion_reviewed", "loop_started"}:
             # Keep the recorded outcome ahead of potentially long reasons or
@@ -335,7 +353,9 @@ class _Sources:
             content = _result_content(result)
             if not content:
                 return None
-            return self.item(event, "support_result", f"e{event['seq']}", _support_preview(content),
+            ident = f"e{event['seq']}"
+            preview = _support_preview(content, previews=previews, ident=ident)
+            return self.item(event, "support_result", ident, preview,
                 {"kind": "support_result", "session_id": self.session_id, "result_id": row["id"],
                  "work_id": row["work_id"], "task_id": row["task_id"], "source_version": row["source_version"],
                  "run_id": row["origin_run_id"]}, excerpt=True)
@@ -449,7 +469,7 @@ class _Sources:
                 "parts": selected}
 
 
-def read_frozen(service, session_id, refs, *, step=None):
+def read_frozen(service, session_id, refs, *, step=None, previews=None):
     from aros_research.context.native_source import read_source
 
     reader = _Sources(service, session_id, {})
@@ -501,7 +521,7 @@ def read_frozen(service, session_id, refs, *, step=None):
                 raise KeyError(saved["id"])
             item = reader.frozen_spirit(event, saved["id"], result_text(snapshot), ref)
         else:
-            item = reader.select(event)
+            item = reader.select(event, previews=previews)
             if item is None or item["id"] != saved["id"]:
                 raise KeyError(saved["id"])
             item["ref"] = ref

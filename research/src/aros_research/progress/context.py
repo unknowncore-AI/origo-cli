@@ -10,7 +10,7 @@ from .document import system_prompt
 from .references import model_view
 from .explanations import select_targets
 from .output import instructions as output_instructions
-from .sources import STEP_RECORDS, _clip
+from .sources import STEP_RECORDS, _clip, support_excerpt
 
 INPUT_TOKENS = 24_000
 SOURCE_TOKENS = 8_000
@@ -97,9 +97,8 @@ def _trace_input(request, index, text, length, prompt):
     return part, messages, text_size(encode(messages))
 
 
-def expand_traces(request, messages, tools, read):
+def expand_traces(request, messages, tools, read, *, capacity=None):
     fresh = request["fresh"]
-    capacity = None
     for index, item in enumerate(fresh):
         if item["kind"] not in STEP_RECORDS or not item.get("excerpt"):
             continue
@@ -121,6 +120,73 @@ def expand_traces(request, messages, tools, read):
             else:
                 upper = length - 1
             length = min(upper, 2 * length) if upper == len(text) else (lower + upper + 1) // 2
+    return messages
+
+
+def _fit(upper, capacity, render):
+    best = render(0)
+    if best[-1] > capacity:
+        raise ValueError("Progress source references exceed the remaining input capacity")
+    lower = 0
+    while lower < upper:
+        middle = (lower + upper + 1) // 2
+        trial = render(middle)
+        if trial[-1] <= capacity:
+            best, lower = trial, middle
+        else:
+            upper = middle - 1
+    return best
+
+
+def rewrite_messages(request, tools, originals, previews):
+    capacity = INPUT_TOKENS - text_size(encode(list(tools)))
+
+    def read(item):
+        return originals[item["id"]]["text"]
+
+    def shorten(item, length):
+        if len(item["text"]) <= length:
+            return item
+        parts = previews.get(item["id"])
+        if not length:
+            text = ""
+        elif parts:
+            text = support_excerpt(*parts, length)
+        else:
+            text = _clip(item["text"], length, marker="…")
+        return {**item, "text": text, "excerpt": True}
+
+    def bounded(item):
+        text = item["text"]
+        if len(text.encode("utf-8")) <= SOURCE_TOKENS or text_size(text) <= SOURCE_TOKENS:
+            return item
+
+        def trial(length):
+            part = shorten(item, length)
+            return part, text_size(part["text"])
+
+        return _fit(len(text), SOURCE_TOKENS, trial)[0]
+
+    items = [bounded(item) for item in request["fresh"]]
+    request["fresh"] = items
+    messages = messages_for(request)
+    if text_size(encode(messages)) <= capacity:
+        return expand_traces(request, messages, tools, read, capacity=capacity)
+
+    prompt = messages[0]["content"][0]["text"]
+    primary = {}
+    base = {**request, "fresh": [item if item["kind"] in STEP_RECORDS else shorten(item, 0) for item in items]}
+    baseline = messages_for(base, prompt=prompt)
+    if text_size(encode(baseline)) <= capacity:
+        expand_traces(base, baseline, tools, read, capacity=capacity)
+        primary = {item["id"]: item for item in base["fresh"] if item["kind"] in STEP_RECORDS}
+
+    def render(length):
+        fresh = [primary.get(item["id"]) or shorten(item, length) for item in items]
+        trial = messages_for({**request, "fresh": fresh}, prompt=prompt)
+        return fresh, trial, text_size(encode(trial))
+
+    request["fresh"], messages, _ = _fit(max(len(item["text"]) for item in items), capacity, render)
     return messages
 
 
@@ -168,18 +234,8 @@ def prepare(session, goal, previous, items, *, tools=(), name_session=False, ste
                          "source_characters": part.get("source_characters", len(part["text"]))}
                         for part in group]
 
-            candidate, rendered, total = render(clipped(0))
-            if total > INPUT_TOKENS:
-                raise ValueError("Progress source references exceed the remaining input capacity")
-            lower, upper = 0, max(len(part["text"]) for part in group)
-            while lower < upper:
-                middle = (lower + upper + 1) // 2
-                trial, trial_messages, size = render(clipped(middle))
-                if size <= INPUT_TOKENS:
-                    candidate, rendered, total = trial, trial_messages, size
-                    lower = middle
-                else:
-                    upper = middle - 1
+            candidate, rendered, total = _fit(max(len(part["text"]) for part in group), INPUT_TOKENS,
+                                              lambda length: render(clipped(length)))
         request, messages = candidate, rendered
         consumed += 1
         if INPUT_TOKENS - total < 256:

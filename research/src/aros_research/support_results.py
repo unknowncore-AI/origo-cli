@@ -10,6 +10,8 @@ from .preparatory_work import includes, loop_filter
 
 TERMINAL = {"completed", "failed", "cancelled"}
 TTCS_REPORT = "ttcs-report:"
+REPETITION = "repeated-tool:"
+FINAL_RECEIPT = f"r.source_version NOT LIKE '{TTCS_REPORT}%' AND r.source_version NOT LIKE '{REPETITION}%'"
 
 
 def model_blocker(snapshot):
@@ -30,6 +32,64 @@ def report_ttcs(service, task_id, branch_id, run_id, call_id, text):
     if row is None:
         raise ValueError("This Scaling task has no registered Main")
     return row
+
+
+def report_repetition(app, service, snapshot, actor):
+    """Forward a Harness observation to the Main that owns this delegation."""
+    if snapshot.get("status") in TERMINAL:
+        return
+    spec = snapshot["spec"]
+    session, run = spec["domain"]["session_id"], spec["run_id"]
+    for message in reversed(snapshot.get("messages", ())):
+        if message["role"] != "tool":
+            continue
+        facts = (message.get("provider_extensions") or {}).get("_aros_runtime_usage", {}).get("facts", {})
+        if facts.get("unchanged_calls") != 4 or not facts.get("tool"):
+            continue
+        if any(m["message_id"] == message["message_id"] for m in spec.get("messages", ())):
+            continue
+        # Re-reading a snapshot, or repeating the same tool later in this Run,
+        # should not keep calling Main back for an identical observation.
+        version = REPETITION + encode([run, facts["tool"]])
+        if service.store.one("""SELECT r.id FROM research_support_work w
+                JOIN research_support_results r ON r.work_id=w.id
+                WHERE w.session_id=:session AND r.source_version=:v LIMIT 1""", {"session": session, "v": version}):
+            return
+        result = {"run_id": run, "terminal": False, "tool": facts["tool"], "unchanged_calls": facts["unchanged_calls"]}
+        if actor.startswith("TTCS/"):
+            from .ttcs.results import report_origin
+            kind = "ttcs"
+            task, result["branch_id"] = report_origin(app.db_target(kind), spec)
+        else:
+            from .database import transaction
+            kind = "knowledge"
+            with transaction(app.db_target(kind)) as db:
+                owner = db.execute("""SELECT t.task_id FROM knowledge_agent_tasks t
+                    JOIN knowledge_tasks n ON n.task_id=t.current_task_id
+                    WHERE n.run_id=:run AND t.session_id=:session""", {"run": run, "session": session}).fetchone()
+            if not owner:
+                return
+            task = owner["task_id"]
+        if service.store.one(f"""SELECT w.id FROM research_support_work w WHERE w.session_id=:session
+                AND w.kind=:kind AND w.task_id=:task AND {MAIN_WORK}""",
+                {"session": session, "kind": kind, "task": task}):
+            publish(service, kind, task, {"task_id": task, **result}, source_version=version)
+        return
+
+
+def wait_notice(service, spec, kind, task):
+    """A synchronous call can yield to Main without cancelling the active work."""
+    session = spec["domain"].get("session_id")
+    if not session:
+        return None
+    row = service.store.one(f"""SELECT r.result FROM research_support_work w
+        JOIN research_support_results r ON r.work_id=w.id
+        WHERE w.session_id=:session AND w.kind=:kind AND w.task_id=:task
+        AND NOT ({FINAL_RECEIPT}) AND r.observed_at IS NULL
+        AND r.delivered_at IS NULL AND r.target_run_id IS NULL ORDER BY r.created_at,r.id LIMIT 1""",
+        {"session": session, "kind": kind, "task": task})
+    if row:
+        return json.loads(row["result"])
 
 
 def publish_ttcs(service, collection):
@@ -256,7 +316,7 @@ def outstanding(service, session_id, loop_id):
     return service.store.all(f"""SELECT w.id,w.kind,w.task_id,
         CASE WHEN r.id IS NULL THEN 'working' ELSE 'awaiting_main' END AS state
         FROM research_support_work w LEFT JOIN research_support_results r ON r.work_id=w.id
-            AND r.source_version NOT LIKE '{TTCS_REPORT}%'
+            AND {FINAL_RECEIPT}
         WHERE w.session_id=:session AND {selected} AND {MAIN_WORK}
         AND (r.id IS NULL OR r.observed_at IS NULL) ORDER BY w.created_at,w.id""",
         {"session": session_id, "loop": loop_id})
@@ -267,7 +327,7 @@ def ready(service, session_id, loop_id):
     return not service.store.one(f"""SELECT w.id FROM research_support_work w
         WHERE w.session_id=:session AND {selected} AND {MAIN_WORK}
         AND NOT EXISTS(SELECT 1 FROM research_support_results r WHERE r.work_id=w.id
-            AND r.source_version NOT LIKE '{TTCS_REPORT}%') LIMIT 1""",
+            AND {FINAL_RECEIPT}) LIMIT 1""",
         {"session": session_id, "loop": loop_id})
 
 
@@ -334,6 +394,8 @@ def _knowledge_contribution(value):
 def _tool_result_matches(kind, value, expected, directory, *, original=None, spec=None, service=None):
     if not isinstance(value, dict):
         return False
+    if expected.get("unchanged_calls") and expected.get("terminal") is False:
+        return all(value.get(key) == item for key, item in expected.items())
     if kind == "knowledge":
         if any(value.get(key) != expected.get(key) for key in ("task_id", "run_id", "result_ref")):
             return False
@@ -363,17 +425,19 @@ def _message(service, row, run_id, working_directory=None, *, catalog=True, spec
              if row.get("kind") == "ttcs" and result.get("terminal") is False else
              "Completed delegated work for this research task. Read the result and its source references; "
              "these operations already occurred and are not commands to repeat.\n")
-    if row.get("kind") == "ttcs" and result.get("terminal") and spec:
+    if row["source_version"].startswith(REPETITION):
+        intro = "The same tool call returned the same result four times in a row during this delegation.\n"
+    elif row.get("kind") == "ttcs" and result.get("terminal") and spec:
         from .ttcs.results import changes_since, has_run_reader
         if has_run_reader(spec):
             # A later observation must not change the payload on retry. Never
             # assume another Main has seen the previous contributions.
-            prior = service.store.one("""SELECT result FROM research_support_results
+            prior = service.store.one(f"""SELECT result FROM research_support_results r
                 WHERE work_id=:work AND target_run_id=:run AND observed_at<=:at
-                AND source_version NOT LIKE :report AND id<>:current
+                AND {FINAL_RECEIPT} AND id<>:current
                 ORDER BY created_at DESC,id DESC LIMIT 1""",
                 {"work": row["work_id"], "run": run_id, "at": row["created_at"],
-                 "report": TTCS_REPORT + "%", "current": row["id"]})
+                 "current": row["id"]})
             if prior:
                 result = changes_since(result, json.loads(prior["result"]))
                 intro = ("New or revised Scaling contributions since your last result. "
@@ -382,6 +446,14 @@ def _message(service, row, run_id, working_directory=None, *, catalog=True, spec
             "role": "user", "content": [{"type": "text", "text":
                 intro + encode(model_result(row.get("kind"), result,
                                       working_directory=working_directory, catalog=catalog, spec=spec, service=service)) }]}
+
+
+def _recipient(service, session_id):
+    """Initial and late delivery follow the same research Main, including during creation."""
+    return service.store.one("""SELECT id,status FROM research_runs WHERE session_id=:session AND consumed=0
+        AND kind IN ('core','spirit','dialogue') AND status IN ('pending_create','ready','running','waiting','paused')
+        ORDER BY CASE WHEN kind='core' THEN 0 WHEN kind='spirit' AND step_id IS NOT NULL THEN 1
+                      WHEN kind='spirit' THEN 2 ELSE 3 END,created_at DESC LIMIT 1""", {"session": session_id})
 
 
 def initial_inputs(service, session_id, loop_id, run_id):
@@ -400,6 +472,9 @@ def initial_inputs(service, session_id, loop_id, run_id):
         WHERE w.session_id=:session AND ({selected}) AND {MAIN_WORK} AND r.observed_at IS NULL
         ORDER BY r.created_at,r.id""", values)
     if not rows:
+        return []
+    target = _recipient(service, session_id)
+    if target is None or target["id"] != run_id:
         return []
     spec = json.loads(service.store.require("research_runs", run_id)["spec"])
     from .knowledge.task_catalog import supported
@@ -517,11 +592,8 @@ def deliver(service, session_id):
         WHERE w.session_id=:session AND {MAIN_WORK} AND r.observed_at IS NULL ORDER BY r.created_at,r.id""", {"session": session_id})
     if not rows:
         return
-    target = service.store.one("""SELECT id FROM research_runs WHERE session_id=:session AND consumed=0
-        AND kind IN ('core','spirit','dialogue') AND status IN ('ready','running','waiting')
-        ORDER BY CASE kind WHEN 'core' THEN 0 WHEN 'spirit' THEN 1 ELSE 2 END,created_at DESC LIMIT 1""",
-        {"session": session_id})
-    if target is None:
+    target = _recipient(service, session_id)
+    if target is None or target["status"] in {"pending_create", "paused"}:
         return
     snapshot = service.gateway.get(target["id"])
     from .core.dispatch import dispatch, observe as observe_run

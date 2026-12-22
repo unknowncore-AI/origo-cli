@@ -440,9 +440,11 @@ class ResearchService:
                 limit = available if max_steps in (UNSET, None) else max_steps
                 if delivery_task is not None and next_stage != "research":
                     raise ValueError("An agreed delivery task belongs to the preceding research Loop")
-                if limit is not None and (type(limit) is not int or limit < 1 or
-                                          (available is not None and limit > available)):
-                    raise ValueError("Loop exceeds the remaining cumulative Step budget")
+                if available is not None and (available <= 0 or type(limit) is int and limit > available):
+                    raise ValueError("Loop exceeds the remaining cumulative Step budget. "
+                                     f"This Session has used {count} of {session['max_steps']} Steps.")
+                if limit is not None and (type(limit) is not int or limit < 1):
+                    raise ValueError("The Loop Step limit must be a positive integer")
                 handoff = completed_handoff(self, session_id) or handoff
                 ident = create(self, session, mode=mode, max_steps=limit, stage=next_stage, task=task, delivery_task=delivery_task, handoff=handoff,
                                initiator_run_id=caller_run_id, expected_domain_revision=domain_revision)

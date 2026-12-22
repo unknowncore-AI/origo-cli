@@ -128,7 +128,9 @@ def admit_step(service, session_id, *, execution_allowed=None):
     prepared_run_id = identity("run") if not current else None
     shared = service.read_shared_context(session_id, for_admission=True, run_id=prepared_run_id) if not current else None
     from aros_research.job_results import pending
-    initial_jobs = pending(service, session_id)
+    from aros_research.loop_work import step_work
+    work = step_work(service, session_id) if shared is not None else None
+    initial_jobs = pending(service, session_id, work=work)
     prepared = None
     if shared is not None:
         with service.db.transaction():
@@ -138,6 +140,9 @@ def admit_step(service, session_id, *, execution_allowed=None):
                 return
             source_loop = next((row for row in source["loops"] if row["status"] == "active"), None)
             if source_loop:
+                if work["loop_id"] != source_loop["id"]:
+                    return
+                source["in_flight"] = work["in_flight"]
                 messages, checkpoint = service.compile_context(source, actor=source_loop["next_role"],
                     phase=source_loop["next_phase"], step_index=len(source["steps"]) + 1, shared_snapshot=shared)
                 review = shared["completion_review"]

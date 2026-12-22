@@ -10,7 +10,7 @@ from aros_research.core.run_identity import registered
 TOOL_DESCRIPTION = (
     " wait_for checkpoints this conversation until all supplied conditions hold: a finished Step "
     "(step_id or ordinal), terminal run_ids/task_ids, loop_status, or not_before (Unix seconds). "
-    "A model error that leaves a selected dependency waiting returns its blocked state. "
+    "A model blocker, branch finding or repeated-call notice for selected work can return control before completion. "
     "Independent Core work continues during ordinary Spirit observation. A Step handoff waits "
     "for its decision before the next Core starts; no model calls are made to poll. "
     "New human input returns control to this Main. Do independent work first, then wait_for alone."
@@ -213,6 +213,19 @@ def _human_inputs(service, run, tool_call_id, after, native):
                              + ",".join(":" + key for key in params) + ") ORDER BY seq", params)
 
 
+def _pending_notice(service, run_id, condition):
+    """Let Main read an already queued notice about the work it is waiting on."""
+    from aros_research.support_results import FINAL_RECEIPT
+    tasks, runs = condition.get("task_ids", ()), condition.get("run_ids", ())
+    if not tasks and not runs:
+        return False
+    rows = service.store.all(f"""SELECT w.task_id,r.result FROM research_support_results r
+        JOIN research_support_work w ON w.id=r.work_id
+        WHERE r.target_run_id=:run AND r.observed_at IS NULL AND r.delivered_at IS NOT NULL
+        AND NOT ({FINAL_RECEIPT})""", {"run": run_id})
+    return any(row["task_id"] in tasks or json.loads(row["result"])["run_id"] in runs for row in rows)
+
+
 def handle_wait(service, session_id, arguments, *, actor, run_id, tool_call_id):
     from .communication import MAIN_ACTORS, tool_result
     condition = _condition(arguments.get("condition"))
@@ -252,6 +265,8 @@ def handle_wait(service, session_id, arguments, *, actor, run_id, tool_call_id):
         humans = _human_inputs(service, run, tool_call_id, saved["human_seq"], native)
         status = ("human_input" if humans else "ready" if satisfied else
                   "dependency_blocked" if observed.get("blocked") else None)
+        if status is None and _pending_notice(service, run_id, condition):
+            status = "support_update"
         if (status is None and observed["loop_status"] in {"completed", "cancelled", "budget_exhausted"}
                 and observed["loop_status"] != saved["initial_loop_status"]):
             status = "research_stopped"

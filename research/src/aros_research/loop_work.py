@@ -6,7 +6,8 @@ from pathlib import Path
 
 from .storage.sql import json_text
 from .storage.locks import OperationBusy
-from .support_results import outstanding, ready
+from .support_parent import MAIN_WORK
+from .support_results import TTCS_REPORT, outstanding, ready
 from .preparatory_work import first_loop, loop_filter
 
 _held = ContextVar("research_loop_work", default={})
@@ -67,7 +68,8 @@ def admit(service, session_id, loop_id):
         raise ValueError("The Session is cancelled; retain the task without admitting new work")
     if loop_id is None and session["current_loop"] is not None:
         if not first_loop(service, session_id, session["current_loop"]):
-            raise ValueError("Initial discussion work belongs to the first Agent Loop")
+            raise ValueError("Only the first Agent Loop can adopt initial discussion work. "
+                             "Delegate new work from the Main of an active Loop.")
         loop_id = session["current_loop"]
     if loop_id:
         loop = service.store.require("research_loops", loop_id)
@@ -160,12 +162,38 @@ def _execution(service, session):
             "active_executions": executions}
 
 
-def read(service, session_id):
+def _observe_work(service, session_id):
     execution = _execution(service, service.store.require("research_sessions", session_id))
     execution["support"] = (service.support_work(service, session_id, execution["loop_id"], publish_results=False)
                             if service.support_work else None)
+    return execution
+
+
+def read(service, session_id):
+    execution = _observe_work(service, session_id)
     with service.db.transaction():
         return view(service, session_id, execution=execution)
+
+
+def step_work(service, session_id):
+    """Count unfinished assignments and commands once. Results have their own delivery."""
+    work = _observe_work(service, session_id)
+    pending = (work["support"]["pending"] if work["support"] is not None else
+               outstanding(service, session_id, work["loop_id"]))
+    counts = {}
+    for item in pending:
+        state = item.get("status") or item["state"]
+        if state in {"awaiting_main", "completed", "failed", "cancelled", "partial"}:
+            continue
+        states = counts.setdefault(item["kind"], {})
+        states[state] = states.get(state, 0) + 1
+    commands = {item["execution_id"] for item in work["active_executions"]}
+    for job in work["jobs"]:
+        if (job.get("receipt") or {}).get("status") not in {"completed", "failed", "cancelled", "timed_out"}:
+            commands.add(job["execution_id"])
+    if commands:
+        counts["executions"] = len(commands)
+    return {"loop_id": work["loop_id"], "jobs": work["jobs"], "in_flight": counts}
 
 
 def _research_execution(service, session_id, jobs, producers, executions):
@@ -235,12 +263,28 @@ def _support(service, session_id, loop_id, execution):
         if owner is None:
             return [{"state": "not_observed"}]
         pending = [{**item, "state": item["status"]} for item in owner["pending"]]
+        if not owner["current_results"]:
+            return pending
         for result_id in unobserved(service, owner["current_results"]):
             row = service.store.one("""SELECT w.id,w.kind,w.task_id FROM research_support_work w
                 JOIN research_support_results r ON r.work_id=w.id WHERE r.id=:result""", {"result": result_id})
             pending.append({**(row or {}), "result_id": result_id, "state": "awaiting_main"})
-        return pending
-    return outstanding(service, session_id, loop_id)
+    else:
+        pending = outstanding(service, session_id, loop_id)
+    # A terminal receipt can reach Main before an earlier branch finding.
+    # Keep one entry per assignment without reopening previously closed Loops.
+    selected = loop_filter(service, session_id, loop_id)
+    covered = {item["id"] for item in pending if "id" in item}
+    for report in service.store.all(f"""SELECT w.id,w.kind,w.task_id,r.id AS result_id
+        FROM research_support_work w JOIN research_support_results r ON r.work_id=w.id
+        WHERE w.session_id=:session AND {selected} AND {MAIN_WORK} AND w.kind='ttcs'
+        AND EXISTS(SELECT 1 FROM research_loops WHERE id=:loop AND status='active')
+        AND r.source_version LIKE '{TTCS_REPORT}%' AND r.observed_at IS NULL
+        ORDER BY r.created_at,r.id""", {"session": session_id, "loop": loop_id}):
+        if report["id"] not in covered:
+            pending.append({**report, "state": "awaiting_main"})
+            covered.add(report["id"])
+    return pending
 
 
 def can_start(service, session_id, *, caller_run_id=None):

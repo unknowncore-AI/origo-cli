@@ -33,7 +33,7 @@ TTCS_CONTENT = {
 
 TTCS_TOOL = {
     "name": "ttcs",
-    "description": "Delegate specific questions to Generator, Verifier or Reviewer branches. Use distinct goals, depends_on for work that needs earlier results, or replicas for independent alternatives. Tell branches which findings would change your next action and need an early report. Only a separate branch report confirms early feedback. Large context_files are split for research and synthesis. Submit returns a task reference. Continue independent work while results arrive. Status shows progress, blockers and known usage. Wait when you need the completed contributions and assets. To inspect a trace_ref, read with task_id, run_id, revision and event_cursor. Select snapshot (messages and result), observations (tools and usage) or spec, and follow next_offset.",
+    "description": "Delegate specific questions to Generator, Verifier or Reviewer branches. Use distinct goals, depends_on for work that needs earlier results, or replicas for independent alternatives. Tell branches which findings would change your next action and need an early report. Only a separate branch report confirms early feedback. Large context_files are split for research and synthesis. Submit returns a task reference. Continue independent work while results arrive. Status shows progress, blockers and known usage. Wait for the contributions and assets. A branch finding or repeated tool observation can return early with terminal=false. The work continues. Act on the update or wait again. To inspect a trace_ref, read with task_id, run_id, revision and event_cursor. Select snapshot (messages and result), observations (tools and usage) or spec, and follow next_offset.",
     "input_schema": {
         "type": "object", "properties": {
             "action": {"type": "string", "enum": ["submit", "continue", "status", "wait", "input", "pause", "resume", "cancel", "read"]},
@@ -49,7 +49,7 @@ TTCS_TOOL = {
             "branch_id": {"type": "string", "description": "Omit to address the whole task. Input follows the selected branch and its unfinished dependents, including integration. Controls select one branch."},
             "replicas": {"type": "integer", "minimum": 1},
             "text": {"type": "string", "description": "For continue: the follow-up question or correction. Without branches, continue with the task's retained role profile. context, context_files and materials append versioned evidence to the new contributions without rewriting prior Runs."},
-            "context": TTCS_CONTENT,
+            "context": {**TTCS_CONTENT, "description": "Inline content blocks. Put file paths in context_files."},
             "source_id": {"type": "string", "description": "For read: use the frozen source_id from a supplied reference, materials.sources in status or result.materials.sources in wait."},
             **RUN_READ_PROPERTIES,
             "block": {"type": "integer", "minimum": 0},
@@ -447,7 +447,9 @@ class ResearchTools:
             if action == "wait":
                 return reply(collection, blocked)
         elif action == "wait" and not blocked:
-            return None
+            from .support_results import wait_notice
+            notice = wait_notice(self.research, spec, "ttcs", task_id)
+            return tool_result(call, notice) if notice else None
         return reply(task, blocked)
 
     def knowledge(self, run, call):
@@ -609,6 +611,11 @@ class ResearchTools:
                     from .knowledge.task_tools import handle
                     value = handle(service, self.research, spec, call)
                     if value is None:
+                        if action == "wait":
+                            from .support_results import wait_notice
+                            notice = wait_notice(self.research, spec, "knowledge", args["task_id"])
+                            if notice:
+                                return tool_result(call, notice)
                         return None
                     if action == "wait" and value.get("result_ref") is not None:
                         from .support_results import publish_knowledge
@@ -774,7 +781,9 @@ class ResearchTools:
                         if args.get("background") or blocked:
                             return tool_result(call, {**{name: value[name] for name in ("task_id", "run_id", "status", "result_ref")},
                                 **({"blocked": blocked} if blocked else {})})
-                        return None
+                        from .support_results import wait_notice
+                        notice = wait_notice(self.research, spec, "knowledge", key)
+                        return tool_result(call, notice) if notice else None
                     from .support_results import publish_knowledge
                     value = publish_knowledge(self.research, value)
             finally:

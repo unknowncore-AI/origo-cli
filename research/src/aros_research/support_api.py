@@ -116,6 +116,8 @@ class SupportAPI:
             from .context_recovery import ContextRecovery
             with self.app.service() as research:
                 research.observe_related_run(snapshot, actor=actor)
+                from .support_results import report_repetition
+                report_repetition(self.app, research, snapshot, actor)
                 if not at_capacity(snapshot):
                     return None
                 return ContextRecovery(self.app, research).automatic(session_id, run_id=snapshot["spec"]["run_id"])

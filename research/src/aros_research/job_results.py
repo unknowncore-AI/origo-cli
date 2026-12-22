@@ -18,8 +18,7 @@ def _main_origin(service, session_id, loop_id, run_id):
             and includes(service, session_id, loop_id, json.loads(origin["spec"])["domain"].get("loop_id")))
 
 
-def _unapplied(service, session_id, loop_id):
-    """The inbox omits claimed results; outstanding jobs retain unapplied claims."""
+def _outstanding(service, session_id, loop_id):
     reader = getattr(service.gateway, "jobs", None)
     if reader is None:
         return
@@ -35,22 +34,27 @@ def _unapplied(service, session_id, loop_id):
             page = reader(json.loads(source["scope"]), session_id,
                           loop_id=None if first_loop(service, session_id, loop_id) else loop_id,
                           outstanding_only=True, after=after)
-            for item in page["items"]:
-                delivery = item.get("delivery") or {}
-                target = delivery.get("delivered_to_run_id")
-                if not target or not item.get("delivery_pending"):
-                    continue
-                recipient = service.store.one("SELECT status FROM research_runs WHERE id=:run AND session_id=:session",
-                                               {"run": target, "session": session_id})
-                if (recipient and recipient["status"] in {"completed", "failed", "cancelled"}
-                        and _main_origin(service, session_id, loop_id, item["origin_run_id"])):
-                    yield delivery["delivery_id"]
+            yield from page["items"]
             if not page["has_more"]:
                 break
             after = page["next_after"]
 
 
-def pending(service, session_id, *, limit=INITIAL_DELIVERY_LIMIT):
+def _unapplied(service, session_id, loop_id, jobs):
+    """The inbox omits claimed results. A new Step already has the outstanding jobs."""
+    for item in jobs:
+        delivery = item.get("delivery") or {}
+        target = delivery.get("delivered_to_run_id")
+        if not target or not item.get("delivery_pending"):
+            continue
+        recipient = service.store.one("SELECT status FROM research_runs WHERE id=:run AND session_id=:session",
+                                       {"run": target, "session": session_id})
+        if (recipient and recipient["status"] in {"completed", "failed", "cancelled"}
+                and _main_origin(service, session_id, loop_id, item["origin_run_id"])):
+            yield delivery["delivery_id"]
+
+
+def pending(service, session_id, *, limit=INITIAL_DELIVERY_LIMIT, work=None):
     reader = getattr(service.gateway, "job_inbox", None)
     if reader is None:
         return []
@@ -70,7 +74,8 @@ def pending(service, session_id, *, limit=INITIAL_DELIVERY_LIMIT):
             break
         after = page["next_after"]
     if len(selected) < limit:
-        for delivery_id in _unapplied(service, session_id, loop_id):
+        jobs = work["jobs"] if work and work["loop_id"] == loop_id else _outstanding(service, session_id, loop_id)
+        for delivery_id in _unapplied(service, session_id, loop_id, jobs):
             if delivery_id not in selected:
                 selected.append(delivery_id)
                 if len(selected) == limit:

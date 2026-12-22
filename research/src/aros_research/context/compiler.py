@@ -181,6 +181,8 @@ class ContextCompiler:
                 pacing["last_step"] = {"ordinal": last["ordinal"], "status": last["status"]}
                 if last.get("created_at") and (last.get("committed_at") or last["status"] not in {"cancelled", "failed"}):
                     pacing["last_step"]["elapsed_wall_seconds"] = elapsed(last["created_at"], last.get("committed_at"))
+            if session.get("in_flight"):
+                pacing["in_flight"] = session["in_flight"]
             messages.append(text_message("context-research-pacing", "user",
                 "Research state at this context boundary. Wall time includes waits; Step time covers Core work "
                 "through commitment, not later Spirit dialogue. Counts and time are context, not completion criteria.\n"

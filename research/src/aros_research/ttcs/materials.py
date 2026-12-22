@@ -29,7 +29,8 @@ def source_reference(source):
 
 def content_block(block, location):
     if not isinstance(block, dict):
-        raise MaterialError(f"{location} must be a content block object")
+        raise MaterialError(f"{location} must be a content block object. "
+                            'Use {"text": "..."} for inline text or context_files for file paths.')
     kind = block.get("type")
     if kind is None and isinstance(block.get("text"), str) and block.keys() <= {"type", "text"}:
         block, kind = {**block, "type": "text"}, "text"

@@ -19,7 +19,7 @@ from .results import collection_key, collection_ready, evidence, has_run_reader,
 from .status import material_plan, project_status, request_identity, run_states, task_status
 from .workflow import MaterialWorkflow
 from .branches import admit_branches, configuration, input_recipients, retained_inputs, validate
-from .materials import input_fields, source_reference
+from .materials import input_fields, source_reference, stage_submission
 
 if TYPE_CHECKING:
     from aros_protocol import ContentBlock, Message, ModelConfig, RunBudget, Scope, ToolResult, ToolSpec
@@ -151,6 +151,7 @@ class TTCSService:
                     raise Conflict("task_id already identifies a different task")
             if old is None:
                 admit_branches(db, request, len(branches) + int(integrator is not None))
+                request = stage_submission(db, task_id, request)
                 db.execute("INSERT INTO ttcs_tasks(task_id,request) VALUES(:task_id,:request)",
                            dict(task_id=task_id, request=encode(request)))
                 if integrator:

@@ -87,6 +87,36 @@ def source_requests(fields):
         *fields.get("materials", []), *({"path": path} for path in fields.get("context_files", []))]
 
 
+def _manifest(fields, sources):
+    # Keep the caller's exact descriptors separately from parser-owned metadata.
+    manifest, index = {}, 0
+    if fields.get("context"):
+        manifest["context"] = {"source_id": sources[index]}
+        index += 1
+    if fields.get("materials"):
+        manifest["materials"] = [{**item, "content": {"source_id": sources[index + offset]}}
+                                 for offset, item in enumerate(fields["materials"])]
+        index += len(fields["materials"])
+    if fields.get("context_files"):
+        manifest["context_files"] = list(fields["context_files"])
+    return manifest
+
+
+def stage_submission(db, task_id, request):
+    """Freeze supplied blocks in the accepting transaction. Files remain deferred."""
+    if not request.get("context") and not request.get("materials"):
+        return request
+    sources = []
+    for position, item in enumerate(source_requests({**request, "context_files": []})):
+        ident = "source-" + str(position + 1)
+        db.execute("""INSERT INTO ttcs_material_sources(task_id,source_id,position,reference,content)
+            VALUES(:task,:source,:position,:reference,:content)""",
+            {"task": task_id, "source": ident, "position": position,
+             "reference": encode(item["ref"]), "content": encode(item["content"])})
+        sources.append(ident)
+    return {**request, **_manifest(request, sources), "submission_hash": digest(request)}
+
+
 def stage_inputs(db, task_id, request, record, command_id, fields):
     """Reserve append-only source identities; file I/O stays in prepare()."""
     if not fields:
@@ -107,17 +137,7 @@ def stage_inputs(db, task_id, request, record, command_id, fields):
             {"task": task_id, "source": ident, "position": position + index,
              "reference": encode(reference), "content": encode(content)})
         sources.append(ident)
-    # Keep the caller's exact descriptors separately from parser-owned metadata.
-    manifest, index = {}, 0
-    if fields.get("context"):
-        manifest["context"] = {"source_id": sources[index]}
-        index += 1
-    if fields.get("materials"):
-        manifest["materials"] = [{**item, "content": {"source_id": sources[index + offset]}}
-                                 for offset, item in enumerate(fields["materials"])]
-        index += len(fields["materials"])
-    if fields.get("context_files"):
-        manifest["context_files"] = list(fields["context_files"])
+    manifest = _manifest(fields, sources)
     record.setdefault("input_versions", {})[version] = {
         "command_id": command_id, "sources": sources, "fields": manifest,
         "state": "preparing" if fields.get("context_files") else "ready", "error": None}
@@ -147,6 +167,12 @@ def source_ids(request, record, branch_id):
 def prepare_source(path, task_id, ident, position, material, request, version=None, *, gateway=None):
     """Capture and parse one source using the same primitive for submit/continue."""
     values = {"task": task_id, "source": ident}
+    if isinstance(material.get("content"), dict):
+        with transaction(path) as db:
+            saved = db.execute("SELECT 1 FROM ttcs_material_sources WHERE task_id=:task AND source_id=:source", values).fetchone()
+        if not saved or material["content"].get("source_id") != ident:
+            raise MaterialError(f"Missing frozen material {ident}")
+        return
     with transaction(path) as db:
         existing = db.execute("SELECT * FROM ttcs_material_sources WHERE task_id=:task AND source_id=:source", values).fetchone()
     if existing:

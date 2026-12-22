@@ -1,10 +1,10 @@
 """Small update inputs: prior landscape, original goal and fresh evidence."""
 from __future__ import annotations
 
-from functools import lru_cache
 import json
 
 from aros_research.context.compiler import text_message
+from aros_research.context.measurement import text_size
 from aros_research.core.store import encode
 from .document import system_prompt
 from .references import model_view
@@ -18,20 +18,13 @@ OVERVIEW_OUTPUT_TOKENS = 2_048
 EXPLANATION_MEDIA_TYPE = "text/markdown"
 
 
-@lru_cache(maxsize=1)
-def _counter():
-    from aros_research.support_api import summary_counter
-    return summary_counter() or (lambda text: len(text.encode("utf-8")))
-
-
 def _excerpt(text, budget):
-    count = _counter()
-    if count(text) <= budget:
+    if text_size(text) <= budget:
         return {"text": text}
     lower, upper = 0, len(text)
     while lower < upper:
         middle = (lower + upper + 1) // 2
-        if count(text[:middle]) <= budget:
+        if text_size(text[:middle]) <= budget:
             lower = middle
         else:
             upper = middle - 1
@@ -97,62 +90,54 @@ def prepare(session, goal, previous, items, *, tools=(), name_session=False, ste
     prompt = system_prompt(include_step_guidance=bool(step_explanations) and not overview_only)
     goals = {"original": _excerpt(session["original_goal"], 3_000),
              "current": _excerpt(goal["goal"], 3_000), "revision": goal["revision"]}
-    brief = {"session_id": session["id"], "goal": goals,
-             "previous": previous, "fresh": []}
+    brief = {"session_id": session["id"], "goal": goals, "previous": previous}
     if overview_only:
         brief["overview_only"] = True
     if name_session:
         brief["name_session"] = True
-    count = _counter()
-    tool_tokens = count(encode(list(tools)))
+    tool_tokens = text_size(encode(list(tools)))
     targets = {ident: item for item in step_explanations
                for ident in item.get("source_ids", [item["source_id"]])}
     explanation_limit = max(1, (output_tokens - OVERVIEW_OUTPUT_TOKENS) // EXPLANATION_OUTPUT_TOKENS)
 
     def render(fresh):
-        brief["fresh"] = fresh
-        brief["step_explanations"] = select_targets(step_explanations, fresh, limit=explanation_limit)
-        # The identity and original goal stay byte-identical across batches.
-        # Fresh evidence comes last instead of sorting it ahead of stable context.
-        messages = messages_for(brief, prompt=prompt)
-        return messages, count(encode(messages)) + tool_tokens
+        selected = select_targets(step_explanations, fresh, limit=explanation_limit)
+        request = {**brief, "fresh": fresh, "step_explanations": selected}
+        messages = messages_for(request, prompt=prompt)
+        return request, messages, text_size(encode(messages)) + tool_tokens
 
-    _, base = render([])
+    request, messages, base = render([])
     if INPUT_TOKENS - base < 256:
-        raise ValueError("The saved Progress landscape leaves no room for fresh evidence")
-    selected, consumed = [], 0
+        raise ValueError("Progress instructions, tools and prior context leave no room for fresh evidence")
+    consumed = 0
     for item in items:
         target = targets.get(item["id"])
         group = [{**part, **_excerpt(part["text"], 8_000)} for part in _evidence(item)]
-        _, total = render([*selected, *group])
-        if target and not any(item["id"] in entry["queue_source_ids"] for entry in brief["step_explanations"]):
+        candidate, rendered, total = render([*request["fresh"], *group])
+        if target and not any(item["id"] in entry["queue_source_ids"] for entry in candidate["step_explanations"]):
             break
-        if selected and total > INPUT_TOKENS:
+        if consumed and total > INPUT_TOKENS:
             break
         if total > INPUT_TOKENS:
-            # Fit the actual independently citable messages, not the aggregate
-            # scheduling excerpt. Preserve every reference in this source group.
             def clipped(length):
                 return [{**part, "text": part["text"][:length], "excerpt": True,
                          "source_characters": part.get("source_characters", len(part["text"]))}
                         for part in group]
 
-            _, minimum = render(clipped(0))
-            if minimum > INPUT_TOKENS:
+            candidate, rendered, total = render(clipped(0))
+            if total > INPUT_TOKENS:
                 raise ValueError("Progress source references exceed the remaining input capacity")
             lower, upper = 0, max(len(part["text"]) for part in group)
             while lower < upper:
                 middle = (lower + upper + 1) // 2
-                _, size = render(clipped(middle))
+                trial, trial_messages, size = render(clipped(middle))
                 if size <= INPUT_TOKENS:
+                    candidate, rendered, total = trial, trial_messages, size
                     lower = middle
                 else:
                     upper = middle - 1
-            group = clipped(lower)
-        selected.extend(group)
+        request, messages = candidate, rendered
         consumed += 1
-        _, total = render(selected)
         if INPUT_TOKENS - total < 256:
             break
-    messages, _ = render(selected)
-    return brief, messages, consumed
+    return request, messages, consumed

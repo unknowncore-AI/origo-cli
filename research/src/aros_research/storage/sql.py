@@ -45,7 +45,7 @@ def json_bool(dialect: str, expression: str, *keys: str) -> str:
 def json_array_length(dialect: str, expression: str, *keys: str) -> str:
     sqlite_path, pg_path = _paths(keys)
     if dialect == "postgresql":
-        return f"jsonb_array_length(CAST({expression} AS jsonb) #> '{pg_path}')"
+        return f"jsonb_array_length(NULLIF(CAST({expression} AS jsonb) #> '{pg_path}', 'null'::jsonb))"
     return f"json_array_length({expression},'{sqlite_path}')"
 
 

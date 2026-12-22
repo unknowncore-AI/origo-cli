@@ -5,8 +5,9 @@ SNAPSHOT_FIELDS = ("created_at", "updated_at", "waiting_reason", "stream_after_s
 
 
 def spec_control_projection(spec):
-    return {key: spec.get(key) for key in (
-        "scope", "domain", "working_directory", "external_tools", "budget_group_id", "budget")}
+    control = {key: spec.get(key) for key in ("scope", "domain", "working_directory", "budget_group_id", "budget")}
+    control["external_tools"] = spec.get("external_tools", [])
+    return control
 
 
 def snapshot_control_projection(snapshot):

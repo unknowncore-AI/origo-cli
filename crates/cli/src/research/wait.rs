@@ -155,6 +155,57 @@ fn command_prefix(api: &ResearchApi) -> String {
     format!("{command} --host {}", shell_arg(&host))
 }
 
+fn session_line(id: &str, after: u64) -> Result<()> {
+    line(&json!({"type":"session","id":id,"after":after}))
+}
+
+fn start_recovery(
+    api: &ResearchApi,
+    id: &str,
+    command_id: &str,
+    start_id: &str,
+    jsonl: bool,
+) -> String {
+    use super::routing::shell_arg;
+    let command = command_prefix(api);
+    let session = shell_arg(id);
+    let option = |value: &str| {
+        let separator = if value.starts_with('-') { "=" } else { " " };
+        format!("--command-id{separator}{}", shell_arg(value))
+    };
+    let follow = if jsonl {
+        format!("\nThen follow with {command} session wait {session} --jsonl --after 0")
+    } else {
+        String::new()
+    };
+    format!(
+        "Retry with {command} session start {session} {}{follow}\n\
+         Or repeat session create --start with {} and the original input.",
+        option(start_id),
+        option(command_id)
+    )
+}
+
+pub(super) fn start(api: &ResearchApi, id: &str, command_id: &str, jsonl: bool) -> Result<Value> {
+    // A closed output pipe must not prevent the accepted study from starting.
+    let announced = if jsonl { session_line(id, 0) } else { Ok(()) };
+    let start_id = format!("{command_id}:start");
+    let session = api
+        .request(
+            &["sessions", id, "loops"],
+            &[],
+            Some(&json!({"command_id": start_id})),
+        )
+        .map_err(|error| {
+            let recovery = start_recovery(api, id, command_id, &start_id, jsonl);
+            format!(
+                "Session {id} was created. Could not confirm research start. {error}\n{recovery}"
+            )
+        })?;
+    announced?;
+    Ok(session)
+}
+
 pub(super) fn finish(
     api: &ResearchApi,
     id: &str,
@@ -167,8 +218,8 @@ pub(super) fn finish(
         events: after,
         ..Default::default()
     };
-    if output.jsonl {
-        line(&json!({"type":"session","id":id,"after":after}))?;
+    if output.jsonl && initial.is_none() {
+        session_line(id, after)?;
     }
     let followed = follow(api, id, json, &output, &mut cursor, initial);
     let command = command_prefix(api);
@@ -327,6 +378,34 @@ mod tests {
             Some("result\ndetails")
         );
         assert_eq!(closing_message(&messages, &json!({"id":"empty"})), None);
+    }
+
+    #[test]
+    fn lost_start_preserves_the_route_command_and_unread_event_cursor() {
+        let base = "https://example.test/lab/".parse().unwrap();
+        let api = ResearchApi::scoped(
+            &reqwest::blocking::Client::new(),
+            &base,
+            Some(&super::super::SharedProjectRoute {
+                owner: "alice".into(),
+                project: "group one".into(),
+                session: None,
+                area: None,
+            }),
+        );
+        let prefix = "origo --project-owner=alice --shared-project='group one' --host https://example.test/lab";
+        let retry = start_recovery(&api, "case-42", "trial 1", "trial 1:start", true);
+        assert_eq!(
+            retry,
+            format!(
+                "Retry with {prefix} session start case-42 --command-id 'trial 1:start'\n\
+                 Then follow with {prefix} session wait case-42 --jsonl --after 0\n\
+                 Or repeat session create --start with --command-id 'trial 1' and the original input."
+            )
+        );
+        let plain = start_recovery(&api, "case-42", "-trial", "-trial:start", false);
+        assert!(plain.contains("session start case-42 --command-id=-trial:start"));
+        assert!(!plain.contains("session wait"));
     }
 
     #[test]

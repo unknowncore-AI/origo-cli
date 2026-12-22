@@ -807,7 +807,7 @@ fn choose_connection(
     }
 }
 
-fn create_session(api: &ResearchApi, task: Goal, start: bool, interactive: bool) -> Result<Value> {
+fn create_session(api: &ResearchApi, task: Goal, interactive: bool) -> Result<(Value, String)> {
     let client = &api.client;
     let base = &api.base;
     let Goal {
@@ -898,25 +898,12 @@ fn create_session(api: &ResearchApi, task: Goal, start: bool, interactive: bool)
     if !sources.is_empty() {
         body["sources"] = serde_json::to_value(sources)?;
     }
-    let mut session = materials.create(api, body, &command_id)?;
+    let session = materials.create(api, body, &command_id)?;
     materials.upload(api, &session).map_err(|error| format!(
         "Session {} could not load its materials. {error}\nRepeat the request with --command-id {command_id} to continue.",
         field(&session, "id")
     ))?;
-    if start {
-        let session_id = field(&session, "id").to_owned();
-        let start_id = format!("{command_id}:start");
-        session = api.request(
-                    &["sessions", &session_id, "loops"],
-                    &[],
-                    Some(&json!({"command_id": start_id})),
-                ).map_err(|error| format!(
-                    "Session {session_id} was created. Could not confirm research start. {error}\n\
-                     On the same host, retry session start {session_id} --command-id {start_id} \
-                     or repeat session create --start with --command-id {command_id} and the original input."
-                ))?;
-    }
-    Ok(session)
+    Ok((session, command_id))
 }
 
 pub fn launch(
@@ -955,9 +942,11 @@ pub fn launch(
     }
     let attach = interactive && task.input.goal.as_deref() != Some("-");
     let json = task.json;
-    let session = create_session(&api, task, true, attach)?;
+    let (created, command_id) = create_session(&api, task, attach)?;
+    let session_id = field(&created, "id");
+    let session = wait::start(&api, session_id, &command_id, output.jsonl)?;
     if wait || follow {
-        return wait::finish(&api, field(&session, "id"), json, output, 0, Some(&session));
+        return wait::finish(&api, session_id, json, output, 0, Some(&session));
     }
     if !attach {
         return print(&session, json, display::session);
@@ -1065,7 +1054,10 @@ pub fn run_scoped(
         }
         SessionCommand::Create { task, start } => {
             let json = task.json;
-            let session = create_session(&api, task, start, false)?;
+            let (mut session, command_id) = create_session(&api, task, false)?;
+            if start {
+                session = wait::start(&api, field(&session, "id"), &command_id, false)?;
+            }
             print(&session, json, display::session)
         }
         SessionCommand::List(ListArgs {

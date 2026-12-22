@@ -152,6 +152,28 @@ def _result_content(value):
     return body
 
 
+def _support_preview(content):
+    """A single head/tail cut can hide an entire contribution between two long ones."""
+    text = _render(content)
+    branches = content.get("branches", [])
+    if len(text) <= TEXT_LIMIT or len(branches) < 2:
+        return text
+
+    parts = [_render(branch) for branch in branches]
+    other = {key: value for key, value in content.items() if key != "branches"}
+    if other:
+        parts.append(_render(other))
+    remaining = TEXT_LIMIT - len(parts) + 1
+    if remaining <= len(parts) * len(EXCERPT):
+        return text
+    # Short contributions leave their unused space to the others. Keep the
+    # published order and the original source reference for an exact read.
+    for rank, index in enumerate(sorted(range(len(parts)), key=lambda i: len(parts[i]))):
+        parts[index] = _clip(parts[index], remaining // (len(parts) - rank))
+        remaining -= len(parts[index])
+    return "\n".join(parts)
+
+
 class _Sources:
     def __init__(self, service, session_id, native_cursor, *, include_native=True):
         self.service, self.session_id = service, session_id
@@ -307,7 +329,7 @@ class _Sources:
             content = _result_content(result)
             if not content:
                 return None
-            return self.item(event, "support_result", f"e{event['seq']}", content,
+            return self.item(event, "support_result", f"e{event['seq']}", _support_preview(content),
                 {"kind": "support_result", "session_id": self.session_id, "result_id": row["id"],
                  "work_id": row["work_id"], "task_id": row["task_id"], "source_version": row["source_version"],
                  "run_id": row["origin_run_id"]}, excerpt=True)

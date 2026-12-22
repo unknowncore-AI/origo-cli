@@ -10385,6 +10385,8 @@ impl Default for ResearchReplyRetryReceipt {
 pub struct ResearchMessage {
     pub id: String,
     pub seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_number: Option<u64>,
     pub session_id: String,
     pub actor: String,
     #[serde(default)]
@@ -10421,6 +10423,7 @@ impl Default for ResearchMessage {
         Self {
             id: Default::default(),
             seq: Default::default(),
+            active_number: Default::default(),
             session_id: Default::default(),
             actor: Default::default(),
             human_user_id: Default::default(),

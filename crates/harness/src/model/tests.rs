@@ -1494,6 +1494,7 @@ async fn ollama_native_stream_preserves_thinking_tools_images_options_and_catalo
     .await;
     let mut spec = spec("ollama", format!("{base}/proxy/api/chat?route=local"));
     spec.messages[0].role = MessageRole::Developer;
+    spec.messages[1].provider_extensions.insert("aros".into(), json!({"observation":"dialogue_branch"}));
     spec.messages[1].content.push(image.clone());
     spec.model.temperature = Some(0.25);
     spec.model
@@ -1602,6 +1603,7 @@ async fn ollama_native_stream_preserves_thinking_tools_images_options_and_catalo
         spec.tools[0].input_schema
     );
     assert_eq!(requests[0].body["messages"][0]["role"], "system");
+    assert!(requests[0].body["messages"][1].get("aros").is_none());
     assert_eq!(requests[0].body["messages"][1]["images"], json!([PIXEL]));
     let followup = &requests[1].body;
     assert_eq!(followup["stream"], false);

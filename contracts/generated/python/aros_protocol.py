@@ -2720,6 +2720,7 @@ class ResearchReplyRetryReceipt(TypedDict):
 class ResearchMessage(TypedDict):
     id: str
     seq: int
+    active_number: NotRequired[int]
     session_id: str
     actor: str
     human_user_id: NotRequired[str | None]

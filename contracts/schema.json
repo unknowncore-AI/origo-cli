@@ -13026,6 +13026,11 @@
           "type": "integer",
           "minimum": 0
         },
+        "active_number": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Session-local publication number shared by updates, inquiries and required decisions. An upgrade keeps its number."
+        },
         "session_id": {
           "type": "string"
         },

@@ -76,7 +76,7 @@ fn message_to_provider(message: &Message, calls: &BTreeMap<&str, &ToolCall>) -> 
             key.as_str() != crate::runtime_observation::USAGE_EXTENSION
                 && key.as_str() != crate::output_continuation::EXTENSION && !matches!(
                 key.as_str(),
-                "role" | "content" | "tool_calls" | "tool_name" | "tool_call_id"
+                "role" | "content" | "tool_calls" | "tool_name" | "tool_call_id" | "aros"
             )
         })
         .map(|(key, value)| (key.clone(), value.clone()))

@@ -897,6 +897,23 @@ fn last_tool(request: &Value) -> Value {
         .next().unwrap().unwrap()
 }
 
+fn assert_command_parameters(request: &Value) {
+    let functions = request["tools"].as_array().unwrap();
+    let command = |name: &str| {
+        let tool = functions.iter().find(|tool| tool["function"]["name"] == name).unwrap();
+        &tool["function"]["parameters"]["properties"]["command"]
+    };
+    let field = command("shell");
+    assert_eq!(field, command("job"));
+    assert_eq!(field["type"], "array");
+    assert_eq!(field["items"]["type"], "string");
+    assert_eq!(field["minItems"], 1);
+    let examples = field["description"].as_str().unwrap();
+    for argv in [r#"["python3","-c","#, r#"["sh","-c","#, r#"["powershell.exe","-NoProfile","-Command","#] {
+        assert!(examples.contains(argv), "{examples}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn actual_background_start_allows_next_model_turn_output_and_cancellation() {
     let (_temporary, executor, harness) = fixture();
@@ -909,7 +926,10 @@ async fn actual_background_start_allows_next_model_turn_output_and_cancellation(
             let (mut socket, _) = listener.accept().await.unwrap();
             let request = read_request(&mut socket).await;
             let arguments = match turn {
-                0 => start_args("long"),
+                0 => {
+                    assert_command_parameters(&request);
+                    start_args("long")
+                }
                 1 => {
                     let result = last_tool(&request);
                     id = result["execution_id"].as_str().unwrap().into();
@@ -958,9 +978,9 @@ async fn actual_background_start_allows_next_model_turn_output_and_cancellation(
         }
         id
     });
-    harness
-        .submit_run(run(&executor, "model-background", "p", &url))
-        .unwrap();
+    let mut spec = run(&executor, "model-background", "p", &url);
+    spec.tools = crate::tools::default_tools();
+    harness.submit_run(spec).unwrap();
     let completed =
         tokio::time::timeout(Duration::from_secs(12), harness.drive("model-background"))
             .await

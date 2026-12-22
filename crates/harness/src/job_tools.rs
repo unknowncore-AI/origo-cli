@@ -25,6 +25,13 @@ const MAX_PAGE: usize = 65_536;
 const MAX_WAIT_MS: u64 = 30_000;
 const WAIT_SLICE: Duration = Duration::from_millis(100);
 
+pub(crate) fn command_schema() -> Value {
+    json!({
+        "type": "array", "items": {"type": "string"}, "minItems": 1,
+        "description": r#"Pass the program first, then one string per argument, e.g. ["python3","-c","print(2+2)"]. No implicit shell. For pipes, redirects or heredocs, invoke an installed shell explicitly, e.g. ["sh","-c","printf x | wc -c"] on POSIX or ["powershell.exe","-NoProfile","-Command","1..3 | Measure-Object"] on Windows."#
+    })
+}
+
 pub(crate) fn command_arguments(value: Value) -> serde_json::Result<Vec<String>> {
     match value {
         Value::String(encoded) => serde_json::from_str(&encoded),
@@ -56,7 +63,7 @@ pub(crate) fn spec() -> ToolSpec {
             "type":"object", "properties":{
                 "action":{"type":"string"},
                 "query":{"type":"string","description":"For software: an installed program, capability or domain. Omit for domains."},
-                "command":{"type":"array","items":{"type":"string"},"minItems":1},
+                "command":command_schema(),
                 "cwd":{"type":"string","default":".","description":"Local research directory, or the selected server's remote workspace."},
                 "backend_id":{"type":"string","description":"Omit to use the assigned execution backend. Use the backend returned with a software/environment selection; environments also accepts it as a filter."},
                 "include_unavailable":{"type":"boolean","default":false,"description":"For environments: include disabled or unavailable registered versions. By default, list currently executable environments."},

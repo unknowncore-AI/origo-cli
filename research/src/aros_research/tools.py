@@ -461,7 +461,7 @@ class ResearchTools:
 
     def _knowledge_call(self, run, call):
         from .tool_scope import check
-        check(run["spec"], "knowledge", call["arguments"])
+        check(run["spec"], "knowledge", call["arguments"], research=self.research)
         domain = run["spec"]["domain"]
         action = call["arguments"]["action"]
         if action in {"investigate", "interpret", "continue", "overview", "synthesize"} and domain.get("session_id"):

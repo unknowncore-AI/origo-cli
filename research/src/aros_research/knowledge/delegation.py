@@ -3,6 +3,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 from ..context.contribution import closing_policy
+from ..tool_scope import restricted
 
 
 def backend_tools(tools):
@@ -60,7 +61,7 @@ def messages(research, spec, arguments, key):
             context["step"] = {name: step[name] for name in ("ordinal", "role", "phase")}
             context["step"]["mode"] = checkpoint.get("mode", session["mode"])
     instructions = Path(__file__).with_name("research.md").read_text(encoding="utf-8")
-    if arguments["action"] == "investigate":
+    if arguments["action"] == "investigate" and not restricted(spec, "Knowledge"):
         instructions += "\n" + Path(__file__).with_name("organization.md").read_text(encoding="utf-8")
     return [
         {"message_id": key + ":role", "role": "system", "content": [{"type": "text",

@@ -3,6 +3,7 @@ from copy import deepcopy
 from contextlib import contextmanager
 from pathlib import PurePosixPath
 
+from ..tool_scope import catalog, restricted
 from ..workspace_layout import model_location, model_locations
 from ._storage import encoded, normalize_scope
 
@@ -72,7 +73,6 @@ def prepare_workspace(spec, name):
     if source == directory:
         return spec
     spec["working_directory"] = directory
-    from ..tool_scope import catalog, restricted
     if not restricted(spec, "Knowledge"):
         spec["write_scope"] = {"roots": ["Knowledge"]}
     spec["tools"] = catalog(spec, spec["tools"])
@@ -95,9 +95,10 @@ def working_context(spec, *, source_directory=None):
         context["persistent_work_areas"] = ["."]
         assignment = (
             "Keep this task's notes, scripts and intermediate results in working_directory. "
-            "Relative paths quoted in the assignment refer to source_working_directory; read them there. "
-            "Use knowledge(save/acquire) to retain reusable materials and organized knowledge. "
-            "Return contribution paths to the assigning researcher.\n")
+            "Relative paths quoted in the assignment refer to source_working_directory; read them there. ")
+        if not restricted(spec, "Knowledge"):
+            assignment += "Use knowledge(save/acquire) to retain reusable materials and organized knowledge. "
+        assignment += "Return contribution paths to the assigning researcher.\n"
     return (
         "Use the supplied tools to resolve this task's material questions, inspect originals and correct failed approaches. "
         "Keep original bytes, parsed text, general material representation and task-specific interpretation distinct. "

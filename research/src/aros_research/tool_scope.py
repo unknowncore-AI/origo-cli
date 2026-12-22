@@ -19,10 +19,12 @@ def restricted(spec, root="."):
                                          for allowed in policy["roots"])
 
 
-def check(spec, name, arguments):
+def check(spec, name, arguments, *, research=None):
+    fields = {}
     for tool in spec.get("tools", []):
         if tool.get("name") == name:
-            actions = tool.get("input_schema", {}).get("properties", {}).get("action", {}).get("enum")
+            fields = tool.get("input_schema", {}).get("properties", {})
+            actions = fields.get("action", {}).get("enum")
             if actions is not None and arguments.get("action") not in actions:
                 raise ValueError(f"{name}({arguments.get('action')}) is not available in this Run's tool catalog.")
             if name == "ttcs" and arguments.get("action") == "report":
@@ -33,6 +35,13 @@ def check(spec, name, arguments):
         name == "knowledge" and arguments.get("action") == "collection"
         and arguments.get("collection_action", "list") not in {"read", "list"})
     if restricted(spec, "Knowledge" if name == "knowledge" else ".") and shared_write:
+        if (name == "knowledge" and arguments.get("action") == "investigate"
+                and "request" in fields and research is not None):
+            from .support_parent import memory_run
+            run = research.store.one("SELECT kind,actor FROM research_runs WHERE id=:run AND session_id=:session",
+                                     {"run": spec["run_id"], "session": spec["domain"].get("session_id")})
+            if run and memory_run(run):
+                return
         raise ValueError(f"{name}({arguments.get('action')}) updates shared research assets outside this Run's write area. "
                          "Keep this contribution in the assigned area and return it to Main for shared publication.")
 

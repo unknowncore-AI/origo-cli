@@ -9,6 +9,10 @@ MAIN_WORK = """NOT EXISTS(SELECT 1 FROM research_runs origin
     AND origin.actor IN ('Memory/Navigator','Memory/Spirit'))"""
 
 
+def memory_run(run):
+    return run["kind"] == "auxiliary" and run["actor"] in MEMORY_ACTORS
+
+
 @contextmanager
 def publication(application, session_id):
     """Coordinate final Memory admission with mutations to its delegated work."""
@@ -53,7 +57,7 @@ def admit_run(service, spec):
     from .loop_work import admit
     domain = spec["domain"]
     run = service.store.one("SELECT * FROM research_runs WHERE id=:run", {"run": spec["run_id"]})
-    if run and run["kind"] == "auxiliary" and run["actor"] in MEMORY_ACTORS:
+    if run and memory_run(run):
         saved = json.loads(run["spec"])
         if saved["domain"] != domain or saved["scope"] != spec["scope"]:
             raise ValueError("Memory delegation must retain its registered task identity")

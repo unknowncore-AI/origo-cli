@@ -15,13 +15,13 @@
 ## Install
 
 ```bash
-npm install -g https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-session.tgz
+npm install -g https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-qiushi.tgz
 origo
 ```
 
 The command is `origo`. Choose a model when prompted. The first local session sets up Python. To connect to an existing service, run `origo --host URL`.
 
-The Linux x86-64 package requires glibc 2.35 or later, OpenSSL 3, Bash, `curl`, `tar` and `flock`. For the interface shown below, [build from source](#build-from-source).
+The Linux x86-64 package requires glibc 2.35 or later, OpenSSL 3, Bash, `curl`, `tar` and `flock`. You can also [build from source](#build-from-source).
 
 <details>
 <summary>Install without Node.js</summary>
@@ -30,7 +30,7 @@ The Bash installer places `origo` in `~/.local/bin`.
 
 ```bash
 dir=$(mktemp -d)
-curl -fsSL https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-session.tgz | tar -xz -C "$dir"
+curl -fsSL https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-qiushi.tgz | tar -xz -C "$dir"
 "$dir/package/install.sh"
 ```
 

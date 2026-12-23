@@ -2,7 +2,7 @@
 set -euo pipefail
 
 release=0.1.0-preview.1
-archive=origo-cli-linux-x64-session.tgz
+archive=origo-cli-linux-x64-qiushi.tgz
 url="https://github.com/unknowncore-AI/origo-cli/releases/download/v$release/$archive"
 bundle=${BASH_SOURCE[0]:-}
 if [[ -n $bundle ]]; then bundle=$(dirname "$(readlink -f "$bundle")"); fi

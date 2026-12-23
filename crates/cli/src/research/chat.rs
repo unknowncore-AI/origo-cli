@@ -4,6 +4,7 @@ use streams::Streams;
 mod actions;
 use actions::{Action, Actions, Completion};
 mod console;
+pub(crate) use console::demo::demo;
 mod outbox;
 mod views;
 use super::{display, field, number, reply, ChatArgs, Cursor, ResearchApi, Result, Value};
@@ -133,11 +134,7 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
         .as_ref()
         .map(|route| route.command_prefix())
         .unwrap_or_else(|| crate::command_name().into());
-    let resume = if std::env::var_os("QIUSHI_EXAMPLE_CLIENT").is_some() {
-        format!("{prefix} demo")
-    } else {
-        format!("{prefix} resume --session {}", display::plain(&args.session))
-    };
+    let resume = format!("{prefix} resume --session {}", display::plain(&args.session));
     let full = !args.inline && console.workspace(&api, &snapshot, &resume, args.result.as_deref())?;
     if args.result.is_some() && !full {
         return Err("Opening a result in the side panel requires an interactive terminal.".into());

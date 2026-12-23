@@ -281,7 +281,11 @@ impl Browser {
                 self.page.plotting = !self.page.raw;
                 if self.page.plotting {
                     rows.extend(plot.rows(width, self.height));
-                    toggle = "↑↓ point  p data  ";
+                    toggle = if plot.multiple() && width >= 44 {
+                        "↑↓ point  [] column  p data  "
+                    } else {
+                        "↑↓ point  p data  "
+                    };
                 } else {
                     toggle = "p plot  ";
                 }

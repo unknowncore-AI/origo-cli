@@ -1,4 +1,5 @@
 mod browser;
+pub(super) mod demo;
 mod menu;
 mod plot;
 mod study;

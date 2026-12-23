@@ -1,24 +1,24 @@
 <p align="center"><strong>From AI-assisted research to AI-led scientific discovery.</strong></p>
 
 <p align="center">
-  <img src="examples/diffraction.png" alt="Qiushi Engine CLI. A double-slit study beside its interactive intensity plot. The third interference order is missing on both sides of the central peak." width="100%">
+  <img src="examples/cloaking.png" alt="Qiushi Engine CLI. An interactive calculation shows rays bending around a six-wavelength cylinder. Two shells give the same scattering width with different material requirements." width="100%">
 </p>
 
 <p align="center">
   <a href="#install">Install</a> &nbsp;·&nbsp;
-  <a href="#explore-the-demo">Demo</a> &nbsp;·&nbsp;
+  <a href="#explore-the-cloak">Cloaking study</a> &nbsp;·&nbsp;
   <a href="#start-a-study">First study</a> &nbsp;·&nbsp;
   <a href="#run-from-a-script">Automation</a> &nbsp;·&nbsp;
   <a href="#research-and-press">Research</a> &nbsp;·&nbsp;
   <a href="https://github.com/unknowncore-AI/qiushi-engine-cli/releases">Releases</a>
 </p>
 
-**Give Qiushi Engine CLI a research objective, directly or through another agent.** It pursues the question autonomously, developing hypotheses, running experiments and using each result to decide what to investigate next.
+**Give Qiushi Engine CLI a research objective, directly or through another agent.** It leads the investigation, develops hypotheses, designs and runs experiments, and decides what to try next as the evidence changes.
 
 ## Install
 
 ```bash
-npm install -g https://github.com/unknowncore-AI/qiushi-engine-cli/releases/download/v0.1.0-preview.1/qiushi-engine-cli-linux-x64-plots.tgz
+npm install -g https://github.com/unknowncore-AI/qiushi-engine-cli/releases/download/v0.1.0-preview.1/qiushi-engine-cli-linux-x64-cloaking.tgz
 qiushi
 ```
 
@@ -33,40 +33,38 @@ The Bash installer places `qiushi` in `~/.local/bin`.
 
 ```bash
 dir=$(mktemp -d)
-curl -fsSL https://github.com/unknowncore-AI/qiushi-engine-cli/releases/download/v0.1.0-preview.1/qiushi-engine-cli-linux-x64-plots.tgz | tar -xz -C "$dir"
+curl -fsSL https://github.com/unknowncore-AI/qiushi-engine-cli/releases/download/v0.1.0-preview.1/qiushi-engine-cli-linux-x64-cloaking.tgz | tar -xz -C "$dir"
 "$dir/package/install.sh"
 ```
 
 </details>
 
-## Explore the demo
+## Explore the cloak
 
-**Why is every third fringe missing?** Run `qiushi demo` to open the double-slit study shown above. The [optics example](examples/diffraction.py) computes 801 intensity samples using the Fraunhofer diffraction formula. The four messages are scripted.
+**Can two cloaks scatter exactly the same amount of light yet require very different materials?** Run the calculation in your terminal.
 
-| In the plot | Action |
-| --- | --- |
-| **↑** **↓** | Read the previous or next sample |
-| **PgUp** **PgDn** | Jump by a tenth of the scan |
-| **p** | Switch between the curve and the corresponding data row |
-| **Esc** | Return to the conversation |
+```bash
+qiushi demo
+```
 
-Type `/exit` to close the temporary study. Run `qiushi` to start your own.
+The conducting cylinder is six wavelengths across. In this ideal two-dimensional model, both shells reduce its scattering width from **12.841λ to 0.656λ**. The power map cuts peak azimuthal permeability by a factor of ten, but it pushes the electric permittivity ten times closer to zero at the inner wall.
+
+Press **Space** to change the shell while keeping the same ray or field sample selected. Use **1–4** to switch between rays, total field, scattered field and angular scattering. **↑ ↓** move through samples, **[ ]** select a column, **g** opens the full research objective and **q** exits.
+
+The [numerical solver](examples/cloaking.py) runs locally. See the [derivation and assumptions](examples/cloaking-notes.md) for the ideal material model and the limits of the calculation.
 
 ## Start a study
 
-Describe the question, the constraints and the result you need. Paste a full brief into the editor, use **Alt+Enter** for a new line and press **Enter** to start. To review a file before submitting, type `/goal-file goal.md`.
+**Discover a new physical principle for cloaking objects larger than five wavelengths.** The [full objective](examples/cloaking.md) calls for a survey, a derivation, numerical predictions, a two-column manuscript with supplemental material and a self-contained Chinese report. The calculation above gives the investigation a starting point.
 
-**Can a cloak hide an object larger than ten wavelengths from every direction?** The [research brief](examples/cloaking.md) asks Qiushi Engine to discover a new physical principle and test it under realistic material constraints. A single missed scattering peak could overturn a claim of omnidirectional cloaking.
-
-To start directly from the shell, pass a brief or a quoted objective.
+Save the objective and the computed data to a new directory, then start autonomous research with a connected model.
 
 ```bash
-qiushi --goal-file goal.md
+qiushi demo --save study
+qiushi --goal-file study/cloaking.md --briefing study/baseline
 ```
 
-```bash
-qiushi "Derive a bound on broadband cloaking for a passive shell and identify a geometry that approaches it."
-```
+You can edit the brief before launch and add your LaTeX templates with `--briefing ./templates`. For your own study, run `qiushi` and paste the objective. **Alt+Enter** adds a line and **Enter** submits. Use `/goal-file goal.md` to read a file into the editor.
 
 Type `/` for commands, use ↑ and ↓ to choose, **Tab** to complete and **Esc** to return to the draft. From the shell, `qiushi -h` gives a short guide and `qiushi --help` lists every command.
 
@@ -128,9 +126,11 @@ qiushi resume --pick
 | **PgUp** · **PgDn** · **End** | Scroll the conversation or return to live updates |
 | **Ctrl+O** | Open commands without clearing the draft |
 
-To open a result directly, use `qiushi chat --session "$ID" --result diffraction.csv`. The path is relative to the study’s results directory. Both **Files** and **Results** plot complete two-column CSV and TSV files with a strictly increasing first column and a varying second column. A header supplies axis labels. Files over 64 KiB, other table layouts and small panels use the text view.
+Open a result directly with `qiushi chat --session "$ID" --result scattering.csv`. Paths are relative to the study’s results directory.
 
-The study continues after you disconnect. The study panel keeps the objective, active work, open questions and recent steps in view. At 100 columns or more it sits beside the conversation. In narrower terminals it opens over the conversation.
+**Files** and **Results** plot complete CSV and TSV tables up to 64 KiB. For curves, put increasing x values in the first column and a series in each remaining column. For a field map, put `y/x` in the first cell and evenly spaced coordinates along the top and left edges. Leave masked cells empty. Press **[ ]** to change columns and **p** to switch between the plot and the corresponding data row. Larger files and small panes open as text.
+
+The study panel shows the original objective, any revision, active work, open questions and recent steps. At 100 columns or more it sits beside the conversation. In narrower terminals it opens over the conversation.
 
 <details>
 <summary>Inspect progress and answer questions</summary>
@@ -212,7 +212,7 @@ Install a current stable Rust toolchain, a C compiler, `pkg-config` and OpenSSL 
 ~/.local/bin/qiushi
 ```
 
-For a noninteractive example, put `qiushi` on your path and run [`python3 examples/convergence.py`](examples/convergence.py). It estimates the order of the classical Runge–Kutta method in a temporary session with scripted replies.
+For noninteractive use, `qiushi demo --goal` prints the Markdown research objective and `qiushi demo --json` returns the computed values.
 
 ## Research and press
 

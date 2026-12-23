@@ -15,6 +15,7 @@ use std::{
 
 #[derive(Default)]
 struct Reply {
+    actor: String,
     text: String,
     canonical: bool,
 }
@@ -47,7 +48,14 @@ impl Streams {
             if id.is_empty() || !self.started.insert(id.clone()) {
                 continue;
             }
-            let actor = display::actor(field(run, "actor")).to_owned();
+            let author = field(run, "actor");
+            let actor = display::actor(author).to_owned();
+            self.replies
+                .lock()
+                .unwrap()
+                .entry(id.clone())
+                .or_default()
+                .actor = author.to_owned();
             let api = self.api.clone();
             let replies = self.replies.clone();
             let stop = self.stop.clone();
@@ -64,6 +72,9 @@ impl Streams {
         if !id.is_empty() && matches!(field(message, "kind"), "response" | "branch_result") {
             let mut replies = self.replies.lock().unwrap();
             let reply = replies.entry(id.into()).or_default();
+            if !reply.actor.is_empty() && reply.actor != field(message, "actor") {
+                return Some(display::history_message(message, decisions));
+            }
             reply.canonical = true;
             let streamed = std::mem::take(&mut reply.text);
             let _ = self.updates.send(Observation::StreamEnd(id.to_owned()));

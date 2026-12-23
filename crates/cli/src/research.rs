@@ -23,6 +23,7 @@ mod spirit_memory;
 mod terminal;
 mod wait;
 use briefing::GoalInput;
+pub(crate) use chat::demo;
 pub use dreaming::DreamingArgs;
 pub use explanations::ExplanationCommand;
 pub use extensions::ExtensionCommand;

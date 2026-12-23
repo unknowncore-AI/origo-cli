@@ -92,6 +92,8 @@ pub(super) fn plain(text: &str) -> String {
         .collect()
 }
 
+pub(super) const CORE: [&str; 4] = ["Agent1", "Agent2", "Agent3", "Agent4"];
+
 pub(super) fn actor(name: &str) -> &str {
     match name {
         "Agent1" => "Orchestrator",

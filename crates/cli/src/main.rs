@@ -43,7 +43,7 @@ fn command_name() -> &'static str {
   {cmd} "goal"                   Start with a quoted objective
   {cmd} --goal-file goal.md      Use a complete research brief
   {cmd} run - --jsonl < goal.md  Stream events to a script
-  {cmd} demo                     Explore a double-slit experiment without an API key
+  {cmd} demo                     Explore a 6λ cloak without an API key
 
 Return to work
   {cmd} status                   See progress and results
@@ -83,8 +83,18 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Explore a computed double-slit pattern with scripted replies in a temporary session.
-    Demo,
+    /// Compute a cylindrical cloaking reference locally, without starting a model.
+    Demo {
+        /// Write the research objective, calculation, notes and data to a new directory.
+        #[arg(long, value_name = "DIR")]
+        save: Option<PathBuf>,
+        /// Print the full research objective as Markdown.
+        #[arg(long, conflicts_with_all = ["save", "json"])]
+        goal: bool,
+        /// Print the numerical results as JSON without opening the viewer.
+        #[arg(long)]
+        json: bool,
+    },
     /// Update the local installation.
     Update,
     /// Start research on a goal and join the conversation.
@@ -296,29 +306,6 @@ fn main() {
     }
 }
 
-fn demo() -> Result<(), Box<dyn Error>> {
-    let client = std::env::current_exe()?;
-    let python = client.ancestors().nth(2)
-        .map(|root| root.join("venv/bin/python"))
-        .filter(|file| file.is_file())
-        .unwrap_or_else(|| PathBuf::from("python3"));
-    let dir = tempfile::tempdir()?;
-    let script = dir.path().join("diffraction.py");
-    std::fs::write(&script, include_bytes!("../../../examples/diffraction.py"))?;
-    std::fs::write(
-        dir.path().join("scripted.py"),
-        include_bytes!("../../../examples/scripted.py"),
-    )?;
-    let status = std::process::Command::new(python)
-        .arg(script)
-        .env("QIUSHI_EXAMPLE_CLIENT", client)
-        .status()?;
-    if !status.success() {
-        return Err("The local example could not finish.".into());
-    }
-    Ok(())
-}
-
 fn update() -> Result<(), Box<dyn Error>> {
     let executable = std::env::current_exe()?;
     let installer = executable.ancestors().nth(2).map(|root| root.join("install.sh"))
@@ -351,7 +338,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let command = match args.command {
         Some(Command::Service { command }) => return service::run(args.data_dir, command),
         Some(Command::Update) => return update(),
-        Some(Command::Demo) => return demo(),
+        Some(Command::Demo { save, goal, json }) => return research::demo(save, goal, json),
         Some(command) => command,
         None => Command::Run(args.start),
     };
@@ -436,7 +423,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         Ok(url)
     };
     let response = match command {
-        Command::Service { .. } | Command::Update | Command::Demo => unreachable!(),
+        Command::Service { .. } | Command::Update | Command::Demo { .. } => unreachable!(),
         Command::Run(start) => {
             return research::launch(&client, &base, route.as_ref(), start, args.data_dir.as_deref())
         }

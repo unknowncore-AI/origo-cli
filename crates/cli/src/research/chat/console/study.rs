@@ -45,7 +45,10 @@ impl Study {
             [only] => Some(display::question_ref(only)).filter(|id| !id.is_empty()),
             _ => None,
         };
-        for (status, title) in [("pending", "Awaiting your answer"), ("open", "Optional feedback")] {
+        for (status, title) in [
+            ("pending", "Awaiting your answer"),
+            ("open", "Optional feedback"),
+        ] {
             let mut questions = pending
                 .iter()
                 .copied()
@@ -72,8 +75,16 @@ impl Study {
 
         let goal = field(snapshot, "goal").trim();
         if !goal.is_empty() {
-            self.section("Objective");
-            self.excerpt(goal, 3);
+            let original = field(snapshot, "original_goal").trim();
+            if !original.is_empty() && original != goal {
+                self.section("Current objective");
+                self.excerpt(goal, 3);
+                self.section("Original objective");
+                self.excerpt(original, 3);
+            } else {
+                self.section("Objective");
+                self.excerpt(goal, 3);
+            }
         }
 
         self.activity(snapshot);
@@ -226,9 +237,15 @@ fn step_text<'a>(step: &'a Value, messages: &'a [Value]) -> Option<&'a str> {
         .rev()
         .filter(|m| m["kind"] != "decision_request")
         .filter(|m| {
+            if let Some(actor) = m["actor"].as_str().filter(|s| !s.is_empty()) {
+                if actor != field(step, "role") {
+                    return false;
+                }
+            }
             (step["run_id"].is_string() && m["source_run_id"] == step["run_id"])
                 || (step["id"].is_string()
                     && m["step_id"] == step["id"]
+                    && step["role"].is_string()
                     && m["actor"] == step["role"])
         })
         .flat_map(|m| items(&m["content"]))
@@ -281,9 +298,41 @@ fn answer_completion_keeps_the_optional_number_when_promoted() {
     ]});
     let mut study = Study::new(&snapshot);
     assert_eq!(study.answer_id.as_deref(), Some("7"));
-    assert!(study.rows(45, 8, 0).join("\n").contains("Optional feedback"));
+    assert!(study
+        .rows(45, 8, 0)
+        .join("\n")
+        .contains("Optional feedback"));
     snapshot["decisions"][0]["status"] = json!("pending");
     study.update(&snapshot);
     assert_eq!(study.answer_id.as_deref(), Some("7"));
-    assert!(study.rows(45, 8, 0).join("\n").contains("Awaiting your answer"));
+    assert!(study
+        .rows(45, 8, 0)
+        .join("\n")
+        .contains("Awaiting your answer"));
+}
+
+#[test]
+fn study_distinguishes_revised_goals_and_keeps_the_core_authors_own_summary() {
+    let snapshot = serde_json::json!({
+        "original_goal":"Find a mechanism.", "goal":"Find a broadband mechanism.",
+        "steps":[{"id":"s","ordinal":4,"role":"Agent4","run_id":"four"}],
+        "conversation":[
+            {"step_id":"s","actor":"Agent4","content":[{"type":"text","text":"A narrow peak."}]},
+            {"step_id":"s","actor":"SessionSpirit","source_run_id":"four",
+             "content":[{"type":"text","text":"Test a second band."}]}
+        ]
+    });
+    let study = Study::new(&snapshot);
+    let lines = study.rows(44, 30, 0).join("\n");
+    for part in [
+        "Current objective",
+        "Original objective",
+        "Find a mechanism.",
+        "Find a broadband mechanism.",
+        "Preceptor",
+        "A narrow peak.",
+    ] {
+        assert!(lines.contains(part), "{lines}");
+    }
+    assert!(!lines.contains("Test a second band."));
 }

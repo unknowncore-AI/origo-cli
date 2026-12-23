@@ -27,6 +27,9 @@ select_client() {
     elif [[ -x $client ]]; then
         case "$command" in
             -h|--help|help|-V|--version) program=$client; return ;;
+            demo)
+                # The reference solver needs only the standard library and glibc.
+                if command -v python3 >/dev/null; then program=$client; return; fi ;;
         esac
         if [[ -n $remote && $command != update ]]; then program=$client; return; fi
     fi

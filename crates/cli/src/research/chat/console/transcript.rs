@@ -26,7 +26,7 @@ impl Style {
         match name {
             "You" | "Human" => Self::User,
             "Spirit" | "Orchestrator" | "Constructor" | "Actuator" | "Preceptor" => {
-                if name == line || line.ends_with(" · Spirit") {
+                if name == line {
                     Self::Speaker
                 } else {
                     Self::Note
@@ -55,7 +55,17 @@ impl Style {
             Self::Text => text,
             Self::Heading => paint(Tone::Title, text),
             Self::Speaker if text.chars().count() + 2 <= width => {
-                format!("{}{}", paint(Tone::Brand, "› "), paint(Tone::Accent, text))
+                if text == "Spirit" {
+                    return paint(Tone::Star, "◇ Spirit");
+                }
+                let mut label =
+                    format!("{}{}", paint(Tone::Brand, "› "), paint(Tone::Accent, &text));
+                if let Some(id) = display::CORE.iter().find(|&&id| display::actor(id) == text) {
+                    if text.len() + 4 + id.len() <= width {
+                        label.push_str(&paint(Tone::Muted, format!("  {id}")));
+                    }
+                }
+                label
             }
             Self::Speaker | Self::Code => paint(Tone::Accent, text),
             Self::User => paint(Tone::Star, text),
@@ -133,39 +143,10 @@ impl Transcript {
         log
     }
 
-    // A step and its relay can carry identical text. Keep both speakers in
-    // the heading without repeating the body. /history keeps each message.
-    fn relay(&mut self, body: &str) -> bool {
-        let Some(last) = self.messages.back_mut().filter(|m| m.run.is_none()) else {
-            return false;
-        };
-        let Some(end) = last.text.iter().take(13).position(|&ch| ch == '\n') else {
-            return false;
-        };
-        let name: String = last.text[..end].iter().collect();
-        if !matches!(
-            name.as_str(),
-            "Orchestrator" | "Constructor" | "Actuator" | "Preceptor"
-        ) || !last.text[end + 1..].iter().copied().eq(body.chars())
-        {
-            return false;
-        }
-        let suffix = " · Spirit";
-        last.text.splice(end..end, suffix.chars());
-        self.chars += suffix.chars().count();
-        last.rows.clear();
-        self.dirty = true;
-        true
-    }
-
+    // Only the originating run can supersede streamed text (see Streams).
+    // Equal words from two different authors are still two publications.
     pub(super) fn push(&mut self, text: &str) {
         let text = text.trim_matches('\n');
-        if text
-            .strip_prefix("Spirit\n")
-            .is_some_and(|body| self.relay(body))
-        {
-            return;
-        }
         if !text.is_empty() {
             self.dirty = true;
             let mut message = Message::default();
@@ -347,4 +328,28 @@ fn opening_a_study_shows_each_pending_question_once_and_preserves_extra_content(
     session["conversation"][0]["sources"] = json!([]);
     session["decisions"][0]["message_id"] = json!("m2");
     assert_eq!(Transcript::open(&session).messages.len(), 2);
+}
+
+#[test]
+fn preceptor_and_spirit_keep_their_own_publications_even_when_identical() {
+    use serde_json::json;
+    let snapshot = json!({"conversation": [
+        {"actor":"Agent4","source_run_id":"a","kind":"response",
+         "content":[{"type":"text","text":"The forward lobe remains."}]},
+        {"actor":"SessionSpirit","source_run_id":"s","kind":"response",
+         "content":[{"type":"text","text":"The forward lobe remains."}]}
+    ]});
+    let mut history = Transcript::open(&snapshot);
+    let mut live = Transcript::default();
+    live.stream("a", "Preceptor", "The forward lobe remains.");
+    live.finish("a");
+    live.push("Spirit\nThe forward lobe remains.");
+    for width in [60, 16, 42] {
+        let rows = history.rows(width, 22);
+        assert_eq!(rows, live.rows(width, 22));
+        assert!(rows[0].contains("Preceptor"));
+        assert_eq!(rows.iter().filter(|s| s.contains("Spirit")).count(), 1);
+        assert!(!rows[0].contains("Spirit"));
+        assert_eq!(rows.iter().filter(|s| s.contains("The forward")).count(), 2);
+    }
 }

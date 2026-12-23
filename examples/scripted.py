@@ -62,28 +62,25 @@ class Endpoint(BaseHTTPRequestHandler):
         self.send_json({"choices": [dict(message=message, finish_reason="stop")]})
 
 
-def run_study(goal, steps, model, result=None, interactive=False):
+def run_study(goal, steps, model):
     with tempfile.TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), Endpoint) as server:
         server.goal, server.steps, server.model = goal, steps, model
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            run_session(directory, server, result, interactive)
+            run_session(directory, server)
         finally:
             server.shutdown()
 
 
-def run_session(directory, server, result, interactive):
+def run_session(directory, server):
     port = server.server_port
     steps = server.steps
     env = {k: v for k, v in os.environ.items() if not k.startswith("ORIGO_")}
     env["ORIGO_DATA_DIR"] = directory
-    client = env.get("QIUSHI_EXAMPLE_CLIENT")
 
     def qiushi(*args, **kwargs):
-        return subprocess.check_output(["qiushi", *args], executable=client, env=env, text=True, **kwargs)
+        return subprocess.check_output(["qiushi", *args], env=env, text=True, **kwargs)
 
-    if interactive:
-        print("Opening a temporary study with scripted replies and computed data…", flush=True)
     try:
         qiushi("models", "connect", "custom", "--connection", "local", "--model", server.model,
               "--base-url", f"http://127.0.0.1:{port}/v1", "--key-stdin", input="local\n")
@@ -91,18 +88,8 @@ def run_session(directory, server, result, interactive):
         session = json.loads(qiushi("session", "show", summary["id"], "--json"))
         if len(session["steps"]) != 4 or steps[-1] not in json.dumps(session, ensure_ascii=False):
             raise RuntimeError("The four steps did not deliver the numerical result.")
-        if result:
-            name, data = result
-            path = session["session_directory"] + "/deliverables/" + name
-            qiushi("files", "write", path, "-", input=data)
-        if interactive:
-            command = ["qiushi", "chat", "--session", summary["id"]]
-            if result:
-                command.extend(["--result", name])
-            subprocess.run(command, executable=client, env=env, check=True)
-        else:
-            print(qiushi("sessions").strip())
-            print(qiushi("status").strip())
-            print(*steps, sep="\n")
+        print(qiushi("sessions").strip())
+        print(qiushi("status").strip())
+        print(*steps, sep="\n")
     finally:
         qiushi("service", "down")

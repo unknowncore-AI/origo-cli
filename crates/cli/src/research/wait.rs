@@ -55,6 +55,28 @@ pub(super) fn outcome(session: &Value) -> Option<&'static str> {
     }
 }
 
+fn publication(message: &Value, step: &Value) -> bool {
+    message["kind"] == "communication"
+        && step["id"].is_string()
+        && message["step_id"] == step["id"]
+        && step["role"].is_string()
+        && message["actor"] == step["role"]
+        && message["actor"] != "human"
+}
+
+fn referenced(message: &Value, step: &Value) -> bool {
+    if !publication(message, step) {
+        return false;
+    }
+    let reference = &step["meta_trace"]["published_message_id"];
+    if reference.is_string() && message["id"] == *reference {
+        return true;
+    }
+    message["active_number"].as_u64().is_some_and(|number| {
+        reference.as_u64() == Some(number) || reference.as_str() == Some(&number.to_string())
+    })
+}
+
 fn closing_message(messages: &Value, step: &Value) -> Option<String> {
     let step_id = step["id"].as_str()?;
     // A handoff can add an empty response after the researcher's answer.
@@ -62,7 +84,10 @@ fn closing_message(messages: &Value, step: &Value) -> Option<String> {
         .as_array()?
         .iter()
         .rev()
-        .filter(|m| m["step_id"] == step_id && m["kind"] == "response" && m["actor"] != "human")
+        .filter(|m| {
+            (m["step_id"] == step_id && m["kind"] == "response" && m["actor"] != "human")
+                || referenced(m, step)
+        })
         .find_map(|m| {
             let text = m["content"]
                 .as_array()?
@@ -76,22 +101,46 @@ fn closing_message(messages: &Value, step: &Value) -> Option<String> {
 }
 
 fn answer(api: &ResearchApi, session: &Value, step: &Value) -> Result<Option<String>> {
-    let mut text = closing_message(&session["conversation"], step);
-    // A study can have an arbitrarily long discussion after it finished.
+    let Some(id) = step["id"].as_str() else {
+        return Ok(None);
+    };
+    let session_id = field(session, "id");
+    let mut record = None;
+    let mut page;
+    let mut messages = &session["conversation"];
     let mut before = session["conversation_before"].as_u64();
     let mut more = session["conversation_has_more"] != false;
-    while more && text.is_none() && step["id"].is_string() {
-        let Some(seq) = before else { break };
-        let page = api.request(
-            &["sessions", field(session, "id"), "messages"],
+    loop {
+        if let Some(text) = closing_message(messages, record.as_ref().unwrap_or(step)) {
+            return Ok(Some(text));
+        }
+        // Core can explicitly reuse an earlier publication. Workspace summaries
+        // omit the Meta-Trace, so load it only when a candidate actually exists.
+        if record.is_none()
+            && step.get("meta_trace").is_none()
+            && messages
+                .as_array()
+                .is_some_and(|ms| ms.iter().any(|m| publication(m, step)))
+        {
+            record = Some(api.request(
+                &["sessions", session_id, "steps", id],
+                &[("view", "record".into())],
+                None,
+            )?);
+            continue;
+        }
+        let Some(seq) = before.filter(|_| more) else {
+            return Ok(None);
+        };
+        page = api.request(
+            &["sessions", session_id, "messages"],
             &[("before", seq.to_string()), ("limit", "80".into())],
             None,
         )?;
-        text = closing_message(&page["items"], step);
         more = page["has_more"] != false;
         before = page["next_before"].as_u64().filter(|n| *n < seq);
+        messages = &page["items"];
     }
-    Ok(text)
 }
 
 fn summary(api: &ResearchApi, session: &Value) -> Result<Value> {
@@ -384,6 +433,33 @@ mod tests {
             Some("result\ndetails")
         );
         assert_eq!(closing_message(&messages, &json!({"id":"empty"})), None);
+    }
+
+    #[test]
+    fn closing_message_uses_only_the_explicit_publication_of_the_final_researcher() {
+        let mut step = json!({"id":"last","role":"Agent2","meta_trace":{}});
+        let messages = json!([
+            {"step_id":"last","actor":"Agent2","kind":"communication","id":"original",
+             "seq":8,"active_number":3,"content":[{"type":"text","text":"final result"}]},
+            {"step_id":"last","actor":"Agent2","kind":"communication","id":"later",
+             "seq":9,"active_number":4,"content":[{"type":"text","text":"progress"}]},
+            {"step_id":"last","actor":"SessionSpirit","kind":"response","content":[]}
+        ]);
+        assert_eq!(closing_message(&messages, &step), None);
+        for reference in [json!(3), json!("3"), json!("original")] {
+            step["meta_trace"]["published_message_id"] = reference;
+            assert_eq!(
+                closing_message(&messages, &step).as_deref(),
+                Some("final result")
+            );
+        }
+        for key in ["step_id", "actor", "kind"] {
+            let mut other = messages.clone();
+            other[0][key] = json!("other");
+            assert_eq!(closing_message(&other, &step), None);
+        }
+        step["meta_trace"]["published_message_id"] = json!("8");
+        assert_eq!(closing_message(&messages, &step), None);
     }
 
     #[test]

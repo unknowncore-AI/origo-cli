@@ -247,7 +247,15 @@ impl Workspace {
 
     fn header(&self, width: usize, status: &str) -> String {
         let id = clip(field(&self.roots, "id"), 16);
-        let badge = format!("✦ Origo  {id}");
+        let status = status
+            .strip_suffix(" · Ready for your next message")
+            .unwrap_or(status);
+        let full = format!("✦ {}  {id}", crate::PRODUCT);
+        let badge = if width >= full.width() + status.width() + 5 + self.title.width().min(36) {
+            full
+        } else {
+            format!("✦ {id}")
+        };
         let tone = if status.starts_with("Waiting for your") || status.starts_with("Reconnecting") {
             Tone::Star
         } else {

@@ -1,7 +1,8 @@
 {
   "name": "@unknowncore-ai/origo-cli",
   "version": "0.1.0-preview.1",
-  "description": "Autonomous research from a Linux terminal",
+  "description": "Qiushi Engine CLI runs autonomous research sessions from a Linux terminal.",
+  "homepage": "https://unknowncore.com/en/",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/unknowncore-AI/origo-cli.git"

@@ -1,18 +1,27 @@
-# Origo CLI
+<h1 align="center">
+  <img src="examples/qiushi-engine-cli.svg" alt="Qiushi Engine CLI · Autonomous research in your terminal · Linux preview" width="100%">
+</h1>
 
-[UnknownCore](https://github.com/unknowncore-AI) · [Linux preview](https://github.com/unknowncore-AI/origo-cli/releases) · [Build from source](#build-from-source)
+<p align="center">
+  <a href="#install">Install</a> &nbsp;·&nbsp;
+  <a href="#start-a-study">First study</a> &nbsp;·&nbsp;
+  <a href="#run-from-a-script">Automation</a> &nbsp;·&nbsp;
+  <a href="https://github.com/unknowncore-AI/origo-cli/releases">Releases</a> &nbsp;·&nbsp;
+  <a href="https://unknowncore.com/en/">Oxelra</a>
+</p>
 
-Give Origo a research question in your terminal. It can search papers, run code, and write results to a local workspace. Leave the terminal while it works and return to the same session later.
+**Qiushi Engine CLI** runs a research session from a written objective. It can search the literature, run code and save results in a workspace. Close the terminal while a study runs, then return to the same conversation, calculations and files.
 
 ## Install
 
 ```bash
 npm install -g https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-session.tgz
+origo
 ```
 
-Run `origo` to begin. The first local session sets up Python. To connect to a running service, use `origo --host URL`.
+The command is `origo`. Choose a model when prompted. The first local session sets up Python. To connect to an existing service, run `origo --host URL`.
 
-The prebuilt package requires Linux x86-64, glibc 2.35 or later, OpenSSL 3, Bash, `curl`, `tar` and `flock`.
+The Linux x86-64 package requires glibc 2.35 or later, OpenSSL 3, Bash, `curl`, `tar` and `flock`. For the interface shown below, [build from source](#build-from-source).
 
 <details>
 <summary>Install without Node.js</summary>
@@ -27,57 +36,62 @@ curl -fsSL https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-
 
 </details>
 
-![A research conversation beside the angular scan in the Results panel, with a follow-up in the editor](examples/terminal.png)
-
-*The Results panel stays open while you draft a follow-up. This local example uses scripted replies and a numerically evaluated angular scan.*
-
 ## Start a study
 
-Paste the objective, constraints and deliverables, or type `/goal-file goal.md` to edit a file before submitting. Use Alt+Enter for a new line and Enter to start. On first use, choose a model when prompted.
+Describe the question, the constraints and the result you need. Paste a full brief into the editor, use **Alt+Enter** for a new line and press **Enter** to start. To review a file before submitting, type `/goal-file goal.md`.
 
-Type `/` to see commands. Use ↑↓ to choose, Tab to complete and Esc to close. While drafting, press Ctrl+O to add a reference, copy a local file or attach a source selection. Use `/remove N` to drop a numbered attachment. Ctrl+R opens recent studies. Esc returns to the draft. Run `origo -h` from the shell for a short guide or `origo --help` for every command.
+The [optical cloaking brief](examples/cloaking.md) asks for a mechanism that works from every direction for objects larger than ten wavelengths. A central difficulty is detecting narrow scattering peaks between sampled angles.
 
-To start directly from a file, run
+![A study of angular sampling with the conversation on the left, a computed table in Results on the right and a follow-up question in the editor](examples/terminal.png)
+
+*Press F4 to inspect results while drafting a follow-up. In this example, shifting a 10° grid by 5° changes the sampled peak from zero to one. The conversation uses scripted replies. [Reproduce the calculation](examples/angular_scan.py).*
+
+To start directly from the shell, pass a brief or a quoted objective.
 
 ```bash
 origo --goal-file goal.md
 ```
 
-The [optical cloaking example](examples/cloaking.md) asks for an original mechanism that works for objects larger than ten wavelengths at every angle of incidence. It specifies the physical constraints, the calculation that would distinguish the mechanism from prior work, and the manuscript, simulations and technical report to deliver.
-
-A short objective also works directly.
-
 ```bash
 origo "Derive a bound on broadband cloaking for a passive shell and identify a geometry that approaches it."
 ```
 
-## Use existing research material
+Type `/` for commands, use ↑ and ↓ to choose, **Tab** to complete and **Esc** to return to the draft. From the shell, `origo -h` gives a short guide and `origo --help` lists every command.
 
-Keep shared datasets and code in place. Use `--reference` for each location.
+### Use existing research material
+
+Keep shared datasets and code in place. Reference each location the service can read, or copy local files into the session.
 
 ```bash
 origo --goal-file goal.md \
   --reference workspace:///Knowledge/materials/optics \
-  --reference /srv/optics/measurements
+  --reference /srv/optics/measurements \
+  --briefing ./templates
 ```
 
-| Material | How the CLI uses it |
+| Material | How to include it |
 | --- | --- |
-| Shared files and prior sessions | Use a `workspace:///` URI rooted at the connected workspace. Run `origo capabilities` to see its shared directories. |
-| A server path, URL or connected service | `--reference` attaches the location to the opening message. Older services include it in the goal. The execution backend or connector must be able to read it. |
-| Knowledge and Universe | `--sources-file` attaches selected objects at their exact versions, including excerpt locations when present. |
-| A file or folder on this computer | `--briefing PATH` copies the file or directory contents into the session before research starts. Subdirectories are preserved. The saved goal includes links to the copies. |
+| Shared directories and prior sessions | Pass a `workspace:///` URI to `--reference`. Run `origo capabilities` to list shared directories. |
+| Server path, URL or connected service | Use `--reference` to attach the location to the opening message. Older services include it in the goal. |
+| Knowledge and Universe | Use `--sources-file` for selected objects at their exact versions, including excerpt locations when available. |
+| Files on this computer | Use `--briefing PATH` to copy a file or a directory’s contents before the study starts. The saved goal links to the copies. |
 
-With `--host`, a native path in a reference belongs to the execution machine. To transfer a local file to that host, use `--briefing`. A reference alone transfers no bytes.
+With `--host`, a path in a reference belongs to the execution machine. A reference transfers no bytes. In the editor, **Ctrl+O** adds material and `/remove N` drops a numbered attachment.
+
+<details>
+<summary>Combine source selections, folders and working instructions</summary>
 
 ```bash
 origo knowledge query "scattering cancellation" --json > sources.json
-origo --goal-file goal.md --sources-file sources.json --briefing ./templates
+origo run --goal-file goal.md --instructions-file methods.md \
+  --sources-file sources.json --briefing ./templates
 ```
 
-Repeat `--sources-file` to combine selections. Use `--sources-file -` to read a selection from a pipe when the goal comes from a file or argument. Repeat `--briefing` to copy files from different locations. Directories contribute their contents and each destination must be unique.
+Only the selected results are attached. Selections can also come from `origo universe find` or an array of `{ref, scope}` records. Repeat `--sources-file` to combine selections. Use `--sources-file -` to read from a pipe when the goal comes from a file or argument.
 
-Only the results in the supplied files are attached. The selection can also come from `origo universe find` or an array of `{ref, scope}` records. Use `origo run --instructions-file methods.md --goal-file goal.md` to supply working instructions separately from the objective.
+Repeat `--briefing` to copy files from several locations. Directories contribute their contents, preserving subdirectories. Each destination must be unique.
+
+</details>
 
 ## Return to a study
 
@@ -88,35 +102,40 @@ origo resume
 origo resume --pick
 ```
 
-`status` and `resume` use the newest unarchived session. In the picker, type part of the title, objective or ID, move with ↑ and ↓, and press Enter to open a study. Tab loads older sessions. To select a known study directly, use `origo resume --session ID`. A paused study stays paused when you reconnect.
+`status` and `resume` use the newest unarchived session. To find an earlier study, press **Ctrl+R** on the welcome screen or run `origo resume --pick`. Search by title, objective or ID, then press **Enter**. **Tab** loads older sessions. For a known ID, use `origo resume --session ID`.
 
-The header follows the current step and speaker. The study panel keeps the objective, active work, open questions and recent steps in view. At 100 columns or more it sits beside the conversation. On smaller screens it opens over the conversation.
+`/exit` detaches from the session. Use `/pause` and `/resume` to control the research itself. Reconnecting to a paused study leaves it paused.
 
-| Key | Action |
+| In the session | Action |
 | --- | --- |
-| F2 · F3 · F4 | Open Study, Files or Results |
-| Tab · Esc | Focus the panel or return to the draft |
-| Ctrl+B | Hide or reopen the panel |
-| ↑ ↓ · Enter | Select and open a directory or preview the first 64 KiB of a text file |
-| Backspace · r | Go up a directory or reload the current view |
-| PgUp · PgDn · End | Scroll the conversation or return to live updates |
-| Ctrl+O | Open commands without clearing the draft |
+| **F2** · **F3** · **F4** | View the study, browse files or inspect results |
+| **Tab** · **Esc** | Focus the panel or return to the draft |
+| **Ctrl+B** | Hide or reopen the panel |
+| **↑** **↓** · **Enter** | Select a directory or preview the first 64 KiB of a text file |
+| **Backspace** · **r** | Go up a directory or refresh the view |
+| **PgUp** · **PgDn** · **End** | Scroll the conversation or return to live updates |
+| **Ctrl+O** | Open commands without clearing the draft |
 
-Type `/` and use Tab to complete a command. Ctrl+P and Ctrl+N recall earlier inputs. For terminal scrollback, use `origo chat --session ID --inline`.
+The study panel keeps the objective, active work, open questions and recent steps in view. At 100 columns or more it sits beside the conversation. In narrower terminals it opens over the conversation.
 
-| To inspect | Commands |
+<details>
+<summary>Inspect progress and answer questions</summary>
+
+| What you need | Commands |
 | --- | --- |
 | Original and current objectives | `/goal` |
-| Current activity, steps and limits | `/study`, `/status`, `/steps 5`, `/budget` |
+| Activity, steps and limits | `/study`, `/status`, `/steps 5`, `/budget` |
 | Questions awaiting your input | `/decisions`, `/answer ID text` |
 | Working files and deliverables | `/files`, `/results` |
 | Earlier messages | `/history` |
 
-Questions keep their numbers within a session. Type `/decisions` to see the choices. If only one question is open, type `/answer` and press Tab to fill in its number. An optional question lets the study continue. A required decision pauses it until you reply.
+Questions keep their numbers within a session. When a single question is open, type `/answer` and press **Tab** to fill in its number. A required decision pauses the study until you reply. Optional questions leave it running.
 
-You can also reply from another terminal with `origo session answer 2 "use milliseconds" --session "$ID"`. Full question IDs from earlier versions still work.
+Reply from another terminal with `origo session answer 2 "use milliseconds" --session "$ID"`. Full question IDs from earlier versions still work.
 
-Use `/pause` and `/resume` to control execution. `/exit` detaches. Start a message with `//` to send a literal leading slash.
+**Ctrl+P** and **Ctrl+N** recall earlier inputs. Start a message with `//` to send a literal leading slash. For terminal scrollback, use `origo chat --session ID --inline`.
+
+</details>
 
 ## Run from a script
 
@@ -127,25 +146,32 @@ origo models connect custom --connection lab \
   --base-url "$BASE_URL" --model "$MODEL" --key-env MODEL_API_KEY
 ```
 
-With multiple connections, add `--connection lab`. Choose one output format for the study. Each command below starts a new session.
+If you have several connections, add `--connection lab`. Choose one command per study.
 
-```bash
-origo run - --jsonl < goal.md
-origo --goal-file goal.md --print > conclusion.md
-origo run --goal-file goal.md --wait --json
-```
+| Output | Command |
+| --- | --- |
+| Live event stream | `origo run - --jsonl < goal.md` |
+| Closing text | `origo --goal-file goal.md --print > conclusion.md` |
+| Outcome, last step, budget, answer and results directory | `origo run --goal-file goal.md --wait --json` |
 
-`--jsonl` writes a session record with `id` immediately, then one record per event, then a result. Save the last processed `event.seq`. If the connection drops, the CLI prints a command to continue from the last event it wrote. Reconnecting at the last event returns no more events. The result record still describes the current state of the study.
+`--jsonl` writes a session record with its `id`, one record per event and a final result. Save the last processed `event.seq`. After a disconnect, continue from that point without starting a second study.
 
 ```bash
 origo session wait "$ID" --jsonl --after "$SEQ"
 ```
 
-`--print` writes only the closing text. `--wait --json` writes one summary with the outcome, last step, budget, answer and results directory. Both modes follow scheduled report writing through completion. The JSON summary separates required `pending_decisions` from optional `open_inquiries`. Use `origo status "$ID" --json` to see why a study paused and `origo session budget "$ID" --max-steps N` to change the total step limit.
+<details>
+<summary>Session state, budgets and shared projects</summary>
 
-`--max-total-tokens` counts usage across runs in the same budget group. If earlier runs used 80,000 tokens, `origo session budget "$ID" --max-total-tokens 100000` leaves 20,000. Without prior usage data to estimate its first request, a new run can exceed that balance. Further requests then wait. The token budget cannot enforce a hard spending cap.
+The CLI prints a continuation command if the connection drops. When there are no newer events, the result record still describes the current state.
+
+`--print` and `--wait --json` follow scheduled report writing through completion. The JSON summary separates required `pending_decisions` from optional `open_inquiries`. Use `origo status "$ID" --json` to see why a study paused and `origo session budget "$ID" --max-steps N` to change its step limit.
+
+`--max-total-tokens` counts usage across runs in the same budget group. If earlier runs used 80,000 tokens, `origo session budget "$ID" --max-total-tokens 100000` leaves 20,000. A first request can exceed this balance when there is no prior usage data. Further requests then wait. The token budget cannot enforce a hard spending cap.
 
 For a shared project, pass `--project-owner OWNER --shared-project PROJECT --model-file model.json`. The model configuration belongs to the project owner.
+
+</details>
 
 ## Local runtime
 
@@ -153,19 +179,28 @@ The Rust CLI starts a local service on demand. The Rust host handles model calls
 
 Run `origo service status` to locate your workspace. Sessions and settings live in `$XDG_STATE_HOME/origo-cli`, defaulting to `~/.local/state/origo-cli`. Set `ORIGO_DATA_DIR` to use a different directory.
 
-## Update
+### Update
 
-Run `origo update` to check the published Linux packages, including updates within this preview. If the service is running, let active work finish and run `origo service down` before installing. Sessions and model connections stay in the data directory.
+Run `origo update` to check for published Linux packages, including updates within this preview. If the service is running, let active work finish and run `origo service down` before installing. Sessions and model connections stay in the data directory.
 
-For an older custom installation, run `PREFIX=/path/to/prefix origo update` using its original prefix. If an early build has no updater or `origo session answer --help` lacks `--session`, repeat the [install command](#install) using the same method and prefix.
+For a custom installation, run `PREFIX=/path/to/prefix origo update` with the original prefix. If an early build has no updater or `origo session answer --help` lacks `--session`, repeat the [install command](#install) using the same method and prefix.
 
-## Build from source
+### Build from source
 
-Install a current stable Rust toolchain, a C compiler, `pkg-config` and OpenSSL development headers. From the repository root, run the following commands.
+Install a current stable Rust toolchain, a C compiler, `pkg-config` and OpenSSL development headers. From the repository root, run
 
 ```bash
 ./install.sh --from-source
 ~/.local/bin/origo
 ```
 
-For a reproducible run without an API key, put `origo` on your path and run [the convergence example](examples/convergence.py) with `python3 examples/convergence.py`. It computes RK4 errors locally, then serves scripted replies to a four-step session in a temporary directory. This exercises session execution and retrieval independently of model quality.
+To try a complete session without an API key, put `origo` on your path and run [`python3 examples/convergence.py`](examples/convergence.py). It computes RK4 errors locally and serves scripted replies to a four-step study in a temporary directory.
+
+## Research behind Qiushi Engine
+
+Qiushi Engine powers [Oxelra](https://unknowncore.com/en/). Two preprints describe how the research system works in different settings.
+
+- **Experimental optics** · [End-to-end autonomous scientific discovery on a real optical platform](https://arxiv.org/abs/2604.27092). The system reproduced a transmission matrix experiment, then proposed and tested a bilinear optical interaction on a free-space optical bench.
+- **Discrete geometry** · [Large-Scale Autonomous Discovery of Kissing Number Constructions](https://arxiv.org/abs/2609.35051). The authors report improved lower bounds in 19 dimensions and provide [construction data and verification programs](https://github.com/Oxelra-AI/Qiushi-Engine-Kissing-Number-Research).
+
+[How the engine works](https://unknowncore.com/en/results/) · [Research projects](https://unknowncore.com/en/results/applications/) · [News](https://unknowncore.com/en/news/) · [UnknownCore on GitHub](https://github.com/unknowncore-AI)

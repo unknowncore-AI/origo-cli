@@ -22,13 +22,13 @@ use models::ModelsCommand;
 mod terminals;
 mod universe;
 
+const PRODUCT: &str = "Qiushi Engine CLI";
+
 #[derive(Parser)]
 #[command(
     name = "origo",
-    display_name = "Origo CLI",
-    about = r#"Origo CLI  ·  Preview
-
-Start a study
+    display_name = PRODUCT,
+    about = r#"Start a study
   origo                          Enter a research objective
   origo "goal"                   Start with a quoted objective
   origo --goal-file goal.md      Use a complete research brief
@@ -42,7 +42,8 @@ Return to work
 
   origo update                   Update the local installation
   origo --help                   Show all commands and options"#,
-    long_about = "Start, follow and resume research from the terminal. Run origo -h for a short guide.",
+    long_about = env!("CARGO_PKG_DESCRIPTION"),
+    after_help = concat!("Oxelra  ·  ", env!("CARGO_PKG_HOMEPAGE")),
     override_usage = "origo [OPTIONS] [GOAL]\n       origo [OPTIONS] <COMMAND>",
     version
 )]
@@ -302,7 +303,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     service::prepare_cli_stdio()?;
     let mut cli = Args::command();
     if std::env::args_os().skip(1).eq(["-h"]) {
-        cli = cli.help_template("{about}");
+        cli = cli.help_template("{name}  ·  Linux preview\n\n{about}{after-help}");
     }
     let matches = cli.get_matches_mut();
     // A goal and a subcommand are separate entry points. Global connection options apply to both.

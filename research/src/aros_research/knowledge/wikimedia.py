@@ -17,7 +17,7 @@ from .download import DownloadError, fetch_url, normalize_url
 
 PROVIDERS = {"wikipedia", "wikidata"}
 MIME_TYPES = {kind: f"application/vnd.aros.{kind}+json" for kind in PROVIDERS}
-USER_AGENT = "Origo-CLI/0.1 (research literature search)"
+USER_AGENT = "Qiushi-Engine-CLI/0.1 (https://github.com/unknowncore-AI/origo-cli)"
 _LANGUAGE = re.compile(r"[a-z][a-z0-9-]{0,31}\Z")
 _ENTITY = re.compile(r"[QP][1-9][0-9]*\Z")
 _WIKIPEDIA = re.compile(r"([a-z][a-z0-9-]*)\.(?:m\.)?wikipedia\.org\Z")

@@ -1,4 +1,4 @@
-"""Run a four-step Origo session with a local, deterministic model endpoint."""
+"""Run a four-step Qiushi Engine CLI session with a local, deterministic model endpoint."""
 import json
 import math
 import os

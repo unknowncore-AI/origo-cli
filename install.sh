@@ -39,7 +39,7 @@ install_origo() (
     if [[ -d $root ]]; then
         [[ -f $native ]] || { echo "Installation directory in use: $root" >&2; exit 1; }
         exec 9>>"$root/.use.lock"
-        flock -n 9 || { echo 'Origo is running. Finish active work and run origo service down before updating.' >&2; exit 1; }
+        flock -n 9 || { echo 'Qiushi Engine CLI is running. Finish active work and run origo service down before updating.' >&2; exit 1; }
     fi
 
     case "$mode" in
@@ -53,7 +53,7 @@ install_origo() (
             if [[ -n $bundle && -d $bundle/wheels && $# == 1 ]]; then
                 cd "$bundle"
             else
-                echo "Downloading Origo CLI" >&2
+                echo "Downloading Qiushi Engine CLI" >&2
                 curl -fsSL "${2:-$url}" | tar -xz -C "$stage"
                 cd "$stage/package"
             fi
@@ -128,10 +128,10 @@ else:
     sys.exit("No Linux x86-64 package is published.")
 ' "$url" "$native")
         if [[ -z $latest ]]; then
-            echo "Origo CLI $release is up to date."
+            echo "Qiushi Engine CLI $release is up to date."
         else
             install_origo "$mode" "$latest"
-            echo "Origo CLI updated."
+            echo "Qiushi Engine CLI updated."
         fi
     elif [[ $# == 0 && -d $bundle/wheels ]]; then
         install_origo --local

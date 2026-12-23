@@ -25,7 +25,7 @@ DEFAULT_SOURCES = (
     # The final value declares environment content for the built-in catalogue;
     # None leaves installed/bundled content to its actual package manifests.
     ("installed", "Installed", "aros://installed", "installed", None),
-    ("bundled", "Origo", "aros://bundled", "bundled", None),
+    ("bundled", "Qiushi Engine", "aros://bundled", "bundled", None),
     ("huggingface-skills", "Hugging Face", "https://github.com/huggingface/skills", "repository", False),
     ("anthropic-skills", "Anthropic", "https://github.com/anthropics/skills", "repository", False),
     ("openai-skills", "OpenAI", "https://github.com/openai/skills/tree/main/skills/.curated", "repository", False),
@@ -51,8 +51,9 @@ def _name(value):
 
 def _public_source(source):
     result = {key: source[key] for key in ("source_id", "label", "url")}
-    if result == {"source_id": "bundled", "label": "AROS", "url": "aros://bundled"}:
-        result["label"] = "Origo"
+    if (result["source_id"] == "bundled" and result["url"] == "aros://bundled"
+            and result["label"] in ("AROS", "Origo")):
+        result["label"] = "Qiushi Engine"
     software = software_for_url(result["url"])
     if software:
         result["url"] = "https://github.com/" + SYSTEMS[software]["repository"]

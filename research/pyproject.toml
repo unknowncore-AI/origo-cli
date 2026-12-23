@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "aros-research"
 version = "0.1.0"
-description = "Local research worker for Origo CLI"
+description = "Local research worker for Qiushi Engine CLI"
 requires-python = ">=3.11"
 dependencies = ["aros-protocol>=0.1.0,<0.2", "aros-extensions>=0.1.0,<0.2", "SQLAlchemy>=2.0.40,<3", "alembic>=1.16,<2", "portalocker>=3.2,<5", "pywin32>=306; sys_platform == 'win32'"]
 

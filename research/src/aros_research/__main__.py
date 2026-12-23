@@ -21,7 +21,7 @@ from .storage.transfer import assert_import_complete
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Origo research domains")
+    parser = argparse.ArgumentParser(description="Qiushi Engine research domains")
     commands = parser.add_subparsers(dest="command", required=True)
     serve = commands.add_parser("serve", help="Serve persistent research domains over the Rust host")
     serve.add_argument("--data-dir", type=Path, required=True)

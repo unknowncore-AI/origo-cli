@@ -73,7 +73,7 @@ pub struct UpArgs {
     /// Human identity for this personal installation's inbox and conversation attribution.
     #[arg(long, env = "ORIGO_PERSONAL_USER_ID")]
     personal_user_id: Option<String>,
-    /// Origo installation directory.
+    /// Qiushi Engine CLI installation directory.
     #[arg(long)]
     runtime: Option<PathBuf>,
     #[arg(long)]

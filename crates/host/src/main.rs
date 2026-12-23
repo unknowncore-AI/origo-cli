@@ -8,7 +8,11 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Instant};
 mod startup;
 
 #[derive(Parser)]
-#[command(display_name = "Origo CLI", about = "Origo local control host", version)]
+#[command(
+    display_name = "Qiushi Engine CLI",
+    about = "Local control host for Qiushi Engine CLI",
+    version
+)]
 struct Args {
     #[arg(long, default_value = "127.0.0.1:8780")]
     listen: SocketAddr,
@@ -187,7 +191,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(std::io::Error::other)?;
     tracing::info!(phase = "recovery", elapsed_ms = started.elapsed().as_millis(), "Preparing local Host");
     let recovered = host.recover().await.map_err(std::io::Error::other)?;
-    tracing::info!(address = %listener.local_addr()?, recovered, elapsed_ms = started.elapsed().as_millis(), "{} host ready", "Origo CLI");
+    tracing::info!(address = %listener.local_addr()?, recovered, elapsed_ms = started.elapsed().as_millis(), "Qiushi Engine CLI host ready");
     let shutdown = host.clone();
     axum::serve(listener, host.router())
         .with_graceful_shutdown(async move {

@@ -158,7 +158,7 @@ impl Welcome {
         if height == 0 || width < 12 {
             return rows;
         }
-        let name = paint(Tone::Title, "Origo CLI");
+        let name = paint(Tone::Title, crate::PRODUCT);
         let preview = paint(Tone::Muted, "Preview");
         let mark = |s: &str| paint(Tone::Accent, s);
         let faint = |s: &str| paint(Tone::Muted, s);
@@ -168,8 +168,16 @@ impl Welcome {
             height.saturating_sub(2)
         };
         if banner >= 3 && width >= 44 {
+            let emblem = " ▄▀▀▀▄ ";
+            let title = format!("  {}    {name}  {preview}", mark(emblem));
+            let site = env!("CARGO_PKG_HOMEPAGE");
+            let used = 2 + emblem.width() + 4 + crate::PRODUCT.width() + 2 + "Preview".width();
             rows.extend([
-                format!("  {}    {name}  {preview}", mark(" ▄▀▀▀▄ ")),
+                if width >= used + 5 + site.width() {
+                    format!("{title}     {}", faint(site))
+                } else {
+                    title
+                },
                 format!(
                     "  {} {} {}    {}  {}",
                     mark("▐ "),
@@ -180,17 +188,21 @@ impl Welcome {
                 ),
                 format!(
                     "  {}    {}  {}",
-                    mark(" ▀▄▄▄▀ "),
+                    mark(" ▀▄▄▀╲ "),
                     faint("Host"),
                     clip(&self.host, width - 19)
                 ),
             ]);
         } else {
             let star = paint(Tone::Star, "✦");
-            rows.push(if width >= 24 {
+            rows.push(if width >= crate::PRODUCT.width() + 14 {
                 format!("  {star}  {name}  {preview}")
-            } else {
+            } else if width >= crate::PRODUCT.width() + 3 {
                 format!("{star}  {name}")
+            } else if width >= crate::PRODUCT.width() {
+                name
+            } else {
+                format!("{star}  {}", paint(Tone::Title, "Qiushi"))
             });
             if banner >= 2 {
                 rows.push(format!("  {}", location(&self.directory, width - 2)));

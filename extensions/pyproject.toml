@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "aros-extensions"
 version = "0.1.0"
-description = "Built-in research tools and extensions for Origo CLI"
+description = "Built-in research tools and extensions for Qiushi Engine CLI"
 requires-python = ">=3.11"
 dependencies = ["PyYAML>=6.0"]
 

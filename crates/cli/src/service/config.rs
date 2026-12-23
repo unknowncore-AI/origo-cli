@@ -276,7 +276,7 @@ pub(super) fn resolve(data_dir: &Path, args: &UpArgs, old: Option<&Config>) -> R
             .filter(|p| p.file_name().is_some_and(|name| name == "versions"))
             .unwrap_or(root);
         if data_dir.starts_with(versions) || workspace.starts_with(versions) {
-            return Err("Choose a workspace outside the Origo installation".into());
+            return Err("Choose a workspace outside the Qiushi Engine CLI installation".into());
         }
     }
     let host = args

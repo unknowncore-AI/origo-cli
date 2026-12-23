@@ -5,6 +5,8 @@ use unicode_width::UnicodeWidthChar;
 pub(super) enum Tone {
     Normal,
     Accent,
+    Brand,
+    Success,
     Star,
     Muted,
     Title,
@@ -19,6 +21,8 @@ pub(super) fn paint(tone: Tone, value: impl std::fmt::Display) -> String {
     match tone {
         Tone::Normal => text,
         Tone::Accent => text.cyan(),
+        Tone::Brand => text.with(crossterm::style::Color::AnsiValue(69)).bold(),
+        Tone::Success => text.green(),
         Tone::Star => text.yellow(),
         Tone::Muted => text.dim(),
         Tone::Title => text.bold(),

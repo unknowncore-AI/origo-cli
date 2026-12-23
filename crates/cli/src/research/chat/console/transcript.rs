@@ -54,6 +54,9 @@ impl Style {
         match self {
             Self::Text => text,
             Self::Heading => paint(Tone::Title, text),
+            Self::Speaker if text.chars().count() + 2 <= width => {
+                format!("{}{}", paint(Tone::Brand, "› "), paint(Tone::Accent, text))
+            }
             Self::Speaker | Self::Code => paint(Tone::Accent, text),
             Self::User => paint(Tone::Star, text),
             Self::Note | Self::Fence => paint(Tone::Muted, text),
@@ -301,7 +304,14 @@ impl Transcript {
         for message in self.messages.iter().skip(first) {
             let skip = top.saturating_sub(message.start);
             for (span, style) in message.rows.iter().skip(skip) {
-                lines.push(style.render(&message.text[span.clone()], width));
+                let mut chars = &message.text[span.clone()];
+                if matches!(style, Style::Text)
+                    && span.start > 0
+                    && message.text[span.start - 1] != '\n'
+                {
+                    chars = chars.strip_prefix(&[' ']).unwrap_or(chars);
+                }
+                lines.push(style.render(chars, width));
                 if lines.len() == height {
                     return lines;
                 }

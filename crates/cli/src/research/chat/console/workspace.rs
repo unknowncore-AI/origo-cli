@@ -105,8 +105,19 @@ impl Workspace {
                 self.api.clone(),
                 &self.roots,
                 tab == Pane::Results,
+                None,
             ));
         }
+    }
+    pub(super) fn open_result(&mut self, path: &str) {
+        self.tab = Pane::Results;
+        self.focused = true;
+        self.results = Some(Browser::new(
+            self.api.clone(),
+            &self.roots,
+            true,
+            Some(path),
+        ));
     }
     pub(super) fn command(&mut self, line: &str) -> bool {
         match line {
@@ -133,6 +144,9 @@ impl Workspace {
                 } else {
                     self.select(self.tab);
                 }
+            }
+            Tab if !menu && !self.focused && self.pinned && display::terminal_size().0 >= 100 => {
+                self.focused = true;
             }
             Tab if !menu && !self.focused => self.select(self.tab),
             Tab | Esc if self.focused => self.focused = false,
@@ -179,7 +193,7 @@ impl Workspace {
         if height == 0 {
             return vec![];
         }
-        let label = if width < 24 {
+        let label = if width < 32 {
             paint(
                 Tone::Accent,
                 clip(
@@ -193,18 +207,18 @@ impl Workspace {
             )
         } else {
             [
-                (Pane::Study, "Study"),
-                (Pane::Files, "Files"),
-                (Pane::Results, "Results"),
+                (Pane::Study, "F2 Study"),
+                (Pane::Files, "F3 Files"),
+                (Pane::Results, "F4 Results"),
             ]
             .into_iter()
             .map(|(tab, label)| {
                 if self.tab != tab {
                     paint(Tone::Muted, label)
                 } else if self.focused {
-                    paint(Tone::Selected, label)
+                    paint(Tone::Selected, format!("› {label}"))
                 } else {
-                    paint(Tone::Accent, label)
+                    paint(Tone::Accent, format!("› {label}"))
                 }
             })
             .collect::<Vec<_>>()
@@ -250,21 +264,38 @@ impl Workspace {
         let status = status
             .strip_suffix(" · Ready for your next message")
             .unwrap_or(status);
-        let full = format!("✦ {}  {id}", crate::PRODUCT);
-        let badge = if width >= full.width() + status.width() + 5 + self.title.width().min(36) {
-            full
-        } else {
-            format!("✦ {id}")
-        };
         let tone = if status.starts_with("Waiting for your") || status.starts_with("Reconnecting") {
             Tone::Star
+        } else if status == "Research complete" {
+            Tone::Success
         } else {
             Tone::Accent
         };
-        if width < badge.width() + 22 {
+        let full = width
+            >= crate::PRODUCT.width()
+                + id.width()
+                + status.width()
+                + self.title.width().min(36)
+                + 11;
+        let badge_width = if full {
+            crate::PRODUCT.width() + 5 + id.width()
+        } else {
+            id.width()
+        };
+        if width < badge_width + 22 {
             return paint(tone, clip(status, width));
         }
-        let room = width - badge.width() - 3;
+        let badge = if full {
+            format!(
+                "{} {}  {}",
+                paint(Tone::Brand, "Q↗"),
+                paint(Tone::Title, crate::PRODUCT),
+                paint(Tone::Muted, id)
+            )
+        } else {
+            paint(Tone::Title, id)
+        };
+        let room = width - badge_width - 3;
         let status = clip(status, room);
         let title = if room > status.width() + 15 {
             clip(&self.title, room - status.width() - 2)
@@ -272,25 +303,27 @@ impl Workspace {
             String::new()
         };
         let gap = " ".repeat(room.saturating_sub(title.width() + status.width()));
-        format!(
-            "{}   {}{gap}{}",
-            paint(Tone::Title, badge),
-            paint(Tone::Muted, title),
-            paint(tone, status)
-        )
+        format!("{badge}   {title}{gap}{}", paint(tone, status))
     }
 
     pub(super) fn hint(&self, width: usize) -> &'static str {
         if self.focused {
-            if width >= 62 {
+            let plot = match self.tab {
+                Pane::Study => false,
+                Pane::Files => self.files.as_ref().is_some_and(Browser::plotting),
+                Pane::Results => self.results.as_ref().is_some_and(Browser::plotting),
+            };
+            if plot && width >= 62 {
+                "← → pane   PgUp PgDn jump   Home End limits   Esc message"
+            } else if width >= 62 {
                 "← → switch pane   ↑ ↓ scroll   Esc return to message"
             } else {
                 "← → pane   Esc back"
             }
         } else if self.transcript.scrolled() {
             "PgUp / PgDn scroll    End follow latest"
-        } else if width >= 98 {
-            "Tab focus   Ctrl+B sidebar   F2 study   F3 files   F4 results   PgUp history   /exit to detach"
+        } else if self.pinned && width >= 99 {
+            "Tab focus panel    Ctrl+B hide panel    PgUp history    /exit detach"
         } else if width >= 63 {
             "F2 study   F3 files   F4 results   PgUp scroll   /exit to detach"
         } else if width >= 36 {
@@ -326,7 +359,11 @@ impl Workspace {
             let split = self.pinned && width >= 100;
             let single = self.focused && !split;
             let sidebar = if split {
-                (inner / 3).clamp(32, 60)
+                if self.tab == Pane::Study {
+                    (inner / 3).clamp(32, 60)
+                } else {
+                    (inner * 2 / 5).clamp(36, 72)
+                }
             } else {
                 inner
             };

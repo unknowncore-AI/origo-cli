@@ -350,6 +350,9 @@ pub enum SessionCommand {
 
 #[derive(Args)]
 pub struct ChatArgs {
+    /// Open a file relative to the session's results directory in the terminal panel.
+    #[arg(long, conflicts_with = "inline", value_name = "FILE", value_parser = result_path)]
+    result: Option<String>,
     /// Use the terminal's own scrollback with no side pane.
     #[arg(long)]
     inline: bool,
@@ -359,6 +362,15 @@ pub struct ChatArgs {
     to: Option<String>,
     #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u64).range(100..=60_000))]
     poll_ms: u64,
+}
+
+fn result_path(path: &str) -> std::result::Result<String, String> {
+    if path.contains('\\') || path.chars().any(char::is_control)
+        || path.split('/').any(|p| matches!(p, "" | "." | ".."))
+    {
+        return Err("Use a file path relative to the results directory.".into());
+    }
+    Ok(path.into())
 }
 
 #[derive(Clone)]
@@ -1006,6 +1018,7 @@ fn join(api: ResearchApi, id: &str, data_dir: Option<&std::path::Path>) -> Resul
     chat::run(
         api,
         ChatArgs {
+            result: None,
             inline: false,
             session: id.into(),
             to: None,

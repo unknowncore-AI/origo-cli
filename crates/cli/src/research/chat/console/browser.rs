@@ -1,5 +1,5 @@
 use super::super::{display, views::SessionFiles, ResearchApi, Result, Value};
-use super::{clip, paint, Tone, View};
+use super::{clip, paint, plot::Plot, Tone, View};
 use aros_protocol::{DirectoryEntry, DirectoryListing, EntryKind};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::{sync::mpsc, thread};
@@ -17,6 +17,8 @@ struct Page {
     path: String,
     file: bool,
     position: usize,
+    raw: bool,
+    plotting: bool,
     content: Content,
 }
 
@@ -27,6 +29,7 @@ enum Content {
         view: View,
         width: usize,
         truncated: bool,
+        plot: Option<Plot>,
     },
     Notice(String),
 }
@@ -72,6 +75,11 @@ fn load(files: &SessionFiles, path: &str, file: bool) -> Result<Content> {
         view: View::default(),
         width: 0,
         truncated: chunk.truncated,
+        plot: if chunk.truncated {
+            None
+        } else {
+            Plot::parse(path, text)
+        },
     })
 }
 
@@ -81,6 +89,8 @@ impl Page {
             path,
             file,
             position: 0,
+            raw: false,
+            plotting: false,
             content: Content::Notice(String::new()),
         }
     }
@@ -102,7 +112,12 @@ impl Page {
 }
 
 impl Browser {
-    pub(super) fn new(api: ResearchApi, session: &Value, results: bool) -> Self {
+    pub(super) fn new(
+        api: ResearchApi,
+        session: &Value,
+        results: bool,
+        initial: Option<&str>,
+    ) -> Self {
         let area = if results { "deliverables" } else { "workspace" };
         let mut page = Page::new(String::new(), false);
         let files = match SessionFiles::new(api, session, area) {
@@ -119,6 +134,13 @@ impl Browser {
             pending: None,
             height: 1,
         };
+        if let Some(path) = initial.filter(|_| browser.files.is_some()) {
+            browser.parents.push(browser.page);
+            for (i, _) in path.match_indices('/') {
+                browser.parents.push(Page::new(path[..i].into(), false));
+            }
+            browser.page = Page::new(path.into(), true);
+        }
         browser.refresh();
         browser
     }
@@ -169,12 +191,30 @@ impl Browser {
             .filter(|entry| matches!(entry.kind, EntryKind::Directory | EntryKind::File))
     }
 
+    pub(super) fn plotting(&self) -> bool {
+        self.page.plotting
+    }
+
     pub(super) fn key(&mut self, key: KeyEvent) -> bool {
         if key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
         {
             return false;
+        }
+        if let Content::Text {
+            plot: Some(plot), ..
+        } = &mut self.page.content
+        {
+            if key.code == KeyCode::Char('p') {
+                if self.page.plotting || self.page.raw {
+                    self.page.raw = !self.page.raw;
+                }
+                return true;
+            }
+            if self.page.plotting && plot.navigate(key.code) {
+                return true;
+            }
         }
         let limit = self.page.limit(self.height);
         let at = self.page.position;
@@ -220,6 +260,8 @@ impl Browser {
         if width == 0 || height == 0 {
             return rows;
         }
+        let was_plotting = self.page.plotting;
+        self.page.plotting = false;
         let path = &self.page.path;
         if height >= 3 && !path.is_empty() {
             let label = if path.width() > width {
@@ -230,14 +272,30 @@ impl Browser {
             rows.push(paint(Tone::Title, clip(&label, width)));
         }
         self.height = (height - rows.len()).saturating_sub(1).max(1);
+        let mut toggle = "";
+        if let Content::Text {
+            plot: Some(plot), ..
+        } = &self.page.content
+        {
+            if plot.fits(width, self.height) {
+                self.page.plotting = !self.page.raw;
+                if self.page.plotting {
+                    rows.extend(plot.rows(width, self.height));
+                    toggle = "↑↓ point  p data  ";
+                } else {
+                    toggle = "p plot  ";
+                }
+            }
+        }
         if let Content::Text {
             chars,
             view,
             width: old,
+            plot,
             ..
         } = &mut self.page.content
         {
-            if *old != width {
+            if !self.page.plotting && *old != width {
                 let anchor = view.rows.get(self.page.position).map_or(0, |r| r.start);
                 view.layout(chars, anchor.min(chars.len()), width, self.height);
                 if *old != 0 {
@@ -245,10 +303,23 @@ impl Browser {
                 }
                 *old = width;
             }
+            if was_plotting && !self.page.plotting {
+                // Show the row under the plot cursor even if earlier lines wrapped.
+                if let Some(plot) = plot {
+                    let start = (0..chars.len())
+                        .filter(|&i| i == 0 || chars[i - 1] == '\n')
+                        .nth(plot.source_line())
+                        .unwrap_or(0);
+                    self.page.position = view.rows.partition_point(|r| r.start < start);
+                }
+            }
         }
-        self.page.position = self.page.position.min(self.page.limit(self.height));
+        if !self.page.plotting {
+            self.page.position = self.page.position.min(self.page.limit(self.height));
+        }
         let at = self.page.position;
         let counter = match &self.page.content {
+            Content::Text { .. } if self.page.plotting => String::new(),
             Content::Notice(text) => {
                 rows.push(paint(Tone::Muted, clip(text, width)));
                 String::new()
@@ -312,7 +383,11 @@ impl Browser {
             } else {
                 ""
             };
-            let keys = format!("{open}{back}{action}");
+            let keys = if self.page.plotting && width < 36 {
+                format!("p data  {back}{action}")
+            } else {
+                format!("{toggle}{open}{back}{action}")
+            };
             let footer = if counter.is_empty() || counter.width() + keys.width() + 2 > width {
                 keys
             } else {
@@ -368,6 +443,41 @@ mod tests {
                 .collect(),
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn pressing_p_shows_the_selected_sample_even_after_a_wrapped_header() {
+        let text = format!(
+            "{},power\n{}",
+            "wavelength".repeat(8),
+            (0..32)
+                .map(|n| format!("{n},{}", 32 - n))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let mut page = Page::new("scan.csv".into(), true);
+        page.content = Content::Text {
+            chars: text.chars().collect(),
+            view: View::default(),
+            width: 0,
+            truncated: false,
+            plot: Plot::parse(&page.path, &text),
+        };
+        let mut browser = Browser {
+            files: None,
+            parents: vec![],
+            page,
+            pending: None,
+            height: 1,
+        };
+        assert!(browser.rows(38, 16).last().unwrap().contains("p data"));
+        assert!(browser.key(KeyCode::Down.into()));
+        assert!(browser.key(KeyCode::Char('p').into()));
+        assert_eq!(browser.rows(38, 16)[1], "1,31");
+        assert!(browser.key(KeyCode::Char('p').into()));
+        assert!(browser.rows(38, 16).join("").contains("2/32"));
+        assert_eq!(browser.rows(24, 8)[1], "1,31");
+        assert!(browser.rows(38, 16).join("").contains("2/32"));
     }
 
     #[test]

@@ -1,27 +1,28 @@
-<h1 align="center">
-  <img src="examples/qiushi-engine-cli.svg" alt="Qiushi Engine CLI · From AI-assisted research to AI-led scientific discovery · Linux preview" width="100%">
-</h1>
+<p align="center"><strong>From AI-assisted research to AI-led scientific discovery.</strong></p>
+
+<p align="center">
+  <img src="examples/diffraction.png" alt="Qiushi Engine CLI. A double-slit study beside its interactive intensity plot. The third interference order is missing on both sides of the central peak." width="100%">
+</p>
 
 <p align="center">
   <a href="#install">Install</a> &nbsp;·&nbsp;
+  <a href="#explore-the-demo">Demo</a> &nbsp;·&nbsp;
   <a href="#start-a-study">First study</a> &nbsp;·&nbsp;
   <a href="#run-from-a-script">Automation</a> &nbsp;·&nbsp;
   <a href="#research-and-press">Research</a> &nbsp;·&nbsp;
   <a href="https://github.com/unknowncore-AI/qiushi-engine-cli/releases">Releases</a>
 </p>
 
-Our goal is to build AI that can solve some of the hardest open problems in science.
-
-**Give Qiushi Engine CLI a research objective, directly or through another agent.** Qiushi Engine pursues it autonomously. It develops hypotheses, designs and runs experiments, and uses each result to decide what to investigate next.
+**Give Qiushi Engine CLI a research objective, directly or through another agent.** It pursues the question autonomously, developing hypotheses, running experiments and using each result to decide what to investigate next.
 
 ## Install
 
 ```bash
-npm install -g https://github.com/unknowncore-AI/qiushi-engine-cli/releases/download/v0.1.0-preview.1/qiushi-engine-cli-linux-x64.tgz
+npm install -g https://github.com/unknowncore-AI/qiushi-engine-cli/releases/download/v0.1.0-preview.1/qiushi-engine-cli-linux-x64-plots.tgz
 qiushi
 ```
 
-Choose a model when prompted. The first local session sets up Python. To connect to an existing service, run `qiushi --host URL`.
+Choose a model when prompted, or run `qiushi demo` to explore the example above without an API key. The first local session sets up Python. To connect to an existing service, run `qiushi --host URL`.
 
 The Linux x86-64 package requires glibc 2.35 or later, OpenSSL 3, Bash, `curl`, `tar` and `flock`. You can also [build from source](#build-from-source).
 
@@ -32,21 +33,30 @@ The Bash installer places `qiushi` in `~/.local/bin`.
 
 ```bash
 dir=$(mktemp -d)
-curl -fsSL https://github.com/unknowncore-AI/qiushi-engine-cli/releases/download/v0.1.0-preview.1/qiushi-engine-cli-linux-x64.tgz | tar -xz -C "$dir"
+curl -fsSL https://github.com/unknowncore-AI/qiushi-engine-cli/releases/download/v0.1.0-preview.1/qiushi-engine-cli-linux-x64-plots.tgz | tar -xz -C "$dir"
 "$dir/package/install.sh"
 ```
 
 </details>
+
+## Explore the demo
+
+**Why is every third fringe missing?** Run `qiushi demo` to open the double-slit study shown above. The [optics example](examples/diffraction.py) computes 801 intensity samples using the Fraunhofer diffraction formula. The four messages are scripted.
+
+| In the plot | Action |
+| --- | --- |
+| **↑** **↓** | Read the previous or next sample |
+| **PgUp** **PgDn** | Jump by a tenth of the scan |
+| **p** | Switch between the curve and the corresponding data row |
+| **Esc** | Return to the conversation |
+
+Type `/exit` to close the temporary study. Run `qiushi` to start your own.
 
 ## Start a study
 
 Describe the question, the constraints and the result you need. Paste a full brief into the editor, use **Alt+Enter** for a new line and press **Enter** to start. To review a file before submitting, type `/goal-file goal.md`.
 
 **Can a cloak hide an object larger than ten wavelengths from every direction?** The [research brief](examples/cloaking.md) asks Qiushi Engine to discover a new physical principle and test it under realistic material constraints. A single missed scattering peak could overturn a claim of omnidirectional cloaking.
-
-![Qiushi Engine CLI showing how an angular scan can miss every peak. The research session identifies aliasing and bounds the error for a finer grid.](examples/terminal.png)
-
-*In this [angular scan](examples/angular_scan.py), a 5° shift changes the apparent peak from zero to one. The study identifies the cause and derives a grid spacing that limits the error to 0.62%. This interface example uses scripted replies and computed data.*
 
 To start directly from the shell, pass a brief or a quoted objective.
 
@@ -117,6 +127,8 @@ qiushi resume --pick
 | **Backspace** · **r** | Go up a directory or refresh the view |
 | **PgUp** · **PgDn** · **End** | Scroll the conversation or return to live updates |
 | **Ctrl+O** | Open commands without clearing the draft |
+
+To open a result directly, use `qiushi chat --session "$ID" --result diffraction.csv`. The path is relative to the study’s results directory. Both **Files** and **Results** plot complete two-column CSV and TSV files with a strictly increasing first column and a varying second column. A header supplies axis labels. Files over 64 KiB, other table layouts and small panels use the text view.
 
 The study continues after you disconnect. The study panel keeps the objective, active work, open questions and recent steps in view. At 100 columns or more it sits beside the conversation. In narrower terminals it opens over the conversation.
 
@@ -200,7 +212,7 @@ Install a current stable Rust toolchain, a C compiler, `pkg-config` and OpenSSL 
 ~/.local/bin/qiushi
 ```
 
-To try a complete session without an API key, put `qiushi` on your path and run [`python3 examples/convergence.py`](examples/convergence.py). It computes RK4 errors locally and serves scripted replies to a four-step study in a temporary directory.
+For a noninteractive example, put `qiushi` on your path and run [`python3 examples/convergence.py`](examples/convergence.py). It estimates the order of the classical Runge–Kutta method in a temporary session with scripted replies.
 
 ## Research and press
 

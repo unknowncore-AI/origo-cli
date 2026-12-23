@@ -1,5 +1,6 @@
 mod browser;
 mod menu;
+mod plot;
 mod study;
 mod transcript;
 mod workspace;
@@ -270,11 +271,16 @@ impl Console {
         api: &ResearchApi,
         session: &Value,
         resume: &str,
+        result: Option<&str>,
     ) -> Result<bool> {
         if !self.interactive || std::env::var("TERM").as_deref() == Ok("dumb") {
             return Ok(false);
         }
-        self.workspace = Some(Workspace::new(api, session, resume.to_owned()));
+        let mut workspace = Workspace::new(api, session, resume.to_owned());
+        if let Some(path) = result {
+            workspace.open_result(path);
+        }
+        self.workspace = Some(workspace);
         execute!(io::stdout(), terminal::EnterAlternateScreen)?;
         Ok(true)
     }
@@ -325,7 +331,7 @@ impl Console {
         write!(
             out,
             "\r\n  {}  {}   {}\r\n",
-            paint(Tone::Accent, "✦"),
+            paint(Tone::Accent, "Q↗"),
             paint(Tone::Title, id),
             paint(Tone::Accent, state)
         )?;

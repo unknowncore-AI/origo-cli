@@ -159,7 +159,6 @@ impl Welcome {
             return rows;
         }
         let name = paint(Tone::Title, crate::PRODUCT);
-        let preview = paint(Tone::Muted, "Preview");
         let mark = |s: &str| paint(Tone::Accent, s);
         let faint = |s: &str| paint(Tone::Muted, s);
         let banner = if self.materials.is_empty() {
@@ -167,34 +166,35 @@ impl Welcome {
         } else {
             height.saturating_sub(2)
         };
-        if banner >= 3 && width >= 44 {
+        let rim = |s: &str| paint(Tone::Brand, s);
+        if banner >= 5 && width >= 50 {
             rows.extend([
-                format!("  {}    {name}  {preview}", mark(" ▄▀▀▀▄ ")),
+                format!("  {}", rim(" ⢀⣴⣾⡿⢿⣷⣦⣄")),
+                format!("  {}    {name}", rim("⣰⣿⠋    ⠙⣿⡆ ")),
                 format!(
-                    "  {} {} {}    {}  {}",
-                    mark("▐ "),
-                    paint(Tone::Star, "✦"),
-                    mark(" ▌"),
+                    "  {}{}    {}  {}",
+                    rim("⣿⡇  "),
+                    mark("⢀⣀⣤⣴⡿⠟⠁"),
                     faint("Dir "),
-                    location(&self.directory, width - 19)
+                    location(&self.directory, width - 23)
                 ),
                 format!(
-                    "  {}    {}  {}",
-                    mark(" ▀▄▄▀╲ "),
+                    "  {}{}{}    {}  {}",
+                    rim("⠹⣿⣄ "),
+                    mark("⢀⣴⡿⠋"),
+                    rim("⣄  "),
                     faint("Host"),
-                    clip(&self.host, width - 19)
+                    clip(&self.host, width - 23)
                 ),
+                format!("  {}{}", mark(" ⢀⣴⣾⡿⠋ "), rim("⠙⠿⣦⣄")),
             ]);
         } else {
-            let star = paint(Tone::Star, "✦");
-            rows.push(if width >= crate::PRODUCT.width() + 14 {
-                format!("  {star}  {name}  {preview}")
-            } else if width >= crate::PRODUCT.width() + 3 {
-                format!("{star}  {name}")
+            rows.push(if width >= crate::PRODUCT.width() + 6 {
+                format!("  {}  {name}", mark("Q↗"))
             } else if width >= crate::PRODUCT.width() {
                 name
             } else {
-                format!("{star}  {}", paint(Tone::Title, "Qiushi"))
+                format!("{}  {}", mark("Q↗"), paint(Tone::Title, "Qiushi"))
             });
             if banner >= 2 {
                 rows.push(format!("  {}", location(&self.directory, width - 2)));

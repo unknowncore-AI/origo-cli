@@ -27,7 +27,7 @@ Research   /start [steps]  /pause  /resume  /cancel  /retry-step
 Delivery   /retry (reply)  /pending  /retry-send [id]  /discard-send <id>
 Recipients Agent1, Agent2, Agent3, Agent4, Spirit or all
 
-Panel      Tab focus   F2 study   F3 files   F4 results   Esc return\nReading    PgUp / PgDn scroll   End follow   Ctrl+B sidebar\nType / for commands. Use ↑↓ to select, Tab to complete or Esc to close.\nEnter sends. Alt+Enter adds a line.
+Panel      Tab focus   F2 study   F3 files   F4 results   Esc return\nPlots      ↑↓ point   PgUp / PgDn jump   p data or plot\nReading    PgUp / PgDn scroll   End follow   Ctrl+B sidebar\nType / for commands. Use ↑↓ to select, Tab to complete or Esc to close.\nEnter sends. Alt+Enter adds a line.
 Use // to send a leading slash. /exit or Ctrl+C detaches.";
 
 pub(super) use console::Home;
@@ -133,11 +133,15 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
         .as_ref()
         .map(|route| route.command_prefix())
         .unwrap_or_else(|| crate::command_name().into());
-    let resume = format!(
-        "{prefix} resume --session {}",
-        display::plain(&args.session)
-    );
-    let full = !args.inline && console.workspace(&api, &snapshot, &resume)?;
+    let resume = if std::env::var_os("QIUSHI_EXAMPLE_CLIENT").is_some() {
+        format!("{prefix} demo")
+    } else {
+        format!("{prefix} resume --session {}", display::plain(&args.session))
+    };
+    let full = !args.inline && console.workspace(&api, &snapshot, &resume, args.result.as_deref())?;
+    if args.result.is_some() && !full {
+        return Err("Opening a result in the side panel requires an interactive terminal.".into());
+    }
     console.status(status_line);
     cursor.panel = full;
     if !full {

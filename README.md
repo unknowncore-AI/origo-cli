@@ -1,21 +1,23 @@
 <h1 align="center">
-  <img src="examples/qiushi-engine-cli.svg" alt="Qiushi Engine CLI · Autonomous research in your terminal · Linux preview" width="100%">
+  <img src="examples/qiushi-engine-cli.svg" alt="Qiushi Engine CLI · From AI-assisted research to AI-led scientific discovery · Linux preview" width="100%">
 </h1>
 
 <p align="center">
   <a href="#install">Install</a> &nbsp;·&nbsp;
   <a href="#start-a-study">First study</a> &nbsp;·&nbsp;
   <a href="#run-from-a-script">Automation</a> &nbsp;·&nbsp;
-  <a href="https://github.com/unknowncore-AI/origo-cli/releases">Releases</a> &nbsp;·&nbsp;
-  <a href="https://unknowncore.com/en/">Oxelra</a>
+  <a href="https://github.com/unknowncore-AI/qiushi-engine-cli/releases">Releases</a> &nbsp;·&nbsp;
+  <a href="https://unknowncore.com">UnknownCore</a>
 </p>
 
-**Qiushi Engine CLI** runs a research session from a written objective. It can search the literature, run code and save results in a workspace. Close the terminal while a study runs, then return to the same conversation, calculations and files.
+**Qiushi Engine CLI** is the terminal interface to UnknownCore’s autonomous research system. We are building it for the hardest problems in science, where the next experiment depends on what the last one revealed.
+
+You set the objective and the constraints. Qiushi Engine can study the literature, derive competing predictions, run calculations and revise its approach when the results disagree. A study keeps running after you disconnect. Return to inspect the work, question a result or change the direction of the investigation.
 
 ## Install
 
 ```bash
-npm install -g https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-qiushi.tgz
+npm install -g https://github.com/unknowncore-AI/qiushi-engine-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-qiushi.tgz
 origo
 ```
 
@@ -30,7 +32,7 @@ The Bash installer places `origo` in `~/.local/bin`.
 
 ```bash
 dir=$(mktemp -d)
-curl -fsSL https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-qiushi.tgz | tar -xz -C "$dir"
+curl -fsSL https://github.com/unknowncore-AI/qiushi-engine-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-qiushi.tgz | tar -xz -C "$dir"
 "$dir/package/install.sh"
 ```
 
@@ -196,11 +198,12 @@ Install a current stable Rust toolchain, a C compiler, `pkg-config` and OpenSSL 
 
 To try a complete session without an API key, put `origo` on your path and run [`python3 examples/convergence.py`](examples/convergence.py). It computes RK4 errors locally and serves scripted replies to a four-step study in a temporary directory.
 
-## Research behind Qiushi Engine
+## Research with Qiushi Engine
 
-Qiushi Engine powers [Oxelra](https://unknowncore.com/en/). Two preprints describe how the research system works in different settings.
+**Experimental optics** · [End-to-end autonomous scientific discovery on a real optical platform](https://arxiv.org/abs/2604.27092)<br>
+After reproducing a transmission matrix experiment, Qiushi Engine proposed a bilinear optical interaction and tested it on a free-space optical bench.
 
-- **Experimental optics** · [End-to-end autonomous scientific discovery on a real optical platform](https://arxiv.org/abs/2604.27092). The system reproduced a transmission matrix experiment, then proposed and tested a bilinear optical interaction on a free-space optical bench.
-- **Discrete geometry** · [Large-Scale Autonomous Discovery of Kissing Number Constructions](https://arxiv.org/abs/2609.35051). The authors report improved lower bounds in 19 dimensions and provide [construction data and verification programs](https://github.com/Oxelra-AI/Qiushi-Engine-Kissing-Number-Research).
+**Discrete geometry** · [Large-Scale Autonomous Discovery of Kissing Number Constructions](https://arxiv.org/abs/2609.35051)<br>
+How many identical spheres can touch a central sphere of the same size? The authors report constructions that improve the lower bound in 19 dimensions, with independently checkable proofs and data.
 
-[How the engine works](https://unknowncore.com/en/results/) · [Research projects](https://unknowncore.com/en/results/applications/) · [News](https://unknowncore.com/en/news/) · [UnknownCore on GitHub](https://github.com/unknowncore-AI)
+[UnknownCore](https://unknowncore.com) · [Engine architecture](https://unknowncore.com/en/results/) · [Research projects](https://unknowncore.com/en/results/applications/) · [News](https://unknowncore.com/en/news/)

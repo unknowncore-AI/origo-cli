@@ -3,7 +3,7 @@ set -euo pipefail
 
 release=0.1.0-preview.1
 archive=origo-cli-linux-x64-qiushi.tgz
-url="https://github.com/unknowncore-AI/origo-cli/releases/download/v$release/$archive"
+url="https://github.com/unknowncore-AI/qiushi-engine-cli/releases/download/v$release/$archive"
 bundle=${BASH_SOURCE[0]:-}
 if [[ -n $bundle ]]; then bundle=$(dirname "$(readlink -f "$bundle")"); fi
 if [[ ${BASH_SOURCE[0]:-} == "$0" && ${1:-} == --update ]]; then
@@ -108,7 +108,7 @@ elif [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     if [[ ${1:-} == --update ]]; then
         mode=--npm
         if [[ $entry -ef $native ]]; then mode=download; fi
-        latest=$(curl -fsSL https://api.github.com/repos/unknowncore-AI/origo-cli/releases |
+        latest=$(curl -fsSL https://api.github.com/repos/unknowncore-AI/qiushi-engine-cli/releases |
             "$bundle/venv/bin/python" -c '
 import datetime, json, os, sys
 current, installed = sys.argv[1:]

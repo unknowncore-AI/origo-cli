@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 278" width="1200" height="278" role="img" aria-labelledby="title desc">
   <title id="title">Qiushi Engine CLI</title>
-  <desc id="desc">Autonomous research in your terminal. Linux preview.</desc>
+  <desc id="desc">From AI-assisted research to AI-led scientific discovery. Linux preview.</desc>
   <defs>
     <linearGradient id="paper" x2="1" y2=".2">
       <stop stop-color="#f8faff"/>
@@ -19,7 +19,7 @@
       <text x="102" y="80" font-family="ui-monospace, monospace" font-size="18" letter-spacing="3" font-weight="bold">LINUX PREVIEW</text>
     </g>
     <text x="56" y="166" fill="#101927" font-size="78" font-weight="700" letter-spacing="-3.6">Qiushi Engine <tspan fill="#255adc">CLI</tspan></text>
-    <text x="60" y="220" fill="#44536b" font-size="30" letter-spacing="-.5">Autonomous research in your terminal</text>
+    <text x="60" y="220" fill="#44536b" font-size="27" letter-spacing="-.45">From AI-assisted research to AI-led scientific discovery</text>
   </g>
   <g transform="translate(970 139)" fill="none">
     <g stroke="#b8cbef" stroke-width="1" stroke-dasharray="3 5">

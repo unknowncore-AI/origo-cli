@@ -3,9 +3,9 @@ name = "origo-cli"
 version = "0.1.0-preview.1"
 edition = "2021"
 publish = false
-description = "Qiushi Engine CLI runs autonomous research sessions from a Linux terminal."
-homepage = "https://unknowncore.com/en/"
-repository = "https://github.com/unknowncore-AI/origo-cli"
+description = "Qiushi Engine CLI brings long-horizon autonomous scientific research to the terminal."
+homepage = "https://unknowncore.com"
+repository = "https://github.com/unknowncore-AI/qiushi-engine-cli"
 
 [[bin]]
 name = "origo"

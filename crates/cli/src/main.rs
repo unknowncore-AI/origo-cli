@@ -43,7 +43,7 @@ Return to work
   origo update                   Update the local installation
   origo --help                   Show all commands and options"#,
     long_about = env!("CARGO_PKG_DESCRIPTION"),
-    after_help = concat!("Oxelra  ·  ", env!("CARGO_PKG_HOMEPAGE")),
+    after_help = concat!("UnknownCore  ·  ", env!("CARGO_PKG_HOMEPAGE")),
     override_usage = "origo [OPTIONS] [GOAL]\n       origo [OPTIONS] <COMMAND>",
     version
 )]

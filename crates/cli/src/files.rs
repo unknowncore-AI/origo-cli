@@ -92,7 +92,7 @@ pub enum FilesCommand {
         #[arg(long, default_value_t = 1000)]
         max_entries: usize,
     },
-    /// Read one byte range (64 KiB by default). For the full file use origo files download PATH -
+    /// Read one byte range (64 KiB by default). Use the files download subcommand for the full file.
     Read {
         path: String,
         #[arg(long, default_value_t = 0)]
@@ -175,7 +175,7 @@ pub fn run_scoped(
     };
     let command_prefix = route
         .map(|route| route.command_prefix())
-        .unwrap_or_else(|| "origo".into());
+        .unwrap_or_else(|| crate::command_name().into());
     match command {
         FilesCommand::Find {
             query,

@@ -1,14 +1,13 @@
 {
-  "name": "@unknowncore-ai/origo-cli",
+  "name": "@unknowncore-ai/qiushi-engine-cli",
   "version": "0.1.0-preview.1",
-  "description": "Qiushi Engine CLI brings long-horizon autonomous scientific research to the terminal.",
-  "homepage": "https://unknowncore.com",
+  "description": "Start an autonomous study with a research objective or return to an existing session.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/unknowncore-AI/qiushi-engine-cli.git"
   },
   "bin": {
-    "origo": "tools/origo"
+    "qiushi": "tools/qiushi"
   },
   "files": [
     "bin",
@@ -17,7 +16,7 @@
     "tokenizer-cache",
     "notices",
     "install.sh",
-    "tools/origo"
+    "tools/qiushi"
   ],
   "os": [
     "linux"

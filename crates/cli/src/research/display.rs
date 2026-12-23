@@ -460,8 +460,8 @@ fn prompt(item: &Value) -> String {
     let reference = question_ref(item);
     let scope = if item["active_number"].is_u64() { " --session <session>" } else { "" };
     format!(
-        "{} asks{}: {}\n/answer {reference} <text> · origo session answer {reference} <text>{scope}",
-        actor(field(item, "actor")), suffix, decision_prompt(item)
+        "{} asks{}: {}\n/answer {reference} <text> · {} session answer {reference} <text>{scope}",
+        actor(field(item, "actor")), suffix, decision_prompt(item), crate::command_name()
     )
 }
 
@@ -722,7 +722,7 @@ pub(super) fn sessions(sessions: &Value) -> String {
         })
         .collect::<Vec<_>>();
     if items.is_empty() {
-        "No sessions yet. Run `origo` to start research.".into()
+        format!("No sessions yet. Run `{}` to start research.", crate::command_name())
     } else {
         let mut text = items.join("\n");
         if let Some(cursor) = sessions["next_cursor"].as_str() {
@@ -848,7 +848,7 @@ mod status_tests {
         assert!(prompt.contains("(optional)"));
         assert_eq!(prompt.matches("Preferred interval?").count(), 1);
         assert!(prompt.contains("1 s · 2 s"));
-        assert!(prompt.contains("origo session answer sampling"));
+        assert!(prompt.contains("qiushi session answer sampling"));
         session["decisions"][0]["status"] = json!("resolved");
         assert!(decisions(&session).is_empty());
     }
@@ -871,8 +871,8 @@ mod status_tests {
         assert!(text.contains("1. Language?\nEnglish · French"));
         assert!(text.contains("2. Figures? (select any)\nTrend (recommended) — By year · Map"));
         assert!(text.contains("3. Notes?"));
-        assert!(text.contains("origo session answer d1"));
-        assert_eq!(text.matches("origo session answer").count(), 1);
+        assert!(text.contains("qiushi session answer d1"));
+        assert_eq!(text.matches("qiushi session answer").count(), 1);
         assert!(!text.contains("Earlier question"));
         assert!(!text.contains("plot_1"));
     }

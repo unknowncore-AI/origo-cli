@@ -84,21 +84,21 @@ def study(directory, port):
     env = {k: v for k, v in os.environ.items() if not k.startswith("ORIGO_")}
     env["ORIGO_DATA_DIR"] = directory
 
-    def origo(*args, **kwargs):
-        return subprocess.check_output(["origo", *args], env=env, text=True, **kwargs)
+    def qiushi(*args, **kwargs):
+        return subprocess.check_output(["qiushi", *args], env=env, text=True, **kwargs)
 
     try:
-        origo("models", "connect", "custom", "--connection", "local", "--model", "rk4",
+        qiushi("models", "connect", "custom", "--connection", "local", "--model", "rk4",
               "--base-url", f"http://127.0.0.1:{port}/v1", "--key-stdin", input="local\n")
-        result = json.loads(origo("run", GOAL, "--max-steps", "4", "--wait", "--json"))
-        session = json.loads(origo("session", "show", result["id"], "--json"))
+        result = json.loads(qiushi("run", GOAL, "--max-steps", "4", "--wait", "--json"))
+        session = json.loads(qiushi("session", "show", result["id"], "--json"))
         if len(session["steps"]) != 4 or steps[-1] not in json.dumps(session):
             raise RuntimeError("The four steps did not deliver the numerical result.")
-        print(origo("sessions").strip())
-        print(origo("status").strip())
+        print(qiushi("sessions").strip())
+        print(qiushi("status").strip())
         print(*steps, sep="\n")
     finally:
-        origo("service", "down")
+        qiushi("service", "down")
 
 
 if __name__ == "__main__":

@@ -24,4 +24,4 @@ Follow the strongest remaining explanation when a result fails. Keep the distinc
 
 Use the supplied LaTeX template when available. Write a PRL-format manuscript and supplemental material once the central claim is supported. Include the derivation, numerical methods, comparison cases and the inputs and scripts needed to regenerate every figure.
 
-Prepare a self-contained illustrated technical report of at least 35 pages for researchers who need to reproduce the work. If the proposed mechanism fails, document the limiting result, the calculation that establishes it and the most promising remaining direction. Reserve a claim of omnidirectional cloaking for the regime actually demonstrated.
+Prepare a self-contained illustrated technical report of at least 35 pages. Explain the physical mechanism, the strongest evidence for it and the conditions under which it breaks down. If the proposed mechanism fails, document the limiting result, the calculation that establishes it and the most promising remaining direction. Reserve a claim of omnidirectional cloaking for the regime actually demonstrated.

@@ -24,27 +24,36 @@ mod universe;
 
 const PRODUCT: &str = "Qiushi Engine CLI";
 
+// Keep copyable commands usable for installations that still have only the original launcher.
+fn command_name() -> &'static str {
+    let executable = std::env::args_os().next();
+    match executable.as_deref().and_then(|s| std::path::Path::new(s).file_name()) {
+        Some(name) if name == "origo" => "origo",
+        _ => "qiushi",
+    }
+}
+
 #[derive(Parser)]
 #[command(
-    name = "origo",
+    name = "qiushi",
+    bin_name = command_name(),
     display_name = PRODUCT,
-    about = r#"Start a study
-  origo                          Enter a research objective
-  origo "goal"                   Start with a quoted objective
-  origo --goal-file goal.md      Use a complete research brief
-  origo run - --jsonl < goal.md  Stream events to a script
+    about = format!(r#"Start a study
+  {cmd}                          Enter a research objective
+  {cmd} "goal"                   Start with a quoted objective
+  {cmd} --goal-file goal.md      Use a complete research brief
+  {cmd} run - --jsonl < goal.md  Stream events to a script
 
 Return to work
-  origo status                   See progress and results
-  origo sessions                 List recent studies
-  origo resume                   Open the latest study
-  origo resume --pick            Search and open a study
+  {cmd} status                   See progress and results
+  {cmd} sessions                 List recent studies
+  {cmd} resume                   Open the latest study
+  {cmd} resume --pick            Search and open a study
 
-  origo update                   Update the local installation
-  origo --help                   Show all commands and options"#,
+  {cmd} update                   Update the local installation
+  {cmd} --help                   Show all commands and options"#, cmd = command_name()),
     long_about = env!("CARGO_PKG_DESCRIPTION"),
-    after_help = concat!("UnknownCore  ·  ", env!("CARGO_PKG_HOMEPAGE")),
-    override_usage = "origo [OPTIONS] [GOAL]\n       origo [OPTIONS] <COMMAND>",
+    override_usage = format!("{cmd} [OPTIONS] [GOAL]\n       {cmd} [OPTIONS] <COMMAND>", cmd = command_name()),
     version
 )]
 struct Args {
@@ -288,7 +297,7 @@ fn update() -> Result<(), Box<dyn Error>> {
     let executable = std::env::current_exe()?;
     let installer = executable.ancestors().nth(2).map(|root| root.join("install.sh"))
         .filter(|path| path.is_file())
-        .ok_or("Run origo update from an installed copy. To rebuild from source, run ./install.sh --from-source.")?;
+        .ok_or("Run the update command from an installed copy. To rebuild from source, run ./install.sh --from-source.")?;
     let status = std::process::Command::new("bash")
         .arg(installer)
         .arg("--update")

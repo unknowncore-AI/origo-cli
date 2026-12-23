@@ -2,7 +2,7 @@
 set -euo pipefail
 
 release=0.1.0-preview.1
-archive=origo-cli-linux-x64-qiushi.tgz
+archive=qiushi-engine-cli-linux-x64.tgz
 url="https://github.com/unknowncore-AI/qiushi-engine-cli/releases/download/v$release/$archive"
 bundle=${BASH_SOURCE[0]:-}
 if [[ -n $bundle ]]; then bundle=$(dirname "$(readlink -f "$bundle")"); fi
@@ -13,7 +13,7 @@ else
 fi
 [[ $prefix = /* ]] || prefix="$PWD/$prefix"
 root="$prefix/share/origo-cli"
-entry="$prefix/bin/origo"
+entry="$prefix/bin/qiushi"
 native="$root/bin/origo"
 
 install_origo() (
@@ -39,7 +39,7 @@ install_origo() (
     if [[ -d $root ]]; then
         [[ -f $native ]] || { echo "Installation directory in use: $root" >&2; exit 1; }
         exec 9>>"$root/.use.lock"
-        flock -n 9 || { echo 'Qiushi Engine CLI is running. Finish active work and run origo service down before updating.' >&2; exit 1; }
+        flock -n 9 || { echo 'Qiushi Engine CLI is running. Finish active work and run qiushi service down before updating.' >&2; exit 1; }
     fi
 
     case "$mode" in
@@ -107,14 +107,14 @@ if [[ -z ${BASH_SOURCE[0]:-} ]]; then
 elif [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     if [[ ${1:-} == --update ]]; then
         mode=--npm
-        if [[ $entry -ef $native ]]; then mode=download; fi
+        if [[ $entry -ef $native || $prefix/bin/origo -ef $native ]]; then mode=download; fi
         latest=$(curl -fsSL https://api.github.com/repos/unknowncore-AI/qiushi-engine-cli/releases |
             "$bundle/venv/bin/python" -c '
 import datetime, json, os, sys
 current, installed = sys.argv[1:]
 for release in json.load(sys.stdin):
     packages = [a for a in release["assets"] if a["state"] == "uploaded"
-                and a["name"].startswith("origo-cli-linux-x64") and a["name"].endswith(".tgz")]
+                and a["name"].startswith("qiushi-engine-cli-linux-x64") and a["name"].endswith(".tgz")]
     if packages:
         package = max(packages, key=lambda a: a["created_at"])
         published = datetime.datetime.fromisoformat(package["created_at"]).timestamp()

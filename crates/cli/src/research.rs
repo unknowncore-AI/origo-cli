@@ -57,7 +57,7 @@ const SESSION_TOKEN_HELP: &str = "Set the total token budget across runs in the 
 pub struct Goal {
     #[command(flatten)]
     input: GoalInput,
-    /// Saved account from origo models connect.
+    /// Saved model connection.
     #[arg(long, conflicts_with = "model_file")]
     connection: Option<String>,
     /// Select a model from the saved account without changing its default.
@@ -781,7 +781,7 @@ fn choose_connection(
         let connection = connections
             .into_iter()
             .find(|connection| connection.connection_id == id)
-            .ok_or_else(|| format!("Unknown model connection {id:?}; use `origo models list`."))?;
+            .ok_or_else(|| format!("Unknown model connection {id:?}. Run `{} models list`.", crate::command_name()))?;
         if !connection.configured {
             return Err(
                 format!("Model connection {id:?} needs credentials in the host settings.").into(),
@@ -794,7 +794,7 @@ fn choose_connection(
         .filter(|connection| connection.configured)
         .collect();
     match available.len() {
-        0 => Err("Connect a model with `origo models connect PROVIDER`.".into()),
+        0 => Err(format!("Connect a model with `{} models connect PROVIDER`.", crate::command_name()).into()),
         1 => Ok(available.remove(0)),
         _ if interactive => {
             eprintln!("Choose a model connection:");
@@ -995,7 +995,7 @@ pub fn resume(
     }
     let id = api
         .select_session(session)?
-        .ok_or("No sessions to resume. Run origo to start one.")?;
+        .ok_or_else(|| format!("No sessions to resume. Run {} to start one.", crate::command_name()))?;
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return print(&api.session(&id)?, false, display::session);
     }
@@ -1025,7 +1025,7 @@ pub fn status(
     let api = ResearchApi::scoped(client, base, route);
     let Some(id) = api.select_session(session)? else {
         return print(&Value::Null, json, |_| {
-            "No active sessions. Run origo to start one.".into()
+            format!("No active sessions. Run {} to start one.", crate::command_name())
         });
     };
     let session = api.workspace(&id)?;

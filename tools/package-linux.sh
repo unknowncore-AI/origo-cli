@@ -16,7 +16,7 @@ native="${CARGO_TARGET_DIR:-target}/release"
 install -m 755 "$native"/{origo,aros-host,aros-execution-supervisor,aros-universe} "$package/bin/"
 cp README.md install.sh package.json "$package/"
 cp -R examples "$package/"
-cp tools/origo "$package/tools/"
+cp tools/qiushi "$package/tools/"
 cp universe/vendor/hayagriva/{LICENSE-APACHE,LICENSE-MIT,NOTICE} "$package/notices/hayagriva/"
 "$python" -m pip wheel --disable-pip-version-check --quiet --no-deps --wheel-dir "$package/wheels" \
     ./contracts/generated/python ./extensions ./research

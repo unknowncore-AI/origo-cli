@@ -78,7 +78,8 @@ impl SharedProjectRoute {
     }
     pub fn command_prefix(&self) -> String {
         let mut prefix = format!(
-            "origo --project-owner={} --shared-project={}",
+            "{} --project-owner={} --shared-project={}",
+            crate::command_name(),
             shell_arg(&self.owner),
             shell_arg(&self.project)
         );

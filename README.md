@@ -6,33 +6,33 @@
   <a href="#install">Install</a> &nbsp;·&nbsp;
   <a href="#start-a-study">First study</a> &nbsp;·&nbsp;
   <a href="#run-from-a-script">Automation</a> &nbsp;·&nbsp;
-  <a href="https://github.com/unknowncore-AI/qiushi-engine-cli/releases">Releases</a> &nbsp;·&nbsp;
-  <a href="https://unknowncore.com">UnknownCore</a>
+  <a href="#research-and-press">Research</a> &nbsp;·&nbsp;
+  <a href="https://github.com/unknowncore-AI/qiushi-engine-cli/releases">Releases</a>
 </p>
 
-**Qiushi Engine CLI** is the terminal interface to UnknownCore’s autonomous research system. We are building it for the hardest problems in science, where the next experiment depends on what the last one revealed.
+Our goal is to build AI that can solve some of the hardest open problems in science.
 
-You set the objective and the constraints. Qiushi Engine can study the literature, derive competing predictions, run calculations and revise its approach when the results disagree. A study keeps running after you disconnect. Return to inspect the work, question a result or change the direction of the investigation.
+**Give Qiushi Engine CLI a research objective, directly or through another agent.** Qiushi Engine pursues it autonomously. It develops hypotheses, designs and runs experiments, and uses each result to decide what to investigate next.
 
 ## Install
 
 ```bash
-npm install -g https://github.com/unknowncore-AI/qiushi-engine-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-qiushi.tgz
-origo
+npm install -g https://github.com/unknowncore-AI/qiushi-engine-cli/releases/download/v0.1.0-preview.1/qiushi-engine-cli-linux-x64.tgz
+qiushi
 ```
 
-The command is `origo`. Choose a model when prompted. The first local session sets up Python. To connect to an existing service, run `origo --host URL`.
+Choose a model when prompted. The first local session sets up Python. To connect to an existing service, run `qiushi --host URL`.
 
 The Linux x86-64 package requires glibc 2.35 or later, OpenSSL 3, Bash, `curl`, `tar` and `flock`. You can also [build from source](#build-from-source).
 
 <details>
 <summary>Install without Node.js</summary>
 
-The Bash installer places `origo` in `~/.local/bin`.
+The Bash installer places `qiushi` in `~/.local/bin`.
 
 ```bash
 dir=$(mktemp -d)
-curl -fsSL https://github.com/unknowncore-AI/qiushi-engine-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-qiushi.tgz | tar -xz -C "$dir"
+curl -fsSL https://github.com/unknowncore-AI/qiushi-engine-cli/releases/download/v0.1.0-preview.1/qiushi-engine-cli-linux-x64.tgz | tar -xz -C "$dir"
 "$dir/package/install.sh"
 ```
 
@@ -42,30 +42,30 @@ curl -fsSL https://github.com/unknowncore-AI/qiushi-engine-cli/releases/download
 
 Describe the question, the constraints and the result you need. Paste a full brief into the editor, use **Alt+Enter** for a new line and press **Enter** to start. To review a file before submitting, type `/goal-file goal.md`.
 
-The [optical cloaking brief](examples/cloaking.md) asks for a mechanism that works from every direction for objects larger than ten wavelengths. A central difficulty is detecting narrow scattering peaks between sampled angles.
+**Can a cloak hide an object larger than ten wavelengths from every direction?** The [research brief](examples/cloaking.md) asks Qiushi Engine to discover a new physical principle and test it under realistic material constraints. A single missed scattering peak could overturn a claim of omnidirectional cloaking.
 
-![A study of angular sampling with the conversation on the left, a computed table in Results on the right and a follow-up question in the editor](examples/terminal.png)
+![Qiushi Engine CLI showing how an angular scan can miss every peak. The research session identifies aliasing and bounds the error for a finer grid.](examples/terminal.png)
 
-*Press F4 to inspect results while drafting a follow-up. In this example, shifting a 10° grid by 5° changes the sampled peak from zero to one. The conversation uses scripted replies. [Reproduce the calculation](examples/angular_scan.py).*
+*In this [angular scan](examples/angular_scan.py), a 5° shift changes the apparent peak from zero to one. The study identifies the cause and derives a grid spacing that limits the error to 0.62%. This interface example uses scripted replies and computed data.*
 
 To start directly from the shell, pass a brief or a quoted objective.
 
 ```bash
-origo --goal-file goal.md
+qiushi --goal-file goal.md
 ```
 
 ```bash
-origo "Derive a bound on broadband cloaking for a passive shell and identify a geometry that approaches it."
+qiushi "Derive a bound on broadband cloaking for a passive shell and identify a geometry that approaches it."
 ```
 
-Type `/` for commands, use ↑ and ↓ to choose, **Tab** to complete and **Esc** to return to the draft. From the shell, `origo -h` gives a short guide and `origo --help` lists every command.
+Type `/` for commands, use ↑ and ↓ to choose, **Tab** to complete and **Esc** to return to the draft. From the shell, `qiushi -h` gives a short guide and `qiushi --help` lists every command.
 
 ### Use existing research material
 
 Keep shared datasets and code in place. Reference each location the service can read, or copy local files into the session.
 
 ```bash
-origo --goal-file goal.md \
+qiushi --goal-file goal.md \
   --reference workspace:///Knowledge/materials/optics \
   --reference /srv/optics/measurements \
   --briefing ./templates
@@ -73,7 +73,7 @@ origo --goal-file goal.md \
 
 | Material | How to include it |
 | --- | --- |
-| Shared directories and prior sessions | Pass a `workspace:///` URI to `--reference`. Run `origo capabilities` to list shared directories. |
+| Shared directories and prior sessions | Pass a `workspace:///` URI to `--reference`. Run `qiushi capabilities` to list shared directories. |
 | Server path, URL or connected service | Use `--reference` to attach the location to the opening message. Older services include it in the goal. |
 | Knowledge and Universe | Use `--sources-file` for selected objects at their exact versions, including excerpt locations when available. |
 | Files on this computer | Use `--briefing PATH` to copy a file or a directory’s contents before the study starts. The saved goal links to the copies. |
@@ -84,12 +84,12 @@ With `--host`, a path in a reference belongs to the execution machine. A referen
 <summary>Combine source selections, folders and working instructions</summary>
 
 ```bash
-origo knowledge query "scattering cancellation" --json > sources.json
-origo run --goal-file goal.md --instructions-file methods.md \
+qiushi knowledge query "scattering cancellation" --json > sources.json
+qiushi run --goal-file goal.md --instructions-file methods.md \
   --sources-file sources.json --briefing ./templates
 ```
 
-Only the selected results are attached. Selections can also come from `origo universe find` or an array of `{ref, scope}` records. Repeat `--sources-file` to combine selections. Use `--sources-file -` to read from a pipe when the goal comes from a file or argument.
+Only the selected results are attached. Selections can also come from `qiushi universe find` or an array of `{ref, scope}` records. Repeat `--sources-file` to combine selections. Use `--sources-file -` to read from a pipe when the goal comes from a file or argument.
 
 Repeat `--briefing` to copy files from several locations. Directories contribute their contents, preserving subdirectories. Each destination must be unique.
 
@@ -98,13 +98,13 @@ Repeat `--briefing` to copy files from several locations. Directories contribute
 ## Return to a study
 
 ```bash
-origo status
-origo sessions
-origo resume
-origo resume --pick
+qiushi status
+qiushi sessions
+qiushi resume
+qiushi resume --pick
 ```
 
-`status` and `resume` use the newest unarchived session. To find an earlier study, press **Ctrl+R** on the welcome screen or run `origo resume --pick`. Search by title, objective or ID, then press **Enter**. **Tab** loads older sessions. For a known ID, use `origo resume --session ID`.
+`status` and `resume` use the newest unarchived session. To find an earlier study, press **Ctrl+R** on the welcome screen or run `qiushi resume --pick`. Search by title, objective or ID, then press **Enter**. **Tab** loads older sessions. For a known ID, use `qiushi resume --session ID`.
 
 `/exit` detaches from the session. Use `/pause` and `/resume` to control the research itself. Reconnecting to a paused study leaves it paused.
 
@@ -118,7 +118,7 @@ origo resume --pick
 | **PgUp** · **PgDn** · **End** | Scroll the conversation or return to live updates |
 | **Ctrl+O** | Open commands without clearing the draft |
 
-The study panel keeps the objective, active work, open questions and recent steps in view. At 100 columns or more it sits beside the conversation. In narrower terminals it opens over the conversation.
+The study continues after you disconnect. The study panel keeps the objective, active work, open questions and recent steps in view. At 100 columns or more it sits beside the conversation. In narrower terminals it opens over the conversation.
 
 <details>
 <summary>Inspect progress and answer questions</summary>
@@ -133,18 +133,20 @@ The study panel keeps the objective, active work, open questions and recent step
 
 Questions keep their numbers within a session. When a single question is open, type `/answer` and press **Tab** to fill in its number. A required decision pauses the study until you reply. Optional questions leave it running.
 
-Reply from another terminal with `origo session answer 2 "use milliseconds" --session "$ID"`. Full question IDs from earlier versions still work.
+Reply from another terminal with `qiushi session answer 2 "use milliseconds" --session "$ID"`. Full question IDs from earlier versions still work.
 
-**Ctrl+P** and **Ctrl+N** recall earlier inputs. Start a message with `//` to send a literal leading slash. For terminal scrollback, use `origo chat --session ID --inline`.
+**Ctrl+P** and **Ctrl+N** recall earlier inputs. Start a message with `//` to send a literal leading slash. For terminal scrollback, use `qiushi chat --session ID --inline`.
 
 </details>
 
 ## Run from a script
 
+An agent can submit a research objective on standard input and follow the study as a stream of JSON events.
+
 For an OpenAI-compatible endpoint, set `BASE_URL`, `MODEL` and `MODEL_API_KEY` in your environment. Save the connection once.
 
 ```bash
-origo models connect custom --connection lab \
+qiushi models connect custom --connection lab \
   --base-url "$BASE_URL" --model "$MODEL" --key-env MODEL_API_KEY
 ```
 
@@ -152,14 +154,14 @@ If you have several connections, add `--connection lab`. Choose one command per 
 
 | Output | Command |
 | --- | --- |
-| Live event stream | `origo run - --jsonl < goal.md` |
-| Closing text | `origo --goal-file goal.md --print > conclusion.md` |
-| Outcome, last step, budget, answer and results directory | `origo run --goal-file goal.md --wait --json` |
+| Live event stream | `qiushi run - --jsonl < goal.md` |
+| Closing text | `qiushi --goal-file goal.md --print > conclusion.md` |
+| Outcome, last step, budget, answer and results directory | `qiushi run --goal-file goal.md --wait --json` |
 
 `--jsonl` writes a session record with its `id`, one record per event and a final result. Save the last processed `event.seq`. After a disconnect, continue from that point without starting a second study.
 
 ```bash
-origo session wait "$ID" --jsonl --after "$SEQ"
+qiushi session wait "$ID" --jsonl --after "$SEQ"
 ```
 
 <details>
@@ -167,9 +169,9 @@ origo session wait "$ID" --jsonl --after "$SEQ"
 
 The CLI prints a continuation command if the connection drops. When there are no newer events, the result record still describes the current state.
 
-`--print` and `--wait --json` follow scheduled report writing through completion. The JSON summary separates required `pending_decisions` from optional `open_inquiries`. Use `origo status "$ID" --json` to see why a study paused and `origo session budget "$ID" --max-steps N` to change its step limit.
+`--print` and `--wait --json` follow scheduled report writing through completion. The JSON summary separates required `pending_decisions` from optional `open_inquiries`. Use `qiushi status "$ID" --json` to see why a study paused and `qiushi session budget "$ID" --max-steps N` to change its step limit.
 
-`--max-total-tokens` counts usage across runs in the same budget group. If earlier runs used 80,000 tokens, `origo session budget "$ID" --max-total-tokens 100000` leaves 20,000. A first request can exceed this balance when there is no prior usage data. Further requests then wait. The token budget cannot enforce a hard spending cap.
+`--max-total-tokens` counts usage across runs in the same budget group. If earlier runs used 80,000 tokens, `qiushi session budget "$ID" --max-total-tokens 100000` leaves 20,000. A first request can exceed this balance when there is no prior usage data. Further requests then wait. The token budget cannot enforce a hard spending cap.
 
 For a shared project, pass `--project-owner OWNER --shared-project PROJECT --model-file model.json`. The model configuration belongs to the project owner.
 
@@ -179,13 +181,15 @@ For a shared project, pass `--project-owner OWNER --shared-project PROJECT --mod
 
 The Rust CLI starts a local service on demand. The Rust host handles model calls and code execution. A Python worker coordinates research steps and manages context. Universe indexes research material and formats citations.
 
-Run `origo service status` to locate your workspace. Sessions and settings live in `$XDG_STATE_HOME/origo-cli`, defaulting to `~/.local/state/origo-cli`. Set `ORIGO_DATA_DIR` to use a different directory.
+Run `qiushi service status` to locate your workspace. Sessions and settings live in `$XDG_STATE_HOME/origo-cli`, defaulting to `~/.local/state/origo-cli`. Set `ORIGO_DATA_DIR` to use a different directory.
 
 ### Update
 
-Run `origo update` to check for published Linux packages, including updates within this preview. If the service is running, let active work finish and run `origo service down` before installing. Sessions and model connections stay in the data directory.
+Run `qiushi update` to check for published Linux packages, including updates within this preview. If the service is running, let active work finish and run `qiushi service down` before installing. Sessions and model connections stay in the data directory.
 
-For a custom installation, run `PREFIX=/path/to/prefix origo update` with the original prefix. If an early build has no updater or `origo session answer --help` lacks `--session`, repeat the [install command](#install) using the same method and prefix.
+If you installed an earlier preview, repeat the [install command](#install) to add `qiushi`. Existing installations keep the `origo` command. Both commands use the same workspace.
+
+For a custom installation, use the same prefix as before, for example `PREFIX=/path/to/prefix qiushi update`.
 
 ### Build from source
 
@@ -193,17 +197,22 @@ Install a current stable Rust toolchain, a C compiler, `pkg-config` and OpenSSL 
 
 ```bash
 ./install.sh --from-source
-~/.local/bin/origo
+~/.local/bin/qiushi
 ```
 
-To try a complete session without an API key, put `origo` on your path and run [`python3 examples/convergence.py`](examples/convergence.py). It computes RK4 errors locally and serves scripted replies to a four-step study in a temporary directory.
+To try a complete session without an API key, put `qiushi` on your path and run [`python3 examples/convergence.py`](examples/convergence.py). It computes RK4 errors locally and serves scripted replies to a four-step study in a temporary directory.
 
-## Research with Qiushi Engine
+## Research and press
+
+### Preprints
 
 **Experimental optics** · [End-to-end autonomous scientific discovery on a real optical platform](https://arxiv.org/abs/2604.27092)<br>
-After reproducing a transmission matrix experiment, Qiushi Engine proposed a bilinear optical interaction and tested it on a free-space optical bench.
+Qiushi Engine proposed a bilinear optical interaction and tested it on a free-space optical bench. The study follows the system from an open question to a physical measurement.
 
 **Discrete geometry** · [Large-Scale Autonomous Discovery of Kissing Number Constructions](https://arxiv.org/abs/2609.35051)<br>
-How many identical spheres can touch a central sphere of the same size? The authors report constructions that improve the lower bound in 19 dimensions, with independently checkable proofs and data.
+How many identical spheres can touch a central sphere of the same size? Qiushi Engine found new sphere arrangements that raised the known lower bounds in 19 different dimensions, ranging from 25 to 55.
 
-[UnknownCore](https://unknowncore.com) · [Engine architecture](https://unknowncore.com/en/results/) · [Research projects](https://unknowncore.com/en/results/applications/) · [News](https://unknowncore.com/en/news/)
+### In the press
+
+- [South China Morning Post](https://www.scmp.com/news/china/science/article/3361370/chinese-ai-agent-outperforms-anthropics-claude-code-autonomous-research) · What ResearchClawBench measures in autonomous research · 21 July 2026
+- [People’s Daily](https://www.peopleapp.com/column/30052672791-500007600599) · How Qiushi Engine pursued an open question on an optical bench · 16 July 2026

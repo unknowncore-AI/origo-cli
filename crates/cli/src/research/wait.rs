@@ -235,7 +235,7 @@ fn command_prefix(api: &ResearchApi) -> String {
         .shared
         .as_ref()
         .map(|route| route.command_prefix())
-        .unwrap_or_else(|| "origo".into());
+        .unwrap_or_else(|| crate::command_name().into());
     // Session IDs are local to a host. Keep the service path, without URL credentials.
     let host = format!(
         "{}{}",
@@ -529,7 +529,7 @@ mod tests {
                 area: None,
             }),
         );
-        let prefix = "origo --project-owner=alice --shared-project='group one' --host https://example.test/lab";
+        let prefix = "qiushi --project-owner=alice --shared-project='group one' --host https://example.test/lab";
         let retry = start_recovery(&api, "case-42", "trial 1", "trial 1:start", true);
         assert_eq!(
             retry,
@@ -561,7 +561,7 @@ mod tests {
         );
         assert_eq!(
             command_prefix(&api),
-            "origo --project-owner=alice --shared-project=lab --host https://example.test:8800/team"
+            "qiushi --project-owner=alice --shared-project=lab --host https://example.test:8800/team"
         );
     }
 }

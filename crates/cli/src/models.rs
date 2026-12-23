@@ -181,9 +181,10 @@ fn connect(client: &Client, base: &reqwest::Url, args: ConnectArgs, show_next: b
         Some(id) => id,
         None if interactive => input::provider(&profiles)?,
         None => {
-            return Err(
-                "Specify a provider ID; `origo models providers` lists available providers.".into(),
-            )
+            return Err(format!(
+                "Choose a provider ID from `{} models providers`.",
+                crate::command_name()
+            ).into())
         }
     };
     let profile = profiles.profiles.iter().find(|p| p.id == provider);
@@ -341,7 +342,8 @@ fn connect(client: &Client, base: &reqwest::Url, args: ConnectArgs, show_next: b
         return Ok(());
     }
     println!(
-        "origo run --goal-file goal.md --connection {}",
+        "{} run --goal-file goal.md --connection {}",
+        crate::command_name(),
         if connection.model.model.is_empty() {
             format!("{} --model MODEL_ID", connection.connection_id)
         } else {

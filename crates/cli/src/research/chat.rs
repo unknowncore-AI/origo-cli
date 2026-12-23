@@ -132,7 +132,7 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
         .shared
         .as_ref()
         .map(|route| route.command_prefix())
-        .unwrap_or_else(|| "origo".into());
+        .unwrap_or_else(|| crate::command_name().into());
     let resume = format!(
         "{prefix} resume --session {}",
         display::plain(&args.session)

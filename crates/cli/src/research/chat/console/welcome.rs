@@ -168,16 +168,8 @@ impl Welcome {
             height.saturating_sub(2)
         };
         if banner >= 3 && width >= 44 {
-            let emblem = " ▄▀▀▀▄ ";
-            let title = format!("  {}    {name}  {preview}", mark(emblem));
-            let site = env!("CARGO_PKG_HOMEPAGE");
-            let used = 2 + emblem.width() + 4 + crate::PRODUCT.width() + 2 + "Preview".width();
             rows.extend([
-                if width >= used + 5 + site.width() {
-                    format!("{title}     {}", faint(site))
-                } else {
-                    title
-                },
+                format!("  {}    {name}  {preview}", mark(" ▄▀▀▀▄ ")),
                 format!(
                     "  {} {} {}    {}  {}",
                     mark("▐ "),

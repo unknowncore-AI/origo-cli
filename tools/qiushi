@@ -37,4 +37,4 @@ program=$native
 if [[ ! -x $native || ! -f $root/install.sh || $client -nt $native ]]; then
     select_client "$@"
 fi
-exec "$program" "$@"
+exec -a qiushi "$program" "$@"

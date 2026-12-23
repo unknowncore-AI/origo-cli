@@ -7,7 +7,7 @@ Give Origo a research question in your terminal. It can search papers, run code,
 ## Install
 
 ```bash
-npm install -g https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-results.tgz
+npm install -g https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-session.tgz
 ```
 
 Run `origo` to begin. The first local session sets up Python. To connect to a running service, use `origo --host URL`.
@@ -21,7 +21,7 @@ The Bash installer places `origo` in `~/.local/bin`.
 
 ```bash
 dir=$(mktemp -d)
-curl -fsSL https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-results.tgz | tar -xz -C "$dir"
+curl -fsSL https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-session.tgz | tar -xz -C "$dir"
 "$dir/package/install.sh"
 ```
 

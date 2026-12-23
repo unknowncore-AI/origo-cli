@@ -64,17 +64,49 @@ fn publication(message: &Value, step: &Value) -> bool {
         && message["actor"] != "human"
 }
 
+// A side discussion can have the same actor and Step as the researcher.
+// Corrections, on the other hand, can reuse an earlier Core Run's answer.
+fn core_source(message: &Value, step: &Value) -> bool {
+    let Some(source) = message["source_run_id"].as_str() else {
+        return true; // Legacy publications predate source Run IDs.
+    };
+    let Some(mut id) = step["run_id"].as_str() else {
+        return false;
+    };
+    if id == source {
+        return true;
+    }
+    let Some(runs) = step["trace"]["runs"].as_array() else {
+        return false;
+    };
+    for _ in 0..runs.len() {
+        let Some(run) = runs.iter().find(|r| r["id"] == id) else {
+            break;
+        };
+        if run["kind"] != "core" || run["actor"] != step["role"] || run["step_id"] != step["id"] {
+            break;
+        }
+        if id == source {
+            return true;
+        }
+        let Some(parent) = run["parent_run_id"].as_str() else {
+            break;
+        };
+        id = parent;
+    }
+    false
+}
+
 fn referenced(message: &Value, step: &Value) -> bool {
     if !publication(message, step) {
         return false;
     }
     let reference = &step["meta_trace"]["published_message_id"];
-    if reference.is_string() && message["id"] == *reference {
-        return true;
-    }
-    message["active_number"].as_u64().is_some_and(|number| {
-        reference.as_u64() == Some(number) || reference.as_str() == Some(&number.to_string())
-    })
+    let matches = (reference.is_string() && message["id"] == *reference)
+        || message["active_number"].as_u64().is_some_and(|number| {
+            reference.as_u64() == Some(number) || reference.as_str() == Some(&number.to_string())
+        });
+    matches && core_source(message, step)
 }
 
 fn closing_message(messages: &Value, step: &Value) -> Option<String> {
@@ -109,7 +141,9 @@ fn answer(api: &ResearchApi, session: &Value, step: &Value) -> Result<Option<Str
     let mut page;
     let mut messages = &session["conversation"];
     let mut before = session["conversation_before"].as_u64();
-    let mut more = session["conversation_has_more"] != false;
+    let mut more = session["conversation_has_more"]
+        .as_bool()
+        .unwrap_or(before.is_some());
     loop {
         if let Some(text) = closing_message(messages, record.as_ref().unwrap_or(step)) {
             return Ok(Some(text));
@@ -117,7 +151,7 @@ fn answer(api: &ResearchApi, session: &Value, step: &Value) -> Result<Option<Str
         // Core can explicitly reuse an earlier publication. Workspace summaries
         // omit the Meta-Trace, so load it only when a candidate actually exists.
         if record.is_none()
-            && step.get("meta_trace").is_none()
+            && step["meta_trace"].is_null()
             && messages
                 .as_array()
                 .is_some_and(|ms| ms.iter().any(|m| publication(m, step)))
@@ -129,16 +163,17 @@ fn answer(api: &ResearchApi, session: &Value, step: &Value) -> Result<Option<Str
             )?);
             continue;
         }
-        let Some(seq) = before.filter(|_| more) else {
+        if !more {
             return Ok(None);
-        };
+        }
+        let seq = before.ok_or("Missing or invalid conversation cursor")?;
         page = api.request(
             &["sessions", session_id, "messages"],
             &[("before", seq.to_string()), ("limit", "80".into())],
             None,
         )?;
-        more = page["has_more"] != false;
         before = page["next_before"].as_u64().filter(|n| *n < seq);
+        more = page["has_more"].as_bool().unwrap_or(before.is_some());
         messages = &page["items"];
     }
 }
@@ -460,6 +495,25 @@ mod tests {
         }
         step["meta_trace"]["published_message_id"] = json!("8");
         assert_eq!(closing_message(&messages, &step), None);
+    }
+
+    #[test]
+    fn only_core_ancestors_can_publish_on_behalf_of_the_final_run() {
+        let step = json!({"id":"last","role":"Agent4","run_id":"correction",
+            "meta_trace":{"published_message_id":"1"},"trace":{"runs":[
+            {"id":"correction","kind":"core","actor":"Agent4","step_id":"last","parent_run_id":"first"},
+            {"id":"first","kind":"core","actor":"Agent4","step_id":"last","parent_run_id":"branch"},
+            {"id":"branch","kind":"branch","actor":"Agent4","step_id":"last"}
+        ]}});
+        let mut message =
+            json!({"step_id":"last","actor":"Agent4","kind":"communication","active_number":1});
+        for source in ["first", "correction", "branch", "other"] {
+            message["source_run_id"] = json!(source);
+            assert_eq!(
+                referenced(&message, &step),
+                matches!(source, "first" | "correction")
+            );
+        }
     }
 
     #[test]

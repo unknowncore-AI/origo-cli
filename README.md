@@ -7,7 +7,7 @@ Give Origo a research question in your terminal. It can search papers, run code,
 ## Install
 
 ```bash
-npm install -g https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-terminal.tgz
+npm install -g https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-research.tgz
 ```
 
 Run `origo` to begin. The first local session sets up Python. To connect to a running service, use `origo --host URL`.
@@ -21,7 +21,7 @@ The Bash installer places `origo` in `~/.local/bin`.
 
 ```bash
 dir=$(mktemp -d)
-curl -fsSL https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-terminal.tgz | tar -xz -C "$dir"
+curl -fsSL https://github.com/unknowncore-AI/origo-cli/releases/download/v0.1.0-preview.1/origo-cli-linux-x64-research.tgz | tar -xz -C "$dir"
 "$dir/package/install.sh"
 ```
 
@@ -112,9 +112,9 @@ Type `/` and use Tab to complete a command. Ctrl+P and Ctrl+N recall earlier inp
 | Working files and deliverables | `/files`, `/results` |
 | Earlier messages | `/history` |
 
-In a [source build](#build-from-source), questions keep their numbers within a session. Type `/decisions` to see the choices. If only one question is open, type `/answer` and press Tab to fill in its number. An optional question lets the study continue. A required decision pauses it until you reply.
+Questions keep their numbers within a session. Type `/decisions` to see the choices. If only one question is open, type `/answer` and press Tab to fill in its number. An optional question lets the study continue. A required decision pauses it until you reply.
 
-You can also reply from another terminal with `origo session answer 2 "use milliseconds" --session "$ID"`. The published preview uses the full question ID shown by `/decisions`. Source builds accept that ID too.
+You can also reply from another terminal with `origo session answer 2 "use milliseconds" --session "$ID"`. Full question IDs from earlier versions still work.
 
 Use `/pause` and `/resume` to control execution. `/exit` detaches. Start a message with `//` to send a literal leading slash.
 
@@ -141,7 +141,7 @@ origo run --goal-file goal.md --wait --json
 origo session wait "$ID" --jsonl --after "$SEQ"
 ```
 
-`--print` writes only the closing text. `--wait --json` writes one summary with the outcome, last step, budget, answer and results directory. Both modes follow scheduled report writing through completion. Source builds separate required `pending_decisions` from optional `open_inquiries`. Use `origo status "$ID" --json` to see why a study paused and `origo session budget "$ID" --max-steps N` to change the total step limit.
+`--print` writes only the closing text. `--wait --json` writes one summary with the outcome, last step, budget, answer and results directory. Both modes follow scheduled report writing through completion. The JSON summary separates required `pending_decisions` from optional `open_inquiries`. Use `origo status "$ID" --json` to see why a study paused and `origo session budget "$ID" --max-steps N` to change the total step limit.
 
 `--max-total-tokens` counts usage across runs in the same budget group. If earlier runs used 80,000 tokens, `origo session budget "$ID" --max-total-tokens 100000` leaves 20,000. Without prior usage data to estimate its first request, a new run can exceed that balance. Further requests then wait. The token budget cannot enforce a hard spending cap.
 
@@ -157,7 +157,7 @@ Run `origo service status` to locate your workspace. Sessions and settings live 
 
 Run `origo update` to check the published Linux packages, including updates within this preview. If the service is running, let active work finish and run `origo service down` before installing. Sessions and model connections stay in the data directory.
 
-Early builds only compared version numbers. If `origo update` is missing or reports “up to date” but F2–F4 are unavailable in a full-screen session, repeat the [install command](#install) with your original installation method and prefix.
+For an older custom installation, run `PREFIX=/path/to/prefix origo update` using its original prefix. If an early build has no updater or `origo session answer --help` lacks `--session`, repeat the [install command](#install) using the same method and prefix.
 
 ## Build from source
 

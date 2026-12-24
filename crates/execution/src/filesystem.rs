@@ -60,6 +60,11 @@ impl LocalExecutor {
 impl Workspace {
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
         fs::create_dir_all(root.as_ref())?;
+        Self::open_existing(root)
+    }
+
+    /// Open a previously selected root without initializing a missing mount.
+    pub fn open_existing(root: impl AsRef<Path>) -> Result<Self> {
         let root = fs::canonicalize(root)?;
         if !root.is_dir() {
             return Err(std::io::Error::new(

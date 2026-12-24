@@ -96,7 +96,7 @@ pub(super) fn read<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T
     }
 }
 
-fn contended(error: &std::io::Error) -> bool {
+pub(super) fn contended(error: &std::io::Error) -> bool {
     if error.kind() == std::io::ErrorKind::WouldBlock {
         return true;
     }

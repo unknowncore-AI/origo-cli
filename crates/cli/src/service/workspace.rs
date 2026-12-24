@@ -1,20 +1,128 @@
 use super::Result;
 use aros_execution::{EntryKind, Workspace, WorkspaceEntry};
 use fs2::FileExt;
-use std::{fs, path::Path};
+use std::{fs, io::Read, path::Path};
 
-pub(super) fn prepare(root: &Path) -> Result<()> {
-    let files = Workspace::open(root)?;
-    let lock_entry = files.bind_entry("System/state/workspace-layout.lock", true)?;
-    let lock = lock_entry.open_lock()?;
-    lock.lock_exclusive()?;
+const LAYOUT_LOCK: &str = "System/state/workspace-layout.lock";
+const OWNER: &str = "System/state/workspace.owner";
+
+pub(super) fn select(
+    root: &Path,
+    data_dir: &Path,
+    old: Option<&super::config::Config>,
+) -> Result<(std::path::PathBuf, Option<String>)> {
+    let bound = aros_execution::LocalExecutor::bound_workspace(&data_dir.join("host/execution"))?;
+    if old.is_none() && bound.is_none() {
+        fs::create_dir_all(root)?;
+    }
+    let workspace = fs::canonicalize(root).map_err(|error| {
+        format!(
+            "Cannot open workspace {}: {error}. Check that its storage is mounted.",
+            root.display()
+        )
+    })?;
+    if let Some(bound) = &bound {
+        if &workspace != bound {
+            return Err(format!(
+                "This execution state belongs to {}. Reopen that workspace or select a separate data directory.",
+                bound.display()
+            ).into());
+        }
+    }
+    let saved = old.filter(|config| config.workspace == workspace);
+    let identity = saved.and_then(|config| config.workspace_identity.clone());
+    // Older installations created the layout lock or, before that migration,
+    // the Sessions directory. A nonempty mount point alone proves neither.
+    if (saved.is_some() || bound.is_some())
+        && identity.is_none()
+        && !workspace.join(LAYOUT_LOCK).try_exists()?
+        && !workspace.join("Sessions").is_dir()
+    {
+        return Err(format!(
+            "The saved workspace at {} is missing. Reconnect the original storage before starting.",
+            workspace.display()
+        )
+        .into());
+    }
+    Ok((workspace, identity))
+}
+
+fn claim(files: &Workspace, entry: &WorkspaceEntry) -> Result<fs::File> {
+    let lock = entry.open_lock()?;
+    if let Err(error) = lock.try_lock_exclusive() {
+        if super::store::contended(&error) {
+            return Err(format!(
+                "Workspace {} is in use by another service. Connect to it or stop it before starting a second one.",
+                files.root().display()
+            ).into());
+        }
+        return Err(error.into());
+    }
+    Ok(lock)
+}
+
+fn owner(files: &Workspace, expected: Option<&str>) -> Result<(fs::File, String)> {
+    let entry = files.bind_entry(OWNER, false)?;
+    let mismatch = || {
+        format!(
+            "Workspace {} does not match the saved research space. Reconnect its original storage.",
+            files.root().display()
+        )
+    };
+    match entry.kind()? {
+        None if expected.is_none() => {
+            files.write(OWNER, uuid::Uuid::new_v4().to_string().as_bytes(), Some(""))?;
+        }
+        Some(EntryKind::File) => (),
+        _ => return Err(mismatch().into()),
+    }
+    let mut lock = claim(files, &entry)?;
+    let mut id = String::new();
+    let size = uuid::fmt::Hyphenated::LENGTH;
+    (&mut lock).take(size as u64 + 1).read_to_string(&mut id)?;
+    if id.len() != size
+        || uuid::Uuid::parse_str(&id).is_err()
+        || expected.is_some_and(|old| old != id)
+    {
+        return Err(mismatch().into());
+    }
+    Ok((lock, id))
+}
+
+pub(super) fn supervise(config: &super::config::Config) -> Result<fs::File> {
+    let files = Workspace::open_existing(&config.workspace)?;
+    let expected = config
+        .workspace_identity
+        .as_deref()
+        .ok_or("Missing workspace identity")?;
+    Ok(owner(&files, Some(expected))?.0)
+}
+
+// The launcher holds the layout lock through startup. The detached supervisor
+// takes the owner lock before starting either service and keeps it until exit.
+pub(super) fn prepare_start(
+    root: &Path,
+    identity: &mut Option<String>,
+) -> Result<(fs::File, fs::File)> {
+    let files = Workspace::open_existing(root)?;
+    let entry = files
+        .bind_entry(LAYOUT_LOCK, identity.is_none())
+        .map_err(|error| {
+            format!(
+                "Cannot open workspace {}: {error}. Check the original storage.",
+                root.display()
+            )
+        })?;
+    let layout = claim(&files, &entry)?;
+    let (lease, id) = owner(&files, identity.as_deref())?;
+    *identity = Some(id);
     for (name, old, current) in [
         ("universe", "usr/universe", "Universe"),
         ("uploads", "usr/uploads", "Knowledge/buffer/uploads"),
     ] {
         relocate(&files, name, old, current)?;
     }
-    Ok(())
+    Ok((layout, lease))
 }
 
 fn relocate(files: &Workspace, name: &str, old: &str, current: &str) -> Result<()> {
@@ -177,6 +285,61 @@ pub(super) fn directory_alias(source: &Path, destination: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn prepare(root: &Path) -> Result<()> {
+        prepare_start(root, &mut None).map(drop)
+    }
+
+    #[test]
+    fn workspace_ownership_covers_startup_handoff_and_reopening() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let mut id = None;
+        let (layout, lease) = prepare_start(first.path(), &mut id).unwrap();
+        let files = Workspace::open_existing(first.path()).unwrap();
+        assert!(owner(&files, id.as_deref()).is_err());
+        drop(lease);
+        assert!(prepare_start(first.path(), &mut None).is_err());
+        let supervisor = owner(&files, id.as_deref()).unwrap();
+        drop(layout);
+        assert!(prepare_start(first.path(), &mut None).is_err());
+        let mut other = None;
+        drop(prepare_start(second.path(), &mut other).unwrap());
+        assert_ne!(id, other);
+        assert!(prepare_start(second.path(), &mut id).is_err());
+        drop(supervisor);
+        let mut reopened = None;
+        drop(prepare_start(first.path(), &mut reopened).unwrap());
+        assert_eq!(reopened, id);
+    }
+
+    #[test]
+    fn old_execution_binding_requires_the_original_workspace_before_adoption() {
+        let root = tempfile::tempdir().unwrap();
+        let volume = root.path().join("drive");
+        let workspace = volume.join("workspace");
+        let state = root.path().join("host/execution");
+        let executor = aros_execution::LocalExecutor::open(&workspace, &state).unwrap();
+        executor
+            .workspace()
+            .initialize_user_research_space()
+            .unwrap();
+        drop(executor);
+        let detached = root.path().join("detached");
+        fs::rename(&volume, &detached).unwrap();
+        assert!(select(&workspace, root.path(), None).is_err());
+        assert!(aros_execution::LocalExecutor::open(&workspace, &state).is_err());
+        assert!(!volume.exists());
+        fs::create_dir_all(workspace.join("lost+found")).unwrap();
+        assert!(select(&workspace, root.path(), None).is_err());
+        assert!(!workspace.join("System").exists());
+        fs::rename(&volume, root.path().join("spare")).unwrap();
+        fs::rename(&detached, &volume).unwrap();
+        let (restored, mut id) = select(&workspace, root.path(), None).unwrap();
+        assert_eq!(restored, fs::canonicalize(&workspace).unwrap());
+        drop(prepare_start(&restored, &mut id).unwrap());
+        assert!(id.is_some());
+    }
 
     #[test]
     fn bound_entries_keep_migration_io_on_the_selected_parent() {

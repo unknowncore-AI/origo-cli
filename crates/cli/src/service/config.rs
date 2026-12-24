@@ -17,6 +17,8 @@ pub(super) struct Config {
     pub data_dir: PathBuf,
     pub workspace: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_access: Option<aros_protocol::ExternalAccess>,
     pub host_binary: PathBuf,
     #[serde(default)]
@@ -264,8 +266,7 @@ pub(super) fn resolve(data_dir: &Path, args: &UpArgs, old: Option<&Config>) -> R
         Some(path) => path,
         None => default_workspace(&data_dir)?,
     };
-    fs::create_dir_all(&workspace)?;
-    let workspace = fs::canonicalize(workspace)?;
+    let (workspace, workspace_identity) = super::workspace::select(&workspace, &data_dir, old)?;
     let runtime_root = runtime
         .as_ref()
         .map(|r| r.root.clone())
@@ -380,6 +381,7 @@ pub(super) fn resolve(data_dir: &Path, args: &UpArgs, old: Option<&Config>) -> R
         instance_id: uuid::Uuid::new_v4().to_string(),
         data_dir,
         workspace,
+        workspace_identity,
         external_access: args
             .external_access
             .or_else(|| old.and_then(|value| value.external_access)),

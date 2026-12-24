@@ -79,6 +79,17 @@ impl LocalExecutor {
         Self::open_with_options(workspace_root, state_root, options)
     }
 
+    /// Read the workspace already bound to this execution state before preparing files.
+    pub fn bound_workspace(state_root: &Path) -> Result<Option<PathBuf>> {
+        match storage::read_json::<Binding>(&state_root.join("workspace.json")) {
+            Ok(binding) => Ok(Some(binding.workspace_root)),
+            Err(ExecutionError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn open_with_options(
         workspace_root: impl AsRef<Path>,
         state_root: impl AsRef<Path>,
@@ -86,9 +97,22 @@ impl LocalExecutor {
     ) -> Result<Self> {
         options.validate()?;
         ensure_state_available(state_root.as_ref())?;
-        let mut workspace = Workspace::open(workspace_root)?;
         fs::create_dir_all(state_root.as_ref())?;
         let state_root = fs::canonicalize(state_root)?;
+        let dispatch = lock_dispatch(&state_root)?;
+        let bound = Self::bound_workspace(&state_root)?;
+        let mut workspace = match &bound {
+            Some(root) => {
+                let workspace = Workspace::open_existing(workspace_root)?;
+                if root != workspace.root() {
+                    return Err(ExecutionError::InvalidPath(
+                        "execution state belongs to a different workspace".into(),
+                    ));
+                }
+                workspace
+            }
+            None => Workspace::open(workspace_root)?,
+        };
         let (policy, aliases) = options.policy.bind(workspace.root(), &state_root)?;
         options.policy = policy;
         workspace.process_policy = std::sync::Arc::new(options.policy.clone());
@@ -98,18 +122,9 @@ impl LocalExecutor {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&state_root, fs::Permissions::from_mode(0o700))?;
         }
-        let dispatch = lock_dispatch(&state_root)?;
-        let binding_path = state_root.join("workspace.json");
-        if binding_path.exists() {
-            let binding: Binding = storage::read_json(&binding_path)?;
-            if binding.workspace_root != workspace.root() {
-                return Err(ExecutionError::InvalidPath(
-                    "execution state belongs to a different workspace".into(),
-                ));
-            }
-        } else {
+        if bound.is_none() {
             storage::write_json(
-                &binding_path,
+                &state_root.join("workspace.json"),
                 &Binding {
                     workspace_root: workspace.root().into(),
                 },

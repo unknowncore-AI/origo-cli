@@ -215,9 +215,10 @@ fn up(data_dir: &Path, args: &UpArgs) -> Result<ServiceReceipt> {
                 .map_err(|error| format!("Cannot change filesystem access: {error}"))
         })
         .transpose()?;
-    let config = config::resolve(data_dir, args, old.as_ref())?;
+    let mut config = config::resolve(data_dir, args, old.as_ref())?;
     let _runtime_lease = runtime::lease(config.runtime_root.as_deref())?;
-    workspace::prepare(&config.workspace)?;
+    let (_workspace_start, workspace_owner) =
+        workspace::prepare_start(&config.workspace, &mut config.workspace_identity)?;
     config::prepare_workspace(&config)?;
     store.write("config.json", &config)?;
     drop(executions);
@@ -239,6 +240,7 @@ fn up(data_dir: &Path, args: &UpArgs) -> Result<ServiceReceipt> {
             .stdout(log.try_clone()?)
             .stderr(log);
         platform::detach(&mut command)?;
+        drop(workspace_owner);
         drop(owner);
         Ok(command.spawn()?)
     })();

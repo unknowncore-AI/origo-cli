@@ -193,7 +193,9 @@ For a shared project, pass `--project-owner OWNER --shared-project PROJECT --mod
 
 The Rust CLI starts a local service on demand. The Rust host handles model calls and code execution. A Python worker coordinates research steps and manages context. Universe indexes research material and formats citations.
 
-Run `qiushi service status` to locate your workspace. Sessions and settings live in `$XDG_STATE_HOME/origo-cli`, defaulting to `~/.local/state/origo-cli`. Set `ORIGO_DATA_DIR` to use a different directory.
+Run `qiushi service status` to see **Data** (session records and settings) and **Workspace** (research files, including `Sessions` and `Knowledge`). The data directory defaults to `$XDG_STATE_HOME/origo-cli` or `~/.local/state/origo-cli`. The workspace defaults to its `workspace` subdirectory. Changing your shell's working directory does not move either one.
+
+Multiple terminals can use the same personal service. To run a second independent service, choose a separate `ORIGO_DATA_DIR` and a separate workspace. If a saved workspace is unavailable, reconnect the original storage at the saved location before restarting. Keep the whole workspace, including `System`, together when backing it up.
 
 ### Update
 

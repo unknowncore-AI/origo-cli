@@ -478,6 +478,15 @@ pub(super) fn run(data_dir: &Path, instance_id: &str) -> Result<()> {
         store.write("receipt.json", &receipt)?;
         return Err(error);
     }
+    let _workspace = match super::workspace::supervise(&config) {
+        Ok(lease) => lease,
+        Err(error) => {
+            receipt.state = "failed".into();
+            receipt.error = Some(super::error("workspace_unavailable", error.to_string()));
+            store.write("receipt.json", &receipt)?;
+            return Err(error);
+        }
+    };
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     listener.set_nonblocking(true)?;
     let control = Control {

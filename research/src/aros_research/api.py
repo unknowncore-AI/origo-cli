@@ -157,7 +157,8 @@ class ResearchApplication:
         if not url.path.startswith(PREFIX + "/"):
             raise ApiError(404, "not_found", "No such research endpoint")
         parts = [unquote(part) for part in url.path[len(PREFIX) + 1:].split("/")]
-        query = parse_qs(url.query)
+        messages = method == "GET" and len(parts) >= 3 and parts[-3] == "sessions" and parts[-1] == "messages"
+        query = parse_qs(url.query, keep_blank_values=messages)
         from .loop_compat import metadata
         if len(parts) >= 3 and parts[-1] == "cycles":
             parts[-1] = "loops"
@@ -451,6 +452,9 @@ class ResearchApplication:
                         self.wake(None)
                         return result
                 if action == "messages" and method == "GET":
+                    publication = query.get("publication_run_id")
+                    if publication is not None and (len(publication) != 1 or query.get("view") == ["outline"]):
+                        raise ValueError("Select one publication Run without an outline")
                     if query.get("view") == ["outline"]:
                         from .views import conversation_outline
                         return conversation_outline(service, session_id,
@@ -460,7 +464,7 @@ class ResearchApplication:
                                         before=int(query["before"][0]) if "before" in query else None,
                                         after=int(query["after"][0]) if "after" in query else None,
                                         message_ids=query.get("message_ids"),
-                                        publication_run_id=query.get("publication_run_id", [None])[0],
+                                        publication_run_id=publication[0] if publication else None,
                                         query=query.get("query", [None])[0],
                                         limit=int(query.get("limit", ["80"])[0]))
                 if action == "mode" and method in {"GET", "POST"}:

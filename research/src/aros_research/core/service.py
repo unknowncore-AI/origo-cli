@@ -174,9 +174,9 @@ class ResearchService:
                        max_steps=UNSET, max_total_tokens=None, instructions="", tools=None,
                        session_id=None, command_id=None, working_directory=None, tool_policy="fixed",
                        session_directory=None, sync_instruction_files=True, include_snapshot=True,
-                       context_policy=UNSET, sources=None, source_validator=None, briefing_files=None, briefing_references=None, draft=False,
-                       execution_target=UNSET):
-        from .briefing import initial_goal, initial_message, normalize_files, normalize_references, reference_text
+                       context_policy=UNSET, sources=None, source_validator=None, briefing_files=None,
+                       briefing_sha256=None, briefing_references=None, draft=False, execution_target=UNSET):
+        from .briefing import initial_goal, initial_message, normalize_files, normalize_references, normalize_sha256, reference_text
         from aros_research.knowledge.human_sources import normalize
         from aros_research.human_identity import current_user_id
         default_steps = max_steps is UNSET
@@ -231,6 +231,8 @@ class ResearchService:
             request["sources"] = sources
         if briefing_files:
             request["briefing_files"] = briefing_files
+        if briefing_sha256 is not None:
+            request["briefing_sha256"] = normalize_sha256(briefing_files, briefing_sha256)
         if references:
             request["briefing_references"] = references
         human_id = current_user_id()

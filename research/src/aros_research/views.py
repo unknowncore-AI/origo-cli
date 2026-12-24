@@ -46,6 +46,9 @@ def conversation(service, session_id, *, before=None, after=None, limit=80, mess
         raise ValueError("Page size must be between 1 and 1000")
     if before is not None and after is not None:
         raise ValueError("Select either before or after for a conversation page")
+    if publication_run_id is not None and (not publication_run_id.strip() or not message_ids
+                                            or len(message_ids) != 1 or not message_ids[0].strip()):
+        raise ValueError("A publication lookup requires one Run and one message reference")
     if message_ids is not None:
         if before is not None or after is not None:
             raise ValueError("Select message IDs or a conversation page cursor")
@@ -54,8 +57,6 @@ def conversation(service, session_id, *, before=None, after=None, limit=80, mess
             raise ValueError("Requested message IDs exceed the page limit")
     session = service.store.require("research_sessions", session_id)
     if publication_run_id is not None:
-        if not publication_run_id or not message_ids or len(message_ids) != 1:
-            raise ValueError("A publication lookup requires one Run and one message reference")
         from .spirit.publication import _published
         run = service.store.one("""SELECT id, session_id, kind, actor, step_id, parent_run_id
             FROM research_runs WHERE id=:run AND session_id=:session""",

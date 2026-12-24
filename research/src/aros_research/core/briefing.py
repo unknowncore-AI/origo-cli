@@ -21,6 +21,14 @@ def normalize_files(files):
     return normalized
 
 
+def normalize_sha256(files, digests):
+    if not isinstance(digests, dict) or len(digests) != len(files) or digests.keys() != set(files):
+        raise ValueError("briefing_sha256 must match each path in briefing_files exactly once")
+    if any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value) for value in digests.values()):
+        raise ValueError("briefing_sha256 values must be 64 lowercase hexadecimal characters")
+    return dict(digests)
+
+
 def normalize_references(locations):
     if locations is None:
         return []

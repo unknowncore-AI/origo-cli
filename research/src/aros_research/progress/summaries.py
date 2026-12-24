@@ -7,7 +7,7 @@ from aros_research.context.capacity import output_limit
 from aros_research.context.compiler import text_message
 from aros_research.core.store import encode
 from aros_research.observers import runs
-from . import models
+from . import context, models
 
 
 def previous_attempt(service, job):
@@ -95,6 +95,7 @@ def start_rewrite(service, job, request, invalid, *, output_error):
         if current["state"] != "running" or current["run_id"] != job["run_id"]:
             return True, None
         successor = runs.create(service, job["session_id"], role="progress", owner_id=job["id"],
+            follow_session_control=context.automatic(request),
             messages=messages, source_spec=source_spec, model=model, fallback_models=fallbacks,
             budget=budget, checkpoint={"summary_rewrite": revision,
                 "derived_message_ids": checkpoint.get("derived_message_ids", [])})

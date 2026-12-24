@@ -35,7 +35,7 @@
         "research_task",
         "observer"
       ],
-      "description": "The domain that owns the work: standalone human interaction, a research Step, a Spirit dialogue, a separately tracked research task such as Knowledge, TTCS, memory or Dreaming, or an observer (Progress, Copilot) that reads a Session without changing it. Session pause and cancel govern research work, not observers."
+      "description": "The domain that owns the work: standalone human interaction, a research Step, a Spirit dialogue, a separately tracked research task such as Knowledge, TTCS, memory or Dreaming, or an observer (Progress, Copilot) that reads a Session without changing it. Session controls apply to research work and to observers that opt in through follow_session_control."
     },
     "DomainRef": {
       "type": "object",
@@ -66,6 +66,10 @@
         "step_id": {
           "type": "string",
           "minLength": 1
+        },
+        "follow_session_control": {
+          "type": "boolean",
+          "description": "An automatic observer follows Session execution controls when true. Other observers are independent by default. This option cannot exempt research Runs from Session control."
         }
       }
     },

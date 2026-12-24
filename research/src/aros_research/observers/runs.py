@@ -1,4 +1,4 @@
-"""Observer execution uses the native Harness, outside research control state."""
+"""Observer execution uses the native Harness and a separate token allowance."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -35,7 +35,7 @@ def with_output_limit(model, maximum):
 def create(service, session_id, *, role, owner_id, messages, tools=(), model=None,
            fallback_models=None, max_output=None, budget=None, context_policy=None,
            source_spec=None, allowed_tools=None, write_roots=(), checkpoint=None,
-           finalization=None, native_tools=()):
+           finalization=None, native_tools=(), follow_session_control=False):
     """Reserve a frozen native Run in the caller's transaction; advance submits it.
 
     Native tools are discovered before entering the caller's writer transaction.
@@ -59,6 +59,8 @@ def create(service, session_id, *, role, owner_id, messages, tools=(), model=Non
                 domain={"kind": "observer", "id": owner_id, "session_id": session_id},
                 model=model, fallback_models=fallback_models, messages=messages,
                 budget=budget or {}, write_scope={"roots": list(write_roots)})
+    if follow_session_control:
+        spec["domain"]["follow_session_control"] = True
     spec.setdefault("workspace_root", session["workspace_root"])
     spec.setdefault("working_directory", session["working_directory"])
     if source_spec is None:
@@ -106,7 +108,7 @@ def submit(service, row):
 
 
 def advance(service, run_id, handlers):
-    """Observe native work and deliver its tools; research pause is unrelated."""
+    """Submit or observe native work and deliver its tools."""
     row = service.store.one("SELECT * FROM research_observer_runs WHERE run_id=:run", {"run": run_id})
     if row["status"] in TERMINAL:
         return json.loads(row["snapshot"])

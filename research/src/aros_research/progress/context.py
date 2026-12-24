@@ -20,6 +20,11 @@ OVERVIEW_OUTPUT_TOKENS = 2_048
 EXPLANATION_MEDIA_TYPE = "text/markdown"
 
 
+def automatic(request):
+    """Explicit overview and Step refreshes remain available during a pause."""
+    return not (request.get("overview_only") or request.get("explanations_only"))
+
+
 def _excerpt(text, budget):
     if text_size(text) <= budget:
         return {"text": text}

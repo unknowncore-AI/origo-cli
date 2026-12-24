@@ -18,6 +18,7 @@ class DomainRef(TypedDict):
     session_id: NotRequired[str]
     loop_id: NotRequired[str]
     step_id: NotRequired[str]
+    follow_session_control: NotRequired[bool]
 
 class AssetRef(TypedDict):
     asset_id: str

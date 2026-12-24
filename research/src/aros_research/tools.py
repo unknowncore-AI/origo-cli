@@ -658,9 +658,17 @@ class ResearchTools:
                             return None
                         value = {**value, "blocked": blocked}
                 elif action == "find":
-                    value = service.find(args.get("query", ""), scope=spec["scope"], kind=args.get("kind"),
-                                         cursor=args.get("cursor"), limit=page_limit, category=args.get("category"),
-                                         library_filter=args.get("filter"))
+                    kind, category, filters = args.get("kind"), args.get("category"), args.get("filter")
+                    if kind is not None and (not isinstance(kind, str) or not kind.strip()):
+                        raise ValueError("knowledge find kind must be a non-empty string")
+                    value = service.find(args.get("query", ""), scope=spec["scope"], kind=kind,
+                                         cursor=args.get("cursor"), limit=page_limit, category=category,
+                                         library_filter=filters)
+                    if (category is None and not filters
+                            and kind in KNOWLEDGE_TOOL["input_schema"]["properties"]["category"]["enum"]
+                            and value.get("index_coverage", {}).get("objects") == 0):
+                        value["hint"] = (f'No visible objects have the exact kind "{kind}". '
+                                         f'If you meant the category, use category="{kind}" and omit kind.')
                 elif action == "search":
                     fields = next((tool.get("input_schema", {}).get("properties", {})
                                    for tool in spec.get("tools", []) if tool.get("name") == "knowledge"), {})

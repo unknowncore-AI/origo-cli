@@ -460,6 +460,7 @@ class ResearchApplication:
                                         before=int(query["before"][0]) if "before" in query else None,
                                         after=int(query["after"][0]) if "after" in query else None,
                                         message_ids=query.get("message_ids"),
+                                        publication_run_id=query.get("publication_run_id", [None])[0],
                                         query=query.get("query", [None])[0],
                                         limit=int(query.get("limit", ["80"])[0]))
                 if action == "mode" and method in {"GET", "POST"}:

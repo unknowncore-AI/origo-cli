@@ -41,7 +41,7 @@ def _conversation_text(dialect):
 
 
 def conversation(service, session_id, *, before=None, after=None, limit=80, message_ids=None, query=None,
-                 include_work=True):
+                 publication_run_id=None, include_work=True):
     if limit < 1 or limit > 1000:
         raise ValueError("Page size must be between 1 and 1000")
     if before is not None and after is not None:
@@ -53,6 +53,15 @@ def conversation(service, session_id, *, before=None, after=None, limit=80, mess
         if len(message_ids) > limit:
             raise ValueError("Requested message IDs exceed the page limit")
     session = service.store.require("research_sessions", session_id)
+    if publication_run_id is not None:
+        if not publication_run_id or not message_ids or len(message_ids) != 1:
+            raise ValueError("A publication lookup requires one Run and one message reference")
+        from .spirit.publication import _published
+        run = service.store.one("""SELECT id, session_id, kind, actor, step_id, parent_run_id
+            FROM research_runs WHERE id=:run AND session_id=:session""",
+            {"run": publication_run_id, "session": session_id})
+        published = _published(service, run, message_ids[0], include_recovery=True) if run else None
+        message_ids = [published["id"]] if published else []
     params = {"session": session_id, "limit": limit + 1}
     condition = "m.session_id=:session"
     if query:

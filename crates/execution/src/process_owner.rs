@@ -11,13 +11,19 @@ pub(crate) struct ProcessOwner {
     paused: std::sync::Mutex<pause::PausedTree>,
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn enable_subreaper() -> Result<()> {
+    if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
 impl ProcessOwner {
     pub(crate) fn new() -> Result<Self> {
         #[cfg(target_os = "linux")]
         {
-            if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } != 0 {
-                return Err(std::io::Error::last_os_error().into());
-            }
+            enable_subreaper()?;
             Ok(Self {
                 thread: unsafe { libc::syscall(libc::SYS_gettid) as libc::pid_t },
                 paused: std::sync::Mutex::default(),

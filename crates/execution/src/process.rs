@@ -739,7 +739,7 @@ pub(crate) fn now() -> String {
 pub(crate) enum ProcessMode<'a> {
     Local,
     Container(&'a crate::BackendConfig),
-    Preparation { scratch: &'a Path },
+    Preparation { scratch: &'a Path, pooled: bool },
 }
 
 pub(crate) fn supervise(
@@ -752,10 +752,11 @@ pub(crate) fn supervise(
     owner: Option<&crate::process_owner::ProcessOwner>,
 ) -> Result<()> {
     let cancel = directory.join("cancel");
-    let (container, directory) = match mode {
-        ProcessMode::Local => (None, directory),
-        ProcessMode::Container(backend) => (Some(backend), directory),
-        ProcessMode::Preparation { scratch } => (None, scratch),
+    let launch_directory = directory;
+    let (container, directory, pooled) = match mode {
+        ProcessMode::Local => (None, directory, receipt.resources.is_some()),
+        ProcessMode::Container(backend) => (Some(backend), directory, false),
+        ProcessMode::Preparation { scratch, pooled } => (None, scratch, pooled),
     };
     // Container create/environment preparation can finish after Pause arrived.
     // Its attach/start command must still wait before launching native work.
@@ -780,11 +781,8 @@ pub(crate) fn supervise(
     command.env_clear();
     command.envs(base_environment(root)).envs(&request.env);
     crate::backends::apply_limits(&mut command, &request.limits)?;
-    let mut resource_launch = crate::resources::native::LocalLaunch::begin(
-        directory,
-        container.is_none() && receipt.resources.is_some(),
-        owner,
-    )?;
+    let mut resource_launch =
+        crate::resources::native::LocalLaunch::begin(launch_directory, pooled, owner)?;
     let input = request.stdin.as_ref().filter(|_| !streaming);
     let mut process = if input.is_some() {
         platform::ChildProcess::spawn_with_input(&mut command)?

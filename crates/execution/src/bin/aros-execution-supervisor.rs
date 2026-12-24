@@ -73,6 +73,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("unexpected argument".into());
     }
     aros_execution::protect_control_process()?;
+    #[cfg(target_os = "linux")]
+    if let Some(reaper) = aros_execution::LocalExecutionReaper::prepare(&state, &id)? {
+        match unsafe { libc::fork() } {
+            -1 => return Err(std::io::Error::last_os_error().into()),
+            0 => (),
+            owner => {
+                if stdio {
+                    unsafe {
+                        libc::close(libc::STDIN_FILENO);
+                        libc::close(libc::STDOUT_FILENO);
+                    }
+                }
+                std::process::exit(reaper.wait(owner)?);
+            }
+        }
+    }
     if stdio {
         std::process::exit(aros_execution::run_stdio_supervisor(&state, &id)?);
     }

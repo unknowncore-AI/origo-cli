@@ -344,7 +344,7 @@ impl LocalExecutor {
             "System/infra/execution.json",
             &json!({
                 "_generated": MARKER, "format_version": 1, "observed_at": observed_at,
-                "locations": locations, "availability_query": "/v1/execution/backends",
+                "locations": locations, "availability_query": "/v1/execution-backends",
                 "allocation_query": "/v1/execution/resources",
                 "allocation_view": "workspace:///System/state/execution-resources.json",
             }),

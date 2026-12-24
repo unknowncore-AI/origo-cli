@@ -87,9 +87,9 @@ def _resume(continuation, job, snapshot, checkpoint):
 def recover(application, service, snapshot, checkpoint):
     """Return native state and an updated observer checkpoint, without scheduling.
 
-    Session research pause/budget is not an observer control. The observer Run's
-    own pause/cancel follows the shared parent-control journal. Error projections
-    stay in checkpoint.context_recovery; native errors are never rewritten.
+    Automatic Tracer Runs follow Session control. All observers keep a separate
+    budget and propagate their own controls to context recovery. Error
+    projections stay in checkpoint.context_recovery without changing native errors.
     Transport/publication failures propagate for the caller's ordinary retry.
     """
     if snapshot["spec"]["domain"]["kind"] != "observer":

@@ -311,11 +311,11 @@ pub const RUN_DOMAIN_STATE: Sql<'static> = Sql::new(
              json_extract(r.snapshot,'$.spec.scope.user_id'),
              json_extract(r.snapshot,'$.spec.scope.workspace_id'),
              json_extract(r.snapshot,'$.spec.domain.session_id'))
-             AND COALESCE(json_extract(r.snapshot,'$.spec.domain.kind'),'')!='observer' WHERE r.run_id=?1"#,
+             AND (COALESCE(json_extract(r.snapshot,'$.spec.domain.kind'),'')!='observer' OR json_extract(r.snapshot,'$.spec.domain.follow_session_control')=1) WHERE r.run_id=?1"#,
     r#"WITH selected_run AS MATERIALIZED (SELECT snapshot::jsonb AS snapshot FROM runs WHERE run_id=$1)
        SELECT r.snapshot->>'status',d.state,d.interruption IS NOT NULL FROM selected_run r
        LEFT JOIN run_domains d ON d.domain_key::jsonb=jsonb_build_array(r.snapshot#>>'{spec,scope,user_id}',r.snapshot#>>'{spec,scope,workspace_id}',r.snapshot#>>'{spec,domain,session_id}')
-         AND COALESCE(r.snapshot#>>'{spec,domain,kind}','')<>'observer'"#,
+         AND (COALESCE(r.snapshot#>>'{spec,domain,kind}','')<>'observer' OR r.snapshot#>>'{spec,domain,follow_session_control}'='true')"#,
 );
 
 pub const RUN_CONTROL_VIEW: Sql<'static> = Sql::new(
@@ -337,7 +337,7 @@ pub const RUN_CONTROL_VIEW: Sql<'static> = Sql::new(
            json_extract(r.snapshot,'$.spec.scope.user_id'),
            json_extract(r.snapshot,'$.spec.scope.workspace_id'),
            json_extract(r.snapshot,'$.spec.domain.session_id'))
-             AND COALESCE(json_extract(r.snapshot,'$.spec.domain.kind'),'')!='observer' WHERE r.run_id=?1"#,
+             AND (COALESCE(json_extract(r.snapshot,'$.spec.domain.kind'),'')!='observer' OR json_extract(r.snapshot,'$.spec.domain.follow_session_control')=1) WHERE r.run_id=?1"#,
     r#"WITH selected_run AS MATERIALIZED (SELECT run_id,snapshot::jsonb AS snapshot FROM runs WHERE run_id=$1)
        SELECT r.snapshot->>'status',(r.snapshot->>'revision')::bigint,
               r.snapshot->>'waiting_reason',d.state,
@@ -354,7 +354,7 @@ pub const RUN_CONTROL_VIEW: Sql<'static> = Sql::new(
                WHERE t.run_id=r.run_id AND a.status='requesting' ORDER BY a.started_at DESC LIMIT 1) FROM selected_run r
        LEFT JOIN run_domains d ON d.domain_key::jsonb=jsonb_build_array(
            r.snapshot#>>'{spec,scope,user_id}',r.snapshot#>>'{spec,scope,workspace_id}',
-           r.snapshot#>>'{spec,domain,session_id}') AND COALESCE(r.snapshot#>>'{spec,domain,kind}','')<>'observer'"#,
+           r.snapshot#>>'{spec,domain,session_id}') AND (COALESCE(r.snapshot#>>'{spec,domain,kind}','')<>'observer' OR r.snapshot#>>'{spec,domain,follow_session_control}'='true')"#,
 );
 
 pub const DOMAIN_STATE: Sql<'static> = Sql::new(
@@ -401,8 +401,8 @@ pub const UPSERT_DOMAIN: Sql<'static> = Sql::new(
 
 pub const DOMAIN_RUNS: Sql<'static> = Sql::new(
     "domain_runs",
-    r#"SELECT run_id FROM runs WHERE json_extract(snapshot,'$.spec.scope.user_id')=?1 AND json_extract(snapshot,'$.spec.scope.workspace_id')=?2 AND json_extract(snapshot,'$.spec.domain.session_id')=?3 AND COALESCE(json_extract(snapshot,'$.spec.domain.kind'),'')!='observer' AND json_extract(snapshot,'$.status') NOT IN ('completed','cancelled','failed') ORDER BY rowid"#,
-    r#"SELECT run_id FROM runs WHERE snapshot::jsonb#>>'{spec,scope,user_id}'=$1 AND snapshot::jsonb#>>'{spec,scope,workspace_id}'=$2 AND snapshot::jsonb#>>'{spec,domain,session_id}'=$3 AND COALESCE(snapshot::jsonb#>>'{spec,domain,kind}','')<>'observer' AND snapshot::jsonb->>'status' NOT IN ('completed','cancelled','failed') ORDER BY row_order"#,
+    r#"SELECT run_id FROM runs WHERE json_extract(snapshot,'$.spec.scope.user_id')=?1 AND json_extract(snapshot,'$.spec.scope.workspace_id')=?2 AND json_extract(snapshot,'$.spec.domain.session_id')=?3 AND (COALESCE(json_extract(snapshot,'$.spec.domain.kind'),'')!='observer' OR json_extract(snapshot,'$.spec.domain.follow_session_control')=1) AND json_extract(snapshot,'$.status') NOT IN ('completed','cancelled','failed') ORDER BY rowid"#,
+    r#"SELECT run_id FROM runs WHERE snapshot::jsonb#>>'{spec,scope,user_id}'=$1 AND snapshot::jsonb#>>'{spec,scope,workspace_id}'=$2 AND snapshot::jsonb#>>'{spec,domain,session_id}'=$3 AND (COALESCE(snapshot::jsonb#>>'{spec,domain,kind}','')<>'observer' OR snapshot::jsonb#>>'{spec,domain,follow_session_control}'='true') AND snapshot::jsonb->>'status' NOT IN ('completed','cancelled','failed') ORDER BY row_order"#,
 );
 
 pub const PRIOR_PAUSE: Sql<'static> = Sql::new(

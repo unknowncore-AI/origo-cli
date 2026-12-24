@@ -11,7 +11,7 @@ from aros_research.core.store import encode, identity, now
 from aros_research.observers import runs
 from aros_research import spectrum_sources, step_explanations
 from aros_research.step_slide import issue as slide_issue
-from aros_research.storage.sql import json_text
+from aros_research.storage.sql import json_bool, json_text
 from aros_research.ttcs import NotReady
 from aros_research.loop_compat import EVENTS
 from . import context, document, evidence, explanations, finalization, models, references, sources, summaries
@@ -38,8 +38,14 @@ def _due(state, at):
 def pending(service, *, limit=100, positions=None):
     """Discover only changed source cursors, due batches, or in-flight Runs."""
     from aros_research.observers.discovery import page
-    jobs = page(service, "progress_job", """SELECT id,created_at FROM research_progress_jobs
-        WHERE state='running'""", {"limit": limit}, positions)
+    overview = json_bool(service.db.dialect, "j.request", "overview_only")
+    explanation = json_bool(service.db.dialect, "j.request", "explanations_only")
+    jobs = page(service, "progress_job", f"""SELECT j.id,j.created_at FROM research_progress_jobs j
+        WHERE j.state='running' AND NOT EXISTS (
+            SELECT 1 FROM research_sessions s JOIN research_observer_runs r ON r.session_id=s.id
+            WHERE s.id=j.session_id AND r.run_id=j.run_id AND r.status='pending_create'
+              AND s.paused=1 AND NOT COALESCE({overview},FALSE) AND NOT COALESCE({explanation},FALSE)
+        )""", {"limit": limit}, positions)
     values = {"limit": limit, "quiet": (datetime.now(timezone.utc) - QUIET).isoformat(),
               "oldest": (datetime.now(timezone.utc) - MAX_DELAY).isoformat()}
     sessions = page(service, "progress_admit", """SELECT s.id,s.created_at FROM research_sessions s
@@ -260,6 +266,7 @@ def _start_job(service, session_id, state, request, messages, model, fallbacks, 
     model = models.for_run(model)
     fallbacks = [models.for_run(item) for item in fallbacks]
     run_id = runs.create(service, session_id, role="progress", owner_id=job_id,
+                         follow_session_control=context.automatic(request),
                          messages=messages, tools=[RESEARCH_READ], native_tools=native_tools,
                          model=model, fallback_models=fallbacks, budget={"max_total_tokens": 80_000},
                          checkpoint={"derived_message_ids": context.derived_message_ids(messages)},
@@ -422,15 +429,33 @@ def advance(service, job_id):
     job = service.store.require("research_progress_jobs", job_id)
     if job["state"] != "running":
         return job
-    prior = service.store.one("SELECT snapshot FROM research_observer_runs WHERE run_id=:run", {"run": job["run_id"]})
-    prior = json.loads(prior["snapshot"]) if prior["snapshot"] else {}
+    row = service.store.one("""SELECT r.run_id,r.session_id,r.role,r.status,r.snapshot,s.paused
+        FROM research_observer_runs r JOIN research_sessions s ON s.id=r.session_id
+        WHERE r.run_id=:run""", {"run": job["run_id"]})
+    held = row["paused"] and context.automatic(json.loads(job["request"]))
+    if held and row["status"] == "pending_create":
+        return job
+    prior = json.loads(row["snapshot"]) if row["snapshot"] else {}
     handlers = {"research_read": research_read(service, job_id)}
     try:
-        outcome = runs.advance(service, job["run_id"], handlers)
-        if models.recover(service, job, outcome):
+        if held and row["status"] not in TERMINAL:
+            # A late receipt belongs to this Run. Do not wake tools or recovery
+            # just to collect it while the Session is paused.
+            state = service.gateway.state(job["run_id"])
+            if state["revision"] == prior.get("revision") and state["status"] == row["status"]:
+                outcome = prior
+            else:
+                snapshot = service.gateway.get(job["run_id"])
+                runs.observe(service, row, snapshot)
+                outcome = runs.outcome(snapshot)
+        else:
+            outcome = runs.advance(service, job["run_id"], handlers)
+        if not held and models.recover(service, job, outcome):
             job = service.store.require("research_progress_jobs", job_id)
             outcome = runs.advance(service, job["run_id"], handlers)
-        outcome, budget_error = finalization.close_budget_wait(service, job, outcome, handlers)
+        budget_error = None
+        if not held or outcome["status"] in TERMINAL:
+            outcome, budget_error = finalization.close_budget_wait(service, job, outcome, handlers)
     except (HarnessError, OSError) as exc:
         _notify_state(service, job, {**prior, "error": getattr(exc, "error", None) or {"message": str(exc)}}, prior)
         raise

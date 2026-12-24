@@ -56,7 +56,7 @@ fn automatic_interruption(
             };
             let scope: Scope = serde_json::from_str(&scope)?;
             let domain: DomainRef = serde_json::from_str(&domain)?;
-            if domain.kind == DomainKind::Observer
+            if !super::follows_session(&domain)
                 || !domain
                     .session_id
                     .as_deref()

@@ -72,6 +72,8 @@ pub struct DomainRef {
     pub loop_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_session_control: Option<bool>,
 }
 
 impl Default for DomainRef {
@@ -82,6 +84,7 @@ impl Default for DomainRef {
             session_id: Default::default(),
             loop_id: Default::default(),
             step_id: Default::default(),
+            follow_session_control: Default::default(),
         }
     }
 }

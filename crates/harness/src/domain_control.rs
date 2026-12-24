@@ -40,13 +40,17 @@ pub(crate) fn run_state(db: &Connection, id: &str) -> Result<(RunStatus, Option<
     let (status,domain,interrupted)=row.ok_or_else(||HarnessError::NotFound(id.into()))?;
     Ok((serde_json::from_value(serde_json::Value::String(status))?,domain,interrupted))
 }
-/// Session pause and cancel govern research work. Observers (Trace Agent,
-/// Copilot) read the Session without changing it and keep their own lifecycle.
+// Automatic observations follow research execution. Human requests such as
+// Copilot and manual refresh keep their independent lifecycle.
+fn follows_session(domain: &DomainRef) -> bool {
+    domain.kind != DomainKind::Observer || domain.follow_session_control == Some(true)
+}
+
 fn state(tx: &Connection, spec: &RunSpec) -> Result<Option<RunDomainControlState>> {
     let Some(session) = spec.domain.session_id.as_deref() else {
         return Ok(None);
     };
-    if spec.domain.kind == DomainKind::Observer {
+    if !follows_session(&spec.domain) {
         return Ok(None);
     }
     interruption::read(tx, &spec.scope, session).map(Some)
@@ -136,7 +140,7 @@ impl Harness {
         let (status, revision, waiting_reason, domain_status, stream_after_seq, last_event_seq, error, domain, domain_revision, interruption, active_attempt_id) =
             row.ok_or_else(|| HarnessError::NotFound(id.into()))?;
         let domain: DomainRef = serde_json::from_str(&domain)?;
-        let has_domain = domain.session_id.is_some() && domain.kind != DomainKind::Observer;
+        let has_domain = domain.session_id.is_some() && follows_session(&domain);
         Ok(RunControlState {
             run_id: id.into(),
             domain: Some(domain),

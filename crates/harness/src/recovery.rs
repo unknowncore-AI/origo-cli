@@ -163,6 +163,12 @@ impl Harness {
             return Ok(RecoveryDecision::Reprepare);
         }
         if snapshot.status != RunStatus::Running {
+            if snapshot.status == RunStatus::Waiting && snapshot.waiting_reason.as_deref() == Some("host_shutdown") {
+                // The provider failed after the host stopped accepting work.
+                // Preserve that failure for restart without dispatching a retry.
+                let reason = info.code.clone();
+                self.wait_model_error_info(id, attempted, &reason, info)?;
+            }
             return Ok(RecoveryDecision::Stop);
         }
         let route = serde_json::to_string(model)?;

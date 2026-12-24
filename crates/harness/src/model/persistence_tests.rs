@@ -381,7 +381,8 @@ async fn accepted_reply_survives_temporary_database_contention_without_another_r
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn provider_error_is_settled_after_contention_without_overriding_pause() {
-    for paused in [false, true] {
+    for control in ["continue", "pause", "shutdown"] {
+        let paused = control == "pause";
         let release = Arc::new(Notify::new());
         let mut plan = Plan::json(
             json!({"error":{"message":"Unknown fixture model","code":"model_not_found"}}),
@@ -389,12 +390,14 @@ async fn provider_error_is_settled_after_contention_without_overriding_pause() {
         plan.status = 400;
         plan.first_delta = Some(release.clone());
         let (base, requests, server) = server(vec![plan]).await;
-        let (_temp, harness, _, lock) = harness(base);
+        let (temp, harness, executor, lock) = harness(base);
         let driver = harness.clone();
         let driven = tokio::spawn(async move { driver.drive("retained-reply").await });
         requests_arrive(&requests, 1).await;
         if paused {
             harness.pause("retained-reply").unwrap();
+        } else if control == "shutdown" {
+            harness.begin_shutdown().unwrap();
         }
         lock.execute_batch("BEGIN IMMEDIATE").unwrap();
         release.notify_one();
@@ -439,6 +442,14 @@ async fn provider_error_is_settled_after_contention_without_overriding_pause() {
             .record_attempt_error("retained-reply", &turn, &attempt, &error, "failed")
             .unwrap();
         assert_eq!(harness.get_run("retained-reply").unwrap(), done);
+        if control == "shutdown" {
+            harness.shutdown().await.unwrap();
+            drop(harness);
+            let reopened = Harness::open(temp.path().join("harness.sqlite"), executor).unwrap();
+            let waiting = reopened.drive("retained-reply").await.unwrap();
+            assert_eq!(waiting.waiting_reason.as_deref(), Some("model_error"));
+            assert_eq!(waiting.error, done.error);
+        }
         assert_eq!(requests.lock().unwrap().len(), 1);
     }
 }

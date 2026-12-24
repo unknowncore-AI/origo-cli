@@ -3274,6 +3274,7 @@ class JobControlRequest(TypedDict):
     session_id: str
     loop_id: NotRequired[str]
     origin_run_id: NotRequired[str]
+    execution_ids: NotRequired[list[str]]
     action: JobControlAction
     command_id: str
 

@@ -26,8 +26,20 @@ pub const SCOPED_JOBS: Sql<'static> = Sql::new(
 
 pub const SCOPED_JOB_EXECUTIONS: Sql<'static> = Sql::new(
     "scoped_job_executions",
-    r#"WITH owned AS (SELECT n.run_id FROM runs n WHERE json_extract(n.snapshot,'$.spec.scope.user_id')=?1 AND json_extract(n.snapshot,'$.spec.scope.workspace_id')=?2 AND json_extract(n.snapshot,'$.spec.scope.project_id') IS ?3 AND json_extract(n.snapshot,'$.spec.domain.session_id')=?4 AND (?5 IS NULL OR COALESCE(json_extract(n.snapshot,'$.spec.domain.loop_id'),json_extract(n.snapshot,'$.spec.domain.cycle_id'))=?5) AND (?6 IS NULL OR n.run_id=?6)) SELECT w.execution_id FROM owned JOIN job_watches w ON w.run_id=owned.run_id UNION SELECT t.execution_id FROM owned JOIN tool_calls t ON t.run_id=owned.run_id WHERE t.execution_id IS NOT NULL ORDER BY execution_id"#,
-    r#"WITH owned AS (SELECT n.run_id FROM runs n WHERE n.snapshot::jsonb#>>'{spec,scope,user_id}'=$1 AND n.snapshot::jsonb#>>'{spec,scope,workspace_id}'=$2 AND n.snapshot::jsonb#>>'{spec,scope,project_id}' IS NOT DISTINCT FROM $3::text AND n.snapshot::jsonb#>>'{spec,domain,session_id}'=$4 AND ($5::text IS NULL OR COALESCE(n.snapshot::jsonb#>>'{spec,domain,loop_id}',n.snapshot::jsonb#>>'{spec,domain,cycle_id}')=$5) AND ($6::text IS NULL OR n.run_id=$6)) SELECT w.execution_id FROM owned JOIN job_watches w ON w.run_id=owned.run_id UNION SELECT t.execution_id FROM owned JOIN tool_calls t ON t.run_id=owned.run_id WHERE t.execution_id IS NOT NULL ORDER BY execution_id"#,
+    r#"WITH owned AS (SELECT n.run_id FROM runs n WHERE json_extract(n.snapshot,'$.spec.scope.user_id')=?1 AND json_extract(n.snapshot,'$.spec.scope.workspace_id')=?2 AND json_extract(n.snapshot,'$.spec.scope.project_id') IS ?3 AND json_extract(n.snapshot,'$.spec.domain.session_id')=?4 AND (?5 IS NULL OR COALESCE(json_extract(n.snapshot,'$.spec.domain.loop_id'),json_extract(n.snapshot,'$.spec.domain.cycle_id'))=?5) AND (?6 IS NULL OR n.run_id=?6)
+        AND (?7=0 OR COALESCE(json_extract(n.snapshot,'$.spec.domain.kind'),'')!='observer' OR json_extract(n.snapshot,'$.spec.domain.follow_session_control')=1))
+        SELECT run_id,NULL AS execution_id FROM owned
+        UNION ALL SELECT w.run_id,w.execution_id FROM owned JOIN job_watches w ON w.run_id=owned.run_id
+            WHERE ?7=0 OR NOT EXISTS(SELECT 1 FROM job_results r WHERE r.execution_id=w.execution_id)
+        UNION ALL SELECT t.run_id,t.execution_id FROM owned JOIN tool_calls t ON t.run_id=owned.run_id
+            WHERE t.execution_id IS NOT NULL AND (?7=0 OR t.status IN ('running','uncertain'))"#,
+    r#"WITH owned AS (SELECT n.run_id FROM runs n WHERE n.snapshot::jsonb#>>'{spec,scope,user_id}'=$1 AND n.snapshot::jsonb#>>'{spec,scope,workspace_id}'=$2 AND n.snapshot::jsonb#>>'{spec,scope,project_id}' IS NOT DISTINCT FROM $3::text AND n.snapshot::jsonb#>>'{spec,domain,session_id}'=$4 AND ($5::text IS NULL OR COALESCE(n.snapshot::jsonb#>>'{spec,domain,loop_id}',n.snapshot::jsonb#>>'{spec,domain,cycle_id}')=$5) AND ($6::text IS NULL OR n.run_id=$6)
+        AND ($7=0 OR COALESCE(n.snapshot::jsonb#>>'{spec,domain,kind}','')<>'observer' OR n.snapshot::jsonb#>>'{spec,domain,follow_session_control}'='true'))
+        SELECT run_id,NULL AS execution_id FROM owned
+        UNION ALL SELECT w.run_id,w.execution_id FROM owned JOIN job_watches w ON w.run_id=owned.run_id
+            WHERE $7=0 OR NOT EXISTS(SELECT 1 FROM job_results r WHERE r.execution_id=w.execution_id)
+        UNION ALL SELECT t.run_id,t.execution_id FROM owned JOIN tool_calls t ON t.run_id=owned.run_id
+            WHERE t.execution_id IS NOT NULL AND ($7=0 OR t.status IN ('running','uncertain'))"#,
 );
 
 pub const SCOPED_JOB_INBOX: Sql<'static> = Sql::new(

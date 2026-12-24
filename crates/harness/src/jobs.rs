@@ -15,6 +15,8 @@ pub(crate) struct ControlCommand {
     request: JobControlRequest,
     sequence: u64,
     execution_ids: Vec<String>,
+    #[serde(default)]
+    admission_only: bool,
 }
 
 impl Harness {
@@ -285,7 +287,7 @@ impl Harness {
                 let command: ControlCommand = serde_json::from_str(&body).map_err(|_| {
                     HarnessError::Conflict("command_id already belongs to a job delivery".into())
                 })?;
-                if command.request != request {
+                if command.admission_only || command.request != request {
                     return Err(HarnessError::Conflict(
                         "command_id already has another job control request".into(),
                     ));
@@ -295,7 +297,7 @@ impl Harness {
                 }
                 command
             } else {
-                let command = reserve_control(&tx, request, &self.inner.executor)?;
+                let command = reserve_control(&tx, request, &self.inner.executor, false)?;
                 tx.commit()?;
                 command
             }
@@ -308,11 +310,14 @@ impl Harness {
     pub(crate) fn apply_job_control(&self, command: ControlCommand) -> Result<JobPage> {
         let mut failed = None;
         for id in &command.execution_ids {
-            if let Err(error) =
-                self.inner
-                    .executor
-                    .control_job(id, command.request.action, command.sequence)
-            {
+            let result = if command.admission_only {
+                self.inner.executor.control_admission(
+                    id, command.request.action == JobControlAction::Pause, command.sequence,
+                )
+            } else {
+                self.inner.executor.control_job(id, command.request.action, command.sequence)
+            };
+            if let Err(error) = result {
                 failed.get_or_insert_with(|| execution(error));
             }
         }
@@ -439,6 +444,7 @@ pub(crate) fn reserve_control(
     tx: &aros_storage::Transaction<'_>,
     request: JobControlRequest,
     executor: &aros_execution::LocalExecutor,
+    admission_only: bool,
 ) -> Result<ControlCommand> {
     // These are commands over existing ownership, not a second job ledger.
     tx.execute_batch(Sql::new(
@@ -449,58 +455,70 @@ pub(crate) fn reserve_control(
     let sequence = tx.query_row(Sql::new("next job control sequence",
         "SELECT COALESCE(MAX(json_extract(request,'$.sequence')),0)+1 FROM job_delivery_commands",
         "SELECT COALESCE(MAX((request::jsonb->>'sequence')::bigint),0)+1 FROM job_delivery_commands"), [], |row| row.get(0))?;
-    let mut execution_ids = {
-        let mut query = tx.prepare(crate::store::queries::SCOPED_JOB_EXECUTIONS)?;
-        query
-            .query_map(
-                params![
-                    request.scope.user_id,
-                    request.scope.workspace_id,
-                    request.scope.project_id,
-                    request.session_id,
-                    request.loop_id,
-                    request.origin_run_id
-                ],
-                |row| row.get(0),
-            )?
-            .collect::<std::result::Result<Vec<String>, _>>()?
-    };
-    let runs = {
-        let mut query = tx.prepare(crate::store::queries::JOB_RUN_IDENTITIES)?;
-        query
-            .query_map(
-                params![
-                    request.scope.user_id,
-                    request.scope.workspace_id,
-                    request.scope.project_id,
-                    request.session_id,
-                    request.loop_id,
-                    Option::<&str>::None,
-                    request.origin_run_id
-                ],
-                |row| row.get::<_, String>(0),
-            )?
-            .collect::<std::result::Result<Vec<_>, _>>()?
-    };
+    if request.execution_ids.as_ref().is_some_and(Vec::is_empty) {
+        return Err(HarnessError::InvalidRequest("execution_ids must not be empty".into()));
+    }
+    let mut runs = Vec::new();
+    let mut execution_ids = Vec::new();
+    let mut rows = tx.prepare(crate::store::queries::SCOPED_JOB_EXECUTIONS)?.query(params![
+        request.scope.user_id,
+        request.scope.workspace_id,
+        request.scope.project_id,
+        request.session_id,
+        request.loop_id,
+        request.origin_run_id,
+        admission_only
+    ])?;
+    while let Some(row) = rows.next()? {
+        match row.get::<_, Option<String>>(1)? {
+            Some(id) => execution_ids.push(id),
+            None => runs.push(row.get::<_, String>(0)?),
+        }
+    }
     if request.origin_run_id.is_some() && runs.is_empty() {
         return Err(HarnessError::InvalidRequest(
             "origin_run_id does not belong to the requested scope, Session and Loop".into(),
         ));
     }
-    execution_ids.extend(
-        executor
-            .owned_execution_ids(&runs)
-            .map_err(execution)?
-            .into_iter()
-            .map(|(id, _)| id),
-    );
-    execution_ids.sort_unstable();
-    execution_ids.dedup();
+    if let Some(selected) = &request.execution_ids {
+        let mut selected = selected.clone();
+        selected.sort_unstable();
+        selected.dedup();
+        let runs = runs.into_iter().collect::<std::collections::BTreeSet<_>>();
+        execution_ids.sort_unstable();
+        for id in &selected {
+            if execution_ids.binary_search(id).is_ok() {
+                continue;
+            }
+            let owner = match executor.execution_request(id) {
+                Ok(native) => native.run_id.filter(|_| native.execution_id == *id),
+                Err(aros_execution::ExecutionError::NotFound(_) | aros_execution::ExecutionError::InvalidExecutionId) => None,
+                Err(error) => return Err(execution(error)),
+            };
+            if !owner.is_some_and(|run| runs.contains(&run)) {
+                return Err(HarnessError::InvalidRequest(
+                    "Every execution_id must belong to the selected scope, Session, Loop and Run".into(),
+                ));
+            }
+        }
+        execution_ids = selected;
+    } else {
+        execution_ids.extend(
+            executor
+                .owned_execution_ids(&runs)
+                .map_err(execution)?
+                .into_iter()
+                .map(|(id, _)| id),
+        );
+        execution_ids.sort_unstable();
+        execution_ids.dedup();
+    }
     let command = ControlCommand {
         op: "control_jobs".into(),
         request,
         sequence,
         execution_ids,
+        admission_only,
     };
     tx.execute(
         crate::store::queries::INSERT_JOB_COMMAND,

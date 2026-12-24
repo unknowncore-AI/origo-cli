@@ -580,6 +580,7 @@ async fn cancelling_resource_waiting_shell_never_executes_the_queued_command() {
         session_id: "session".into(),
         loop_id: spec.domain.loop_id,
         origin_run_id: Some(RUN.into()),
+        execution_ids: None,
         action: JobControlAction::Cancel,
     };
     harness.control_jobs(request.clone()).unwrap();

@@ -7,10 +7,9 @@ where D: serde::Deserializer<'de>, T: Deserialize<'de> {
     Option::<T>::deserialize(deserializer)
 }
 
-// Selected optional nullable projections retain omitted, null and present values.
-fn present_nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+fn present_value<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where D: serde::Deserializer<'de>, T: Deserialize<'de> {
-    Option::<T>::deserialize(deserializer).map(Some)
+    T::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1875,9 +1874,9 @@ impl Default for FileEditRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunBudgetPatch {
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_nullable")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_value")]
     pub max_turns: Option<Option<u32>>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_nullable")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_value")]
     pub max_total_tokens: Option<Option<u64>>,
 }
 
@@ -3850,7 +3849,7 @@ pub struct RunDomainSnapshot {
     pub session_id: String,
     pub state: RunDomainState,
     pub revision: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_nullable")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_value")]
     pub interruption: Option<Option<RunDomainInterruption>>,
     pub run_ids: Vec<String>,
 }
@@ -7133,7 +7132,7 @@ pub struct KnowledgeOverview {
     pub run_ids: Vec<String>,
     pub completed_stages: u64,
     pub total_stages: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_nullable")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_value")]
     pub waiting_reason: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -8194,7 +8193,7 @@ pub struct UniverseObject {
     pub activity: Option<KnowledgeActivitySummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material_identity: Option<UniverseMaterialIdentity>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_nullable")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_value")]
     pub neutral_overview_ref: Option<Option<KnowledgeRef>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<KnowledgeCategory>,
@@ -10074,7 +10073,7 @@ pub struct RunControlState {
     pub domain_status: Option<RunDomainState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain_revision: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_nullable")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_value")]
     pub interruption: Option<Option<RunDomainInterruption>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_after_seq: Option<u64>,
@@ -10406,18 +10405,18 @@ pub struct ResearchMessage {
     pub source_message_id: Option<String>,
     #[serde(default)]
     pub source_tool_call_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_nullable")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_value")]
     pub reply: Option<Option<ResearchReply>>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_nullable")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_value")]
     pub outputs: Option<Option<ResearchOutputs>>,
     pub created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sources: Option<Vec<ResearchMessageSource>>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_nullable")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_value")]
     pub work: Option<Option<ResearchMessageWork>>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_nullable")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_value")]
     pub conversation_anchor: Option<Option<ResearchConversationAnchor>>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_nullable")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_value")]
     pub step_ordinal: Option<Option<u64>>,
 }
 
@@ -11144,7 +11143,7 @@ pub struct KnowledgeSynthesis {
     pub coverage: Option<KnowledgeSynthesisCoverage>,
     pub errors: Vec<KnowledgeSynthesisError>,
     pub materials: Vec<KnowledgeSynthesisMaterial>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_nullable")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_value")]
     pub waiting_reason: Option<Option<String>>,
     #[serde(default)]
     pub previous_ref: Option<KnowledgeRef>,
@@ -11601,7 +11600,7 @@ pub struct KnowledgeObject {
     pub representation_ref: Option<KnowledgeRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material_identity: Option<UniverseMaterialIdentity>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_nullable")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_value")]
     pub neutral_overview_ref: Option<Option<KnowledgeRef>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<KnowledgeActivitySummary>,
@@ -12381,6 +12380,8 @@ pub struct JobControlRequest {
     pub loop_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_value")]
+    pub execution_ids: Option<Vec<String>>,
     pub action: JobControlAction,
     pub command_id: String,
 }
@@ -12392,6 +12393,7 @@ impl Default for JobControlRequest {
             session_id: Default::default(),
             loop_id: Default::default(),
             origin_run_id: Default::default(),
+            execution_ids: Default::default(),
             action: Default::default(),
             command_id: Default::default(),
         }
@@ -13443,9 +13445,9 @@ pub struct CopilotMessage {
     pub input_message_count: Option<u64>,
     #[serde(deserialize_with = "required_nullable")]
     pub input_context_version: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_nullable")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_value")]
     pub step_ordinal: Option<Option<u64>>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_nullable")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_value")]
     pub work: Option<Option<ResearchMessageWork>>,
 }
 
@@ -14248,7 +14250,7 @@ pub struct KnowledgeDocumentSaveRequest {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_ref: Option<KnowledgeRef>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_nullable")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_value")]
     pub working_text: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sources: Option<Vec<KnowledgeRef>>,
@@ -14896,7 +14898,7 @@ pub struct KnowledgeQueryHit {
     pub representation_ref: Option<KnowledgeRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material_identity: Option<UniverseMaterialIdentity>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_nullable")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_value")]
     pub neutral_overview_ref: Option<Option<KnowledgeRef>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<KnowledgeActivitySummary>,

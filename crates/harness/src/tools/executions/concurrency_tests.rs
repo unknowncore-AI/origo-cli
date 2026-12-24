@@ -215,19 +215,40 @@ fn concurrent_session_tools_leave_workers_for_files_controls_and_recovered_resul
         assert_eq!(fs::read(executor.workspace().root().join("Sessions/peer/workspace/progress.txt")).unwrap(), b"independent work");
 
         let scope = harness.get_run("session-0").unwrap().spec.scope;
-        for (index, action, expected) in [(0, RunDomainAction::Pause, ExecutionStatus::Paused), (1, RunDomainAction::Cancel, ExecutionStatus::Cancelled)] {
+        for (index, action, expected) in [
+            (0, RunDomainAction::Pause, ExecutionStatus::Running),
+            (1, RunDomainAction::Cancel, ExecutionStatus::Cancelled),
+            (4, RunDomainAction::Pause, ExecutionStatus::Running),
+        ] {
             let request = RunDomainControlRequest { command_id: format!("control-{index}"), scope: scope.clone(), session_id: format!("session-{index}"), action, ..Default::default() };
             tokio::time::timeout(Duration::from_millis(500), harness.blocking(move |h| h.control_domain(request)))
                 .await.expect("another Session's native wait delayed durable control").unwrap();
             native_status(&executor, &workloads.1[index], expected).await;
         }
         for id in &workloads.1[2..] { assert_eq!(executor.receipt_snapshot(id).unwrap().unwrap().status, ExecutionStatus::Running); }
-        workers.remove(&0).unwrap().await.unwrap().unwrap();
-        harness.control_domain(RunDomainControlRequest { command_id: "resume-original".into(), scope,
-            session_id: "session-0".into(), action: RunDomainAction::Resume, ..Default::default() }).unwrap();
-        let owner = harness.clone();
-        workers.insert(0, tokio::spawn(async move { owner.process_pending_tools("session-0").await }));
-        for index in 0..8 { fs::write(executor.workspace().root().join(format!("Sessions/session-{index}/workspace/release")), b"finish").unwrap(); }
+        for index in [0, 4] {
+            let session_id = format!("session-{index}");
+            fs::write(executor.workspace().root().join(format!("Sessions/{session_id}/workspace/release")), b"finish").unwrap();
+            native_status(&executor, &workloads.1[index], ExecutionStatus::Completed).await;
+            tokio::time::timeout(Duration::from_secs(5), workers.remove(&index).unwrap()).await.unwrap().unwrap().unwrap();
+            harness.refresh_jobs().unwrap();
+            assert_eq!(harness.get_run(&session_id).unwrap().status, RunStatus::Paused);
+            if index == 4 {
+                let saved = harness.job_inbox(Some(&session_id), 0, 10).unwrap().items;
+                assert_eq!(saved.len(), 1);
+                assert_eq!(saved[0].origin_tool_call_id, "source-4");
+                assert_eq!(saved[0].stdout.data, b"result-4");
+            }
+            harness.control_domain(RunDomainControlRequest {
+                command_id: format!("resume-{index}"), scope: scope.clone(),
+                session_id: session_id.clone(), action: RunDomainAction::Resume, ..Default::default()
+            }).unwrap();
+            let owner = harness.clone();
+            workers.insert(index, tokio::spawn(async move { owner.process_pending_tools(&session_id).await }));
+        }
+        for index in [1, 2, 3, 5, 6, 7] {
+            fs::write(executor.workspace().root().join(format!("Sessions/session-{index}/workspace/release")), b"finish").unwrap();
+        }
         for (_, worker) in workers { tokio::time::timeout(Duration::from_secs(5), worker).await.unwrap().unwrap().unwrap(); }
         for (index, id) in workloads.1.iter().enumerate() {
             let expected = if index == 1 { ExecutionStatus::Cancelled } else { ExecutionStatus::Completed };
@@ -235,6 +256,12 @@ fn concurrent_session_tools_leave_workers_for_files_controls_and_recovered_resul
             assert_eq!(executor.receipt_snapshot(id).unwrap().unwrap().pid, identities[index]);
             assert_eq!(fs::read(executor.workspace().root().join(format!("Sessions/session-{index}/workspace/effects"))).unwrap(), b"once");
         }
+        harness.process_pending_tools("session-0").await.unwrap();
+        let resumed = harness.get_run("session-0").unwrap();
+        let replies: Vec<_> = resumed.messages.iter().filter(|message|
+            message.role == MessageRole::Tool && message.tool_call_id.as_deref() == Some("call-0")).collect();
+        assert_eq!(replies.len(), 1);
+        assert!(serde_json::to_string(&replies[0].content).unwrap().contains("result-0"));
         harness.refresh_jobs().unwrap();
         let results = harness.job_inbox(None, 0, 100).unwrap().items;
         assert_eq!(results.len(), 4);

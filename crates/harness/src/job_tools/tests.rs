@@ -1207,6 +1207,7 @@ async fn cancelling_observer_preserves_owner_job_and_owner_cancel_collects_compl
     for origin_run_id in [None, Some("observer-run".into())] {
         harness.control_jobs(aros_protocol::JobControlRequest {
             command_id: format!("cancel-observer-jobs-{}", origin_run_id.as_deref().unwrap_or("loop")),
+            execution_ids: None,
             scope: observer_scope.clone(),
             session_id: "observer-session".into(),
             loop_id: Some("observer-loop".into()),

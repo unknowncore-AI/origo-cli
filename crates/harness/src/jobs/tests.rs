@@ -415,7 +415,7 @@ fn preparation_results_reach_explicit_loop_recipients_without_moving_execution()
 }
 
 #[test]
-fn session_controls_real_children_and_old_resume_cannot_override_new_pause() {
+fn manual_job_pause_survives_session_resume_and_an_old_job_resume() {
     let root = tempfile::tempdir().unwrap();
     let executor = Arc::new(
         LocalExecutor::open(root.path().join("workspace"), root.path().join("execution")).unwrap(),
@@ -450,8 +450,16 @@ fn session_controls_real_children_and_old_resume_cannot_override_new_pause() {
         action,
         ..Default::default()
     };
+    let manual = |id: &str, action| JobControlRequest {
+        command_id: id.into(),
+        scope: scope.clone(),
+        session_id: "session".into(),
+        execution_ids: Some(vec!["owned".into()]),
+        action,
+        ..Default::default()
+    };
     harness
-        .control_domain(domain("pause-one", RunDomainAction::Pause))
+        .control_jobs(manual("pause-one", JobControlAction::Pause))
         .unwrap();
     wait_status(&executor, "owned", ExecutionStatus::Paused);
     assert_eq!(
@@ -471,16 +479,21 @@ fn session_controls_real_children_and_old_resume_cannot_override_new_pause() {
         before
     );
     let pid = executor.receipt("owned").unwrap().unwrap().pid;
+    harness.control_domain(domain("session-pause", RunDomainAction::Pause)).unwrap();
+    harness.control_domain(domain("session-resume", RunDomainAction::Resume)).unwrap();
+    let receipt = executor.receipt("owned").unwrap().unwrap();
+    assert_eq!(receipt.status, ExecutionStatus::Paused);
+    assert_eq!(executor.job_control("owned", Some(&receipt)).unwrap().requested_action, Some(JobControlAction::Pause));
     harness
-        .control_domain(domain("resume-one", RunDomainAction::Resume))
+        .control_jobs(manual("resume-one", JobControlAction::Resume))
         .unwrap();
     wait_status(&executor, "owned", ExecutionStatus::Running);
     harness
-        .control_domain(domain("pause-two", RunDomainAction::Pause))
+        .control_jobs(manual("pause-two", JobControlAction::Pause))
         .unwrap();
     wait_status(&executor, "owned", ExecutionStatus::Paused);
     harness
-        .control_domain(domain("resume-one", RunDomainAction::Resume))
+        .control_jobs(manual("resume-one", JobControlAction::Resume))
         .unwrap();
     std::thread::sleep(Duration::from_millis(40));
     assert_eq!(
@@ -495,6 +508,7 @@ fn session_controls_real_children_and_old_resume_cannot_override_new_pause() {
             session_id: "session".into(),
             loop_id: Some("agent_loop-one".into()),
             origin_run_id: None,
+            execution_ids: None,
             action: JobControlAction::Cancel,
         })
         .unwrap();
@@ -579,16 +593,44 @@ fn terminal_runs_keep_owned_native_work_visible_and_controllable() {
         action,
         ..Default::default()
     };
+    let select = |ids| JobControlRequest {
+        command_id: "pause-one-native".into(),
+        scope: scope.clone(),
+        session_id: "session".into(),
+        execution_ids: Some(ids),
+        action: JobControlAction::Pause,
+        ..Default::default()
+    };
+    let selected = select(vec!["native-one".into()]);
+    let mut invalid = serde_json::to_value(&selected).unwrap();
+    invalid["execution_ids"] = serde_json::Value::Null;
+    assert!(serde_json::from_value::<JobControlRequest>(invalid).is_err());
+    for ids in [vec![], vec!["native-two".into(), "human-terminal".into()]] {
+        assert!(matches!(harness.control_jobs(select(ids)), Err(HarnessError::InvalidRequest(_))));
+    }
+    let first = harness.control_jobs(selected.clone()).unwrap();
+    assert_eq!(harness.control_jobs(selected).unwrap(), first);
+    assert!(matches!(
+        harness.control_jobs(select(vec!["native-two".into()])),
+        Err(HarnessError::Conflict(_))
+    ));
+    wait_status(&executor, "native-one", ExecutionStatus::Paused);
+    let check_native = || {
+        let native = view().active_executions;
+        assert_eq!(native.len(), 2);
+        for item in native {
+            let expected = if item.execution_id == "native-one" {
+                JobControlState::Paused
+            } else {
+                JobControlState::Running
+            };
+            assert_eq!(item.control.state, expected);
+        }
+    };
     harness
         .control_domain(control("pause-native", RunDomainAction::Pause))
         .unwrap();
-    for id in ["native-one", "native-two"] {
-        wait_status(&executor, id, ExecutionStatus::Paused);
-    }
-    assert!(view()
-        .active_executions
-        .iter()
-        .all(|item| item.control.state == JobControlState::Paused));
+    check_native();
     assert_eq!(
         executor.receipt("human-terminal").unwrap().unwrap().status,
         ExecutionStatus::Running
@@ -596,9 +638,7 @@ fn terminal_runs_keep_owned_native_work_visible_and_controllable() {
     harness
         .control_domain(control("resume-native", RunDomainAction::Resume))
         .unwrap();
-    for id in ["native-one", "native-two"] {
-        wait_status(&executor, id, ExecutionStatus::Running);
-    }
+    check_native();
     assert_eq!(
         harness.get_run("finished-owner").unwrap().status,
         RunStatus::Completed
@@ -653,6 +693,20 @@ fn native_registration_precedes_launch_and_obeys_later_session_pause() {
         ExecutionStatus::Queued
     );
     assert!(!executor.workspace().root().join("admitted").exists());
+    let observer_work = |id: &str, follow| {
+        let mut observer = spec(&executor, id, "agent_loop-one", "project");
+        observer.domain.kind = DomainKind::Observer;
+        observer.domain.follow_session_control = follow;
+        harness.submit_run(observer).unwrap();
+        harness.prepare_owned_execution(ExecutionRequest {
+            execution_id: id.into(),
+            run_id: Some(id.into()),
+            command: vec!["sh".into(), "-c".into(), format!("printf once >> {id}")],
+            ..Default::default()
+        }, None).unwrap()
+    };
+    let automatic = observer_work("automatic", Some(true));
+    let manual = observer_work("manual", None);
     harness
         .control_domain(RunDomainControlRequest {
             command_id: "pause-after-native-admission".into(),
@@ -663,7 +717,12 @@ fn native_registration_precedes_launch_and_obeys_later_session_pause() {
         })
         .unwrap();
     prepared.launch().unwrap();
+    automatic.launch().unwrap();
+    manual.launch().unwrap();
     wait_status(&executor, "admitted-native", ExecutionStatus::Paused);
+    wait_status(&executor, "automatic", ExecutionStatus::Paused);
+    wait_status(&executor, "manual", ExecutionStatus::Completed);
+    assert!(!executor.workspace().root().join("automatic").exists());
     assert!(!executor.workspace().root().join("admitted").exists());
     let mut new_request = request.clone();
     new_request.execution_id = "too-late".into();
@@ -684,6 +743,10 @@ fn native_registration_precedes_launch_and_obeys_later_session_pause() {
         })
         .unwrap();
     wait_status(&executor, "admitted-native", ExecutionStatus::Completed);
+    for id in ["automatic", "manual"] {
+        wait_status(&executor, id, ExecutionStatus::Completed);
+        assert_eq!(std::fs::read(executor.workspace().root().join(id)).unwrap(), b"once");
+    }
     assert_eq!(
         std::fs::read_to_string(executor.workspace().root().join("admitted")).unwrap(),
         "once\n"

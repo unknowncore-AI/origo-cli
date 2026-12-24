@@ -125,12 +125,11 @@ def rust_fields(name: str, schema: dict, indent: str, public: bool = True, tag: 
             continue
         kind = field_type(definition, "rust")
         if optional(schema, field):
-            if nullable_inner(definition) is not None:
-                if definition.get("x-rust-preserve-absence"):
-                    kind = f"Option<{kind}>"
-                    result.append(indent + '#[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_nullable")]')
-                else:
-                    result.append(indent + '#[serde(default)]')
+            if definition.get("x-rust-preserve-absence"):
+                kind = f"Option<{kind}>"
+                result.append(indent + '#[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_value")]')
+            elif nullable_inner(definition) is not None:
+                result.append(indent + '#[serde(default)]')
             else:
                 kind = f"Option<{kind}>"
                 result.append(indent + '#[serde(default, skip_serializing_if = "Option::is_none")]')
@@ -178,10 +177,9 @@ def rust_bindings(definitions: dict) -> str:
         "    Option::<T>::deserialize(deserializer)",
         "}",
         "",
-        "// Selected optional nullable projections retain omitted, null and present values.",
-        "fn present_nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>",
+        "fn present_value<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>",
         "where D: serde::Deserializer<'de>, T: Deserialize<'de> {",
-        "    Option::<T>::deserialize(deserializer).map(Some)",
+        "    T::deserialize(deserializer).map(Some)",
         "}",
         "",
     ]

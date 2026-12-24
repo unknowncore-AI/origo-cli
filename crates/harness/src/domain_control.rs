@@ -310,12 +310,13 @@ impl Harness {
             command_id: format!("domain-jobs-{}", request.command_id),
             scope: result.scope.clone(), session_id: result.session_id.clone(), loop_id: None,
             origin_run_id: None,
+            execution_ids: None,
             action: match request.action {
                 RunDomainAction::Pause => JobControlAction::Pause,
                 RunDomainAction::Resume => JobControlAction::Resume,
                 RunDomainAction::Cancel => JobControlAction::Cancel,
             },
-        }, &self.inner.executor)?) };
+        }, &self.inner.executor, request.action != RunDomainAction::Cancel)?) };
         tx.commit()?;
         if result.state != RunDomainState::Running {
             for id in &result.run_ids { self.inner.store.notify_tool_stop(id)?; }

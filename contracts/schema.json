@@ -15777,6 +15777,16 @@
           "minLength": 1,
           "description": "Limit the control to executions owned by this original Run within the supplied scope, Session and optional Loop. Completed Runs retain control of their background jobs. Omitting this field keeps the Session or Loop selection."
         },
+        "execution_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "x-rust-preserve-absence": true,
+          "description": "Restrict control to these execution IDs within the same scope, Session, optional Loop and original Run. Omitting the list selects all matching jobs."
+        },
         "action": {
           "$ref": "#/$defs/JobControlAction"
         },

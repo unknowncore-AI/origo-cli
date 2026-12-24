@@ -11,10 +11,41 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Intent {
     pub sequence: u64,
     pub action: JobControlAction,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Control {
+    #[serde(flatten)]
+    effective: Intent,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    admission: Option<Admission>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Admission {
+    session: Intent,
+    job: Option<Intent>,
+}
+
+impl Control {
+    fn job(&self) -> Option<Intent> {
+        match &self.admission {
+            Some(hold) => hold.job,
+            None => Some(self.effective),
+        }
+    }
+}
+
+fn awaiting_start(receipt: &ExecutionReceipt) -> bool {
+    matches!(
+        receipt.status,
+        ExecutionStatus::Queued | ExecutionStatus::Paused
+    ) && receipt.pid.is_none()
+        && receipt.started_at.is_none()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -33,7 +64,7 @@ fn failure(directory: &Path) -> Result<Option<ControlFailure>> {
     }
 }
 
-pub(crate) fn intent(directory: &Path) -> Result<Option<Intent>> {
+fn control(directory: &Path) -> Result<Option<Control>> {
     match storage::read_json(&directory.join("job-control.json")) {
         Ok(value) => Ok(Some(value)),
         Err(ExecutionError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -41,8 +72,13 @@ pub(crate) fn intent(directory: &Path) -> Result<Option<Intent>> {
     }
 }
 
+pub(crate) fn intent(directory: &Path) -> Result<Option<Intent>> {
+    Ok(control(directory)?.and_then(|current| current.job()))
+}
+
 pub(crate) fn pause_requested(directory: &Path) -> Result<bool> {
-    Ok(intent(directory)?.is_some_and(|value| value.action == JobControlAction::Pause))
+    Ok(control(directory)?
+        .is_some_and(|current| current.effective.action == JobControlAction::Pause))
 }
 
 impl LocalExecutor {
@@ -51,24 +87,72 @@ impl LocalExecutor {
     /// A watch can exist before registration: retain its control here so launch
     /// observes it before starting the command, without inventing a receipt.
     pub fn control_job(&self, id: &str, action: JobControlAction, sequence: u64) -> Result<()> {
+        self.apply_control(id, Intent { action, sequence }, false)
+    }
+
+    pub fn control_admission(&self, id: &str, paused: bool, sequence: u64) -> Result<()> {
+        if self
+            .receipt_snapshot(id)?
+            .is_some_and(|r| !awaiting_start(&r))
+        {
+            return Ok(());
+        }
+        let action = if paused {
+            JobControlAction::Pause
+        } else {
+            JobControlAction::Resume
+        };
+        self.apply_control(id, Intent { action, sequence }, true)
+    }
+
+    fn apply_control(&self, id: &str, command: Intent, admission_only: bool) -> Result<()> {
         let directory = self.execution_dir(id)?;
         std::fs::create_dir_all(&directory)?;
         let lock = open_lock(&directory.join("control.lock"))?;
         FileExt::lock_exclusive(&lock)?;
-        if self
-            .receipt_snapshot(id)?
-            .is_some_and(|receipt| receipt.status.is_terminal())
+        let receipt = self.receipt_snapshot(id)?;
+        let queued = receipt.as_ref().is_none_or(awaiting_start);
+        if receipt.is_some_and(|receipt| receipt.status.is_terminal())
+            || (admission_only && !queued)
         {
             return Ok(());
         }
-        if intent(&directory)?.is_some_and(|prior| prior.sequence > sequence) {
+        let current = control(&directory)?;
+        let mut job = current.as_ref().and_then(Control::job);
+        let mut session = current.and_then(|c| c.admission).map(|a| a.session);
+        let selected = if admission_only {
+            &mut session
+        } else {
+            &mut job
+        };
+        if selected.is_some_and(|prior| prior.sequence > command.sequence) {
             return Ok(());
         }
+        *selected = Some(command);
+        let admission = session
+            .filter(|_| queued)
+            .map(|session| Admission { session, job });
+        let effective = match &admission {
+            Some(hold)
+                if hold.session.action == JobControlAction::Pause
+                    && !job.is_some_and(|intent| intent.action == JobControlAction::Cancel) =>
+            {
+                hold.session
+            }
+            _ => job.unwrap_or(command),
+        };
         storage::write_json(
             &directory.join("job-control.json"),
-            &Intent { action, sequence },
+            &Control {
+                effective,
+                admission,
+            },
         )?;
         self.resource_notify();
+        if admission_only {
+            return Ok(());
+        }
+        let Intent { action, sequence } = command;
         if action == JobControlAction::Cancel {
             if directory.join("request.json").exists() {
                 match self.request_cancel(id) {
@@ -96,7 +180,13 @@ impl LocalExecutor {
         receipt: Option<&ExecutionReceipt>,
     ) -> Result<ExecutionControl> {
         let directory = self.execution_dir(id)?;
-        let current = intent(&directory)?;
+        let current = control(&directory)?.and_then(|control| {
+            if receipt.is_none_or(awaiting_start) {
+                Some(control.effective)
+            } else {
+                control.job()
+            }
+        });
         let requested_action = if directory.join("cancel").exists() {
             Some(JobControlAction::Cancel)
         } else {
@@ -209,7 +299,7 @@ impl Suspension {
                 storage::write_json(
                     &directory.join("control-error.json"),
                     &ControlFailure {
-                        intent: current.clone(),
+                        intent: current,
                         error: error.to_string(),
                         unsupported: matches!(error, ExecutionError::Unsupported(_)),
                     },
@@ -294,6 +384,51 @@ pub(crate) fn record_suspension(directory: &Path, paused: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_session_and_job_controls_recover_in_their_own_order() {
+        let root = tempfile::tempdir().unwrap();
+        let open = || {
+            LocalExecutor::open(root.path().join("workspace"), root.path().join("state")).unwrap()
+        };
+        let executor = open();
+        let id = "prelaunch";
+        let directory = executor.execution_dir(id).unwrap();
+        executor
+            .control_job(id, JobControlAction::Pause, 1)
+            .unwrap();
+        executor.control_admission(id, true, 2).unwrap();
+        executor.control_admission(id, false, 4).unwrap();
+        drop(executor);
+        let executor = open();
+        executor.control_admission(id, true, 2).unwrap();
+        assert!(pause_requested(&directory).unwrap());
+        executor
+            .control_job(id, JobControlAction::Resume, 3)
+            .unwrap();
+        assert!(!pause_requested(&directory).unwrap());
+        executor.control_admission(id, true, 5).unwrap();
+        executor
+            .control_job(id, JobControlAction::Resume, 6)
+            .unwrap();
+        assert!(pause_requested(&directory).unwrap());
+        assert_eq!(
+            intent(&directory).unwrap().unwrap().action,
+            JobControlAction::Resume
+        );
+        executor
+            .control_job(id, JobControlAction::Cancel, 7)
+            .unwrap();
+        executor.control_admission(id, false, 8).unwrap();
+        executor
+            .control_job(id, JobControlAction::Resume, 6)
+            .unwrap();
+        assert!(directory.join("cancel").exists());
+        assert_eq!(
+            intent(&directory).unwrap().unwrap().action,
+            JobControlAction::Cancel
+        );
+    }
 
     #[test]
     fn failed_partial_pause_preserves_work_and_resume_releases_partial_suspension() {

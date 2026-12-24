@@ -3,12 +3,13 @@ from contextlib import contextmanager
 import hashlib
 from itertools import count
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from uuid import uuid4
 
 from ..database import local_path
 from ..client import HarnessError
-from ._storage import encoded, identity, normalize_scope, operation_lock
+from ..workspace_layout import tool_location
+from ._storage import encoded, identity, json_text, normalize_scope, operation_lock
 from .client import UniverseConflict
 from . import document_merge as merge
 from . import citation_settings, document_links, document_profile
@@ -24,6 +25,30 @@ class DocumentConflict(UniverseConflict):
 
 def _object_key(ref):
     return encoded([ref["origin"], ref["object_id"]])
+
+
+def _session_directory(research, spec, session_id):
+    if not session_id or research is None:
+        return None
+    session = research.store.one("SELECT workspace_root,working_directory,scope FROM research_sessions WHERE id=:id",
+                                 {"id": session_id})
+    if (session and session["workspace_root"] == spec.get("workspace_root")
+            and normalize_scope(json.loads(session["scope"])) == normalize_scope(spec["scope"])):
+        return session["working_directory"]
+
+
+def _save_location(research, spec):
+    session_id = spec.get("domain", {}).get("session_id")
+    directory = _session_directory(research, spec, session_id)
+    working = spec.get("working_directory")
+    for path in (directory, working):
+        if (not path or "\\" in path or "://" in path or PureWindowsPath(path).drive or PurePosixPath(path).is_absolute()
+                or ".." in PurePosixPath(path).parts):
+            return None
+    location = {"session_id": session_id, "working_directory": tool_location(working)}
+    if directory != working:
+        location["session_working_directory"] = tool_location(directory)
+    return location
 
 
 @contextmanager
@@ -80,6 +105,23 @@ class KnowledgeDocuments:
     def _binding(self, ref):
         return self.db.execute("SELECT * FROM knowledge_document_files WHERE key=:key",
                                {"key": _object_key(ref)}).fetchone()
+
+    def saved_from(self, research, spec, record):
+        reader = spec.get("domain", {}).get("session_id")
+        if not reader or normalize_scope(record["scope"]) != normalize_scope(spec["scope"]):
+            return None
+        source = json_text(self.db.dialect, "c.request_json", "saved_from")
+        row = self.db.execute(f"""SELECT {source} FROM knowledge_document_files f
+            JOIN knowledge_document_commands c ON c.root=f.root AND c.path=f.path
+            WHERE f.key=:key AND f.root=:root AND c.result_ref_json=:ref AND c.complete=1""",
+            {"key": _object_key(record["ref"]), "root": spec.get("workspace_root"), "ref": encoded(record["ref"])}).fetchone()
+        if row and row[0]:
+            location = json.loads(row[0])
+            directory = _session_directory(research, spec, location["session_id"])
+            saved = location.get("session_working_directory", location["working_directory"])
+            if (directory and tool_location(directory) == saved
+                    and (reader == location["session_id"] or _session_directory(research, spec, reader))):
+                return location
 
     def read(self, ref, *, scope):
         page = self.universe.read(ref, scope=scope)
@@ -223,6 +265,9 @@ class KnowledgeDocuments:
     def save(self, *, scope, command_id, kind, title, text, **options):
         return self._save(scope=scope, command_id=command_id, kind=kind, title=title, text=text, **options)
 
+    def save_from_run(self, research, spec, *, command_id, **options):
+        return self._save(_save_location(research, spec), scope=spec["scope"], command_id=command_id, **options)
+
     def sync_file(self, *, scope, command_id, base_ref, text):
         """Merge an observed file edit, reusing an already-published merged version."""
         scope = normalize_scope(scope)
@@ -285,7 +330,8 @@ class KnowledgeDocuments:
             "SELECT 1 FROM knowledge_files WHERE path_key=:key",
             {"key": identity([root, path.casefold()])}).fetchone() is not None)
 
-    def _save(self, *, scope, command_id, kind, title, text, path=None, adopt_path=None, _new_only=False, _link_key=None, **options):
+    def _save(self, saved_from=None, /, *, scope, command_id, kind, title, text, path=None, adopt_path=None,
+              _new_only=False, _link_key=None, **options):
         if kind not in {"note", "topic"} or not isinstance(title, str) or not title.strip():
             raise ValueError("Choose note or topic and a nonempty title")
         if not isinstance(text, str) or not isinstance(command_id, str) or not command_id:
@@ -309,12 +355,16 @@ class KnowledgeDocuments:
             request["path"] = requested_path
         if adopt_path is not None:
             request["adopt_path"] = adopt_path
+        accepted = encoded({**request, "saved_from": saved_from} if saved_from else request)
         key = encoded([scope, command_id])
         owner = _object_key(options["base_ref"]) if options.get("base_ref") else key
         with self._lock(owner) as check:
             row = self.db.execute("SELECT * FROM knowledge_document_commands WHERE key=:key", {"key": key}).fetchone()
-            if row and row["request_json"] != encoded(request):
-                raise UniverseConflict("conflict", "This document command already contains a different edit")
+            if row and row["request_json"] != accepted:
+                previous = json.loads(row["request_json"])
+                previous.pop("saved_from", None)
+                if encoded(previous) != encoded(request):
+                    raise UniverseConflict("conflict", "This document command already contains a different edit")
             if row and row["root"] != root:
                 raise UniverseConflict("conflict", "This document command belongs to another workspace location")
             if row and row["complete"]:
@@ -356,7 +406,7 @@ class KnowledgeDocuments:
                     with self.db.transaction(write=True, owner=("knowledge-document", key)):
                         self.db.execute("""INSERT INTO knowledge_document_commands
                             (key,request_json,root,path,plan_json) VALUES(:key,:request,:root,:path,:plan)""",
-                            {"key": key, "request": encoded(request), "root": root, "path": path, "plan": encoded(plan)})
+                            {"key": key, "request": accepted, "root": root, "path": path, "plan": encoded(plan)})
                         if _link_key is not None:
                             self.db.execute("UPDATE knowledge_document_link_sources SET command_key=:command WHERE key=:key",
                                             {"key": _link_key, "command": key})

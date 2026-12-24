@@ -937,7 +937,7 @@ fn create_session(api: &ResearchApi, task: Goal, interactive: bool) -> Result<(V
     }
     let session = materials.create(api, body, &command_id)?;
     materials.upload(api, &session).map_err(|error| format!(
-        "Session {} could not load its materials. {error}\nRepeat the request with --command-id {command_id} to continue.",
+        "Session {} could not load its materials. {error}\nAfter resolving the error, retry with the original materials and --command-id {command_id}.",
         field(&session, "id")
     ))?;
     Ok((session, command_id))

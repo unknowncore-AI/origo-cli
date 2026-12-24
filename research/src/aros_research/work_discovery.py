@@ -64,13 +64,13 @@ class PendingResearch:
         return ScopedWork(items, scopes, paged=paged)
 
     def sessions(self):
-        with self.app.service() as service:
+        with self.app.service() as service, service.db.session():
             return self._research(service, (("session", ident) for ident in service.pending_sessions()))
 
     def tools(self):
         from .core.dispatch import pending_runs
         from .storage.sql import json_array_length
-        with self.app.service() as service:
+        with self.app.service() as service, service.db.session():
             items = [("main_tools", row["id"]) for row in pending_runs(service)]
             external = json_array_length(service.db.dialect, "r.control_data", "spec", "external_tools")
             rows = service.store.all(f"""SELECT r.id FROM research_runs r
@@ -81,7 +81,7 @@ class PendingResearch:
 
     def controls(self):
         from .core.execution_control import retired_restart_commands
-        with self.app.service() as service:
+        with self.app.service() as service, service.db.session():
             rows = service.store.all("""SELECT session_id FROM research_outbox
                 WHERE operation IN ('domain_control','domain_interruption') AND state='pending'
                 GROUP BY session_id ORDER BY MIN(seq)""")
@@ -110,22 +110,22 @@ class PendingResearch:
 
     def explanations(self):
         from .step_explanations import pending
-        with self.app.service() as service:
+        with self.app.service() as service, service.db.session():
             return self._research(service, (("explanation", json.dumps(item, sort_keys=True)) for item in pending(service)))
 
     def copilot(self):
         from .observers import copilot
-        with self.app.service() as service:
+        with self.app.service() as service, service.db.session():
             return self._research(service, copilot.pending(service, positions=self.observer_positions), paged=True)
 
     def progress(self):
         from . import progress
-        with self.app.service() as service:
+        with self.app.service() as service, service.db.session():
             return self._research(service, progress.pending(service, positions=self.observer_positions), paged=True)
 
     def trace_files(self):
         from .trace_files import pending
-        with self.app.service() as service:
+        with self.app.service() as service, service.db.session():
             return self._research(service, (("trace_export", ident) for ident in pending(service, ready_only=True)))
 
     def notifications(self):
@@ -138,7 +138,7 @@ class PendingResearch:
 
     def run_statistics(self):
         from .run_statistics import pending
-        with self.app.service() as service:
+        with self.app.service() as service, service.db.session():
             return self._research(service, (("run_statistics", run_id)
                                  for run_id in pending(service, positions=self.run_statistics_positions)), paged=True)
 

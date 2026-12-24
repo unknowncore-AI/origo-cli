@@ -305,3 +305,52 @@ pub async fn disable_environment(State(host): State<Host>, Json(reference): Json
 pub async fn enable_environment(State(host): State<Host>, Json(reference): Json<aros_protocol::ExecutionEnvironmentRef>) -> Result<Json<aros_protocol::ExecutionEnvironmentDescriptor>, ApiError> {
     execution_blocking(move || host.executor.enable_environment(&reference)).await.map(Json)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Host;
+    use aros_execution::LocalExecutor;
+    use aros_harness::Harness;
+    use aros_protocol::ExecutionBackendCapabilities;
+    use axum::{
+        body::{to_bytes, Body},
+        http::{Request, StatusCode},
+    };
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn refreshing_an_existing_execution_catalog_restores_backend_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let executor =
+            Arc::new(LocalExecutor::open(root.join("workspace"), root.join("execution")).unwrap());
+        let harness = Harness::open(root.join("harness.sqlite"), executor.clone()).unwrap();
+        let app = Host::new(harness, executor.clone()).router();
+        let catalog = "System/infra/execution.json";
+        executor.workspace().write(
+            catalog,
+            br#"{"_generated":"aros-software-view:v1","format_version":1,"availability_query":"/v1/execution/backends"}"#,
+            None,
+        ).unwrap();
+
+        let get = |path: &str| {
+            app.clone()
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+        };
+        let refresh = get("/v1/execution-environments?refresh=true")
+            .await
+            .unwrap();
+        assert_eq!(refresh.status(), StatusCode::OK);
+
+        let file = executor.workspace().open_read(catalog).unwrap();
+        let view: serde_json::Value = serde_json::from_reader(file).unwrap();
+        let response = get(view["availability_query"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let backends: Vec<ExecutionBackendCapabilities> = serde_json::from_slice(&body).unwrap();
+        assert!(backends.iter().any(|backend| backend.backend_id == "local"));
+    }
+}

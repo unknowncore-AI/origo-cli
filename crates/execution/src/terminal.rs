@@ -26,7 +26,11 @@ const GRACE: Duration = Duration::from_millis(200);
 const MAX_INPUT: usize = 64 * 1024;
 
 pub(crate) fn requires_admission(executor: &LocalExecutor, request: &ExecutionRequest) -> bool {
-    executor.uses_user_environment() || request.resources.is_some() || request.limits != ExecutionLimits::default()
+    executor.uses_user_environment() || has_resource_request(request)
+}
+
+pub(crate) fn has_resource_request(request: &ExecutionRequest) -> bool {
+    request.resources.is_some() || request.limits != ExecutionLimits::default()
 }
 
 #[derive(Serialize, Deserialize)]

@@ -14,6 +14,76 @@ pub(super) struct Witness {
     pub owner_pid: Option<u32>,
 }
 
+#[cfg(target_os = "linux")]
+pub struct LocalExecutionReaper(PathBuf);
+
+#[cfg(target_os = "linux")]
+impl LocalExecutionReaper {
+    pub fn prepare(state: &Path, id: &str) -> Result<Option<Self>> {
+        use crate::{background::Launch, process::ExecutionIo};
+
+        if !state.join("local-resource-pool.json").try_exists()? {
+            return Ok(None);
+        }
+        let directory = crate::process::execution_directory(state, id)?;
+        let backend_path = directory.join("backend.json");
+        let io_path = directory.join("io.json");
+        if directory.join("resource-launch.json").try_exists()?
+            || !backend_path.try_exists()?
+            || !io_path.try_exists()?
+        {
+            return Ok(None);
+        }
+        let backend = storage::read_json(&backend_path)?;
+        if !matches!(backend, BackendConfig::Local { .. }) {
+            return Ok(None);
+        }
+        if let ExecutionIo::Terminal { .. } = storage::read_json(&io_path)? {
+            let launch: Launch = storage::read_json(&directory.join("supervisor.json"))?;
+            let request = storage::read_json(&directory.join("request.json"))?;
+            let effective = launch.options.policy.apply(&request, &backend);
+            if !crate::terminal::has_resource_request(&effective) {
+                return Ok(None);
+            }
+        }
+        crate::process_owner::enable_subreaper()?;
+        Ok(Some(Self(directory)))
+    }
+
+    pub fn wait(self, owner: libc::pid_t) -> Result<i32> {
+        use std::{io, os::unix::process::ExitStatusExt, process::ExitStatus};
+
+        let mut owner_exit = None;
+        let code = loop {
+            let mut status = 0;
+            let pid = unsafe { libc::waitpid(-1, &mut status, libc::__WALL) };
+            if pid < 0 {
+                let error = io::Error::last_os_error();
+                match error.raw_os_error() {
+                    Some(libc::EINTR) => continue,
+                    Some(libc::ECHILD) => break owner_exit.ok_or(error)?,
+                    _ => return Err(error.into()),
+                }
+            }
+            if pid == owner && owner_exit.is_none() {
+                owner_exit = Some(ExitStatus::from_raw(status).code().unwrap_or(1));
+            }
+        };
+        let path = self.0.join("resource-launch.json");
+        if code != 0 && path.try_exists()? {
+            let lock = crate::process::open_lock(&self.0.join("owner.lock"))?;
+            fs2::FileExt::lock_exclusive(&lock)?;
+            let mut witness: Witness = storage::read_json(&path)?;
+            if witness.owner_pid == Some(owner as u32) && witness.phase != "finished" {
+                witness.phase = "finished".into();
+                witness.pid = None;
+                storage::write_json(&path, &witness)?;
+            }
+        }
+        Ok(code)
+    }
+}
+
 pub(crate) struct LocalLaunch<'a> {
     path: Option<PathBuf>,
     owner: Option<&'a crate::process_owner::ProcessOwner>,

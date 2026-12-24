@@ -660,9 +660,11 @@ impl LocalExecutor {
         let path = scratch.path();
         storage::write_json(&path.join("io.json"), &ExecutionIo::Pipes)?;
         let mut receipt = new_receipt(probe);
+        let pooled = self.local_resources.get().is_some();
         supervise(
             probe, &self.workspace, self.workspace.root(), directory, &mut receipt,
-            ProcessMode::Preparation { scratch: path }, self.process_owner.as_deref(),
+            ProcessMode::Preparation { scratch: path, pooled },
+            self.process_owner.as_deref(),
         )?;
         if receipt.status == aros_protocol::ExecutionStatus::Cancelled {
             return Err(backends::invalid("Python activation cancelled"));
@@ -676,6 +678,9 @@ impl LocalExecutor {
                 receipt.error.as_deref().unwrap_or(""),
                 String::from_utf8_lossy(&error)
             )));
+        }
+        if pooled {
+            std::fs::remove_file(directory.join("resource-launch.json"))?;
         }
         Ok(())
     }

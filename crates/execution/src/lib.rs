@@ -78,6 +78,8 @@ pub use filesystem_access::{ensure_filesystem_access, local_filesystem_access, r
 pub use aros_protocol::{ExternalAccess, FilesystemAccessSupport};
 mod process_input;
 mod resources;
+#[cfg(target_os = "linux")]
+pub use resources::native::LocalExecutionReaper;
 pub use resources::{
     LocalGpuCapacity, LocalResourceCapacity, LocalResourcePool, LocalResourcePoolConfig, UserEnvironmentResources,
     LocalResourceSnapshot, LocalResourceUsage,

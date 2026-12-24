@@ -414,6 +414,22 @@ fn preparation_results_reach_explicit_loop_recipients_without_moving_execution()
     assert!(!same_loop(&preparation.domain, &core.spec.domain));
 }
 
+// A failed assertion must leave the execution directory in place until the
+// supervisors have seen the cancellations, including for paused children.
+struct CancelOnPanic<'a>(&'a LocalExecutor, &'a [&'a str]);
+
+impl Drop for CancelOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            for id in self.1 {
+                if self.0.cancel(id).is_ok() {
+                    let _ = self.0.wait(id, Duration::from_secs(5));
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn manual_job_pause_survives_session_resume_and_an_old_job_resume() {
     let root = tempfile::tempdir().unwrap();
@@ -427,6 +443,7 @@ fn manual_job_pause_survives_session_resume_and_an_old_job_resume() {
     harness
         .submit_run(spec(&executor, "foreign", "agent_loop-two", "other-project"))
         .unwrap();
+    let _jobs = CancelOnPanic(&executor, &["owned", "foreign"]);
     watch(
         &harness,
         &executor,
@@ -531,6 +548,7 @@ fn terminal_runs_keep_owned_native_work_visible_and_controllable() {
     let run = spec(&executor, "finished-owner", "agent_loop-one", "project");
     let scope = run.scope.clone();
     harness.submit_run(run).unwrap();
+    let _jobs = CancelOnPanic(&executor, &["native-one", "native-two", "human-terminal"]);
     for (id, run) in [
         ("native-one", Some("finished-owner")),
         ("native-two", Some("finished-owner")),

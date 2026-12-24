@@ -11,6 +11,7 @@ mod postgres;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RequestForecast {
     pub request_tokens: Option<u64>,
+    pub input_only: bool,
     pub remaining_closing_tokens: Option<u64>,
     pub closing_tokens: Option<u64>,
     pub last_work_and_answer_tokens: Option<u64>,
@@ -47,7 +48,7 @@ pub(crate) fn request_forecast(
         Some(_) => (working, final_cost(input.saturating_add(output), u64::from(policy.final_turns)), full_closing(input)),
         None => (working, full_closing(input.saturating_add(output)), full_closing(input)),
     };
-    RequestForecast { request_tokens: Some(request), remaining_closing_tokens: Some(remaining), closing_tokens: Some(closing),
+    RequestForecast { request_tokens: Some(request), input_only: false, remaining_closing_tokens: Some(remaining), closing_tokens: Some(closing),
         last_work_and_answer_tokens: Some(working.saturating_add(final_cost(input.saturating_add(output), 1))) }
 }
 
@@ -71,8 +72,12 @@ fn attempt_selection(group: bool) -> &'static str {
     } else { "u.run_id=?1" }
 }
 
+fn imported_selection(group: bool) -> &'static str {
+    if group { "run_id IN (SELECT run_id FROM run_budget_groups WHERE group_id=?1)" } else { "run_id=?1" }
+}
+
 fn known_usage(db: &Connection, id: &str, group: bool) -> Result<(u64, u64, u64)> {
-    let imported = if group { "run_id IN (SELECT run_id FROM run_budget_groups WHERE group_id=?1)" } else { "run_id=?1" };
+    let imported = imported_selection(group);
     let selection = attempt_selection(group);
     let sql = format!("WITH meters AS (SELECT a.status,u.total_tokens,u.input_tokens,u.output_tokens FROM attempt_usage u JOIN model_attempts a ON a.attempt_id=u.attempt_id WHERE {selection} UNION ALL SELECT status,total_tokens,input_tokens,output_tokens FROM imported_attempt_usage WHERE {imported}) SELECT CAST(COALESCE(SUM(CASE WHEN status!='requesting' THEN COALESCE(total_tokens,COALESCE(input_tokens,0)+COALESCE(output_tokens,0)) ELSE 0 END),0) AS BIGINT),CAST(COALESCE(SUM(CASE WHEN status!='requesting' AND total_tokens IS NULL THEN 1 ELSE 0 END),0) AS BIGINT),CAST(COALESCE(SUM(CASE WHEN status='requesting' THEN 1 ELSE 0 END),0) AS BIGINT) FROM meters");
     let (mut known, mut unknown, mut in_flight): (u64,u64,u64) = db.query_row(Sql::new("budget usage counts", &sql, &sql.replace("?1", "$1")), [id],
@@ -91,7 +96,10 @@ fn known_usage(db: &Connection, id: &str, group: bool) -> Result<(u64, u64, u64)
 
 pub(crate) fn provisional(db: &Connection, id: &str, group: bool) -> Result<u64> {
     let selection = attempt_selection(group);
-    let sql = format!("WITH amounts AS (SELECT a.status,u.total_tokens,u.estimated_total_tokens,COALESCE(u.total_tokens,COALESCE(u.input_tokens,0)+COALESCE(u.output_tokens,0)) AS known FROM attempt_usage u JOIN model_attempts a ON a.attempt_id=u.attempt_id WHERE {selection}) SELECT CAST(COALESCE(SUM(CASE WHEN status='requesting' THEN CASE WHEN COALESCE(estimated_total_tokens,0)>known THEN estimated_total_tokens ELSE known END WHEN total_tokens IS NULL AND estimated_total_tokens>known THEN estimated_total_tokens-known ELSE 0 END),0) AS BIGINT) FROM amounts");
+    let imported = imported_selection(group);
+    let sql = format!("WITH amounts AS (SELECT a.status,u.total_tokens,u.estimated_total_tokens,COALESCE(u.total_tokens,COALESCE(u.input_tokens,0)+COALESCE(u.output_tokens,0)) AS known FROM attempt_usage u JOIN model_attempts a ON a.attempt_id=u.attempt_id WHERE {selection}
+        UNION ALL SELECT status,total_tokens,NULL,COALESCE(total_tokens,COALESCE(input_tokens,0)+COALESCE(output_tokens,0))
+        FROM imported_attempt_usage WHERE status='requesting' AND {imported}) SELECT CAST(COALESCE(SUM(CASE WHEN status='requesting' THEN CASE WHEN COALESCE(estimated_total_tokens,0)>known THEN estimated_total_tokens ELSE known END WHEN total_tokens IS NULL AND estimated_total_tokens>known THEN estimated_total_tokens-known ELSE 0 END),0) AS BIGINT) FROM amounts");
     let active: u64 = db.query_row(Sql::new("provisional attempt occupancy", &sql, &sql.replace("?1", "$1")), [id], |row| row.get(0))?;
     let retired: u64 = if group { db.query_row(Sql::new("retired provisional occupancy",
         "SELECT CAST(COALESCE(SUM(provisional_tokens),0) AS BIGINT) FROM retired_run_usage WHERE group_id=?1",
@@ -139,6 +147,7 @@ fn observe(
         "known_total_tokens": known, "provisional_attempt_tokens": provisional,
         "other_closing_tokens": reserved, "unknown_closing_reservations": unknown_reservations,
         "remaining_tokens_upper_bound": remaining, "requested_tokens": required,
+        "remaining_before_reservations": limit.saturating_sub(known),
         "unknown_attempts": unknown, "in_flight_attempts": in_flight
     })))
 }
@@ -147,8 +156,8 @@ pub(crate) fn group_pressure(db: &Connection, group: &str, limit: u64, required:
     observe(db, "", Some(group), limit, required, false)
 }
 
-pub(crate) fn competing_pressure(
-    db: &Connection, snapshot: &RunSnapshot, group_limit: Option<u64>, required: Option<u64>,
+pub(crate) fn admission_pressure(
+    db: &Connection, snapshot: &RunSnapshot, group_limit: Option<u64>, required: Option<u64>, input_only: bool,
 ) -> Result<Vec<Value>> {
     let mut pressure = Vec::new();
     let run = &snapshot.spec.run_id;
@@ -156,9 +165,38 @@ pub(crate) fn competing_pressure(
         pressure.extend(observe(db, run, None, limit, required, true)?);
     }
     if let Some(limit) = group_limit {
-        pressure.extend(observe(db, run, snapshot.spec.budget_group_id.as_deref(), limit, required, true)?);
+        pressure.extend(observe(db, run, snapshot.spec.budget_group_id.as_deref(), limit, required, !input_only)?);
     }
     Ok(pressure)
+}
+
+pub(crate) fn wait_error(pressure: Vec<Value>, input: Option<u64>) -> ErrorInfo {
+    let available = pressure.iter().find(|item| item["scope"] == "budget_group")
+        .and_then(|item| item["remaining_before_reservations"].as_u64());
+    let (code, message) = match (input, available) {
+        (Some(tokens), Some(left)) if tokens > left => (
+            "budget_input_too_large",
+            format!("The estimated input needs {tokens} tokens. The shared allowance has {left} left before reservations."),
+        ),
+        _ => (
+            "budget_headroom_reserved",
+            "Available model allowance is reserved for in-flight requests and retained closing work.".into(),
+        ),
+    };
+    ErrorInfo { code: code.into(), message, retryable: true,
+        details: [("token_budgets".into(), Value::Array(pressure))].into() }
+}
+
+// Refused before generation. Keep the unknown usage and original forecast
+// visible, but release its hold. A disconnect or an incomplete stream is ambiguous.
+pub(crate) fn release_rejected(db: &Transaction, attempt: &str, error: &ErrorInfo) -> Result<bool> {
+    if error.details.get("generation_rejected") != Some(&Value::Bool(true)) {
+        return Ok(false);
+    }
+    Ok(db.execute(Sql::new("release rejected request",
+        "UPDATE attempt_usage SET estimated_total_tokens=NULL WHERE attempt_id=?1 AND total_tokens IS NULL AND estimated_total_tokens IS NOT NULL",
+        "UPDATE attempt_usage SET estimated_total_tokens=NULL WHERE attempt_id=$1 AND total_tokens IS NULL AND estimated_total_tokens IS NOT NULL"),
+        [attempt])? > 0)
 }
 
 pub(crate) fn pressure(db: &Connection, snapshot: &RunSnapshot, required: u64) -> Result<Vec<Value>> {
@@ -331,7 +369,7 @@ mod tests {
     }
 
     fn forecast(request: u64, remaining: u64, closing: u64) -> RequestForecast {
-        RequestForecast { request_tokens: Some(request), remaining_closing_tokens: Some(remaining), closing_tokens: Some(closing),
+        RequestForecast { request_tokens: Some(request), input_only: false, remaining_closing_tokens: Some(remaining), closing_tokens: Some(closing),
             last_work_and_answer_tokens: Some(closing) }
     }
 

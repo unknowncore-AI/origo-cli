@@ -306,8 +306,12 @@ impl Harness {
                         .filter(|(index, message)| snapshot.messages.get(*index) != Some(*message))
                         .map(|(index, message)| crate::store::messages::PreparedMessage::new(index, message))
                         .collect::<Result<Vec<_>>>()?;
-                    let forecast = budgets::request_forecast(&snapshot, &selected_model, estimate.as_ref(), pending.is_some(),
+                    let mut forecast = budgets::request_forecast(&snapshot, &selected_model, estimate.as_ref(), pending.is_some(),
                         crate::output_continuation::unfinished_response(&snapshot.messages).is_some());
+                    if forecast.request_tokens.is_none() && harness.has_limited_group(&snapshot)? {
+                        forecast.request_tokens = Some(crate::context_pressure::prepared_input_tokens(&request)?);
+                        forecast.input_only = true;
+                    }
                     Ok(harness
                         .begin_attempt_prepared(id, snapshot.revision, pending.map(|(id, _)| id), &request, &selected_model, &prepared, &forecast)?
                         .map(|identity| PreparedAttempt::Request(identity, selected_model, Arc::new(request)))
@@ -723,7 +727,8 @@ impl Harness {
         error: &HarnessError,
         status: &str,
     ) -> Result<()> {
-        let error_body = serde_json::to_string(&error.info())?;
+        let info = error.info();
+        let error_body = serde_json::to_string(&info)?;
         let settled = |db: &aros_storage::Connection| -> Result<bool> {
             Ok(db.query_row(crate::store::queries::ATTEMPT_ERROR_SETTLED,
                 params![id, turn_id, attempt_id, status, error_body], |row| row.get(0))?)
@@ -742,6 +747,9 @@ impl Harness {
                 if usage.total_tokens.is_some() {
                     return budgets::reservation_released(transaction, snapshot);
                 }
+            }
+            if budgets::release_rejected(transaction, attempt_id, &info)? {
+                return budgets::reservation_released(transaction, snapshot);
             }
             Ok(Vec::new())
         }).and_then(|ready| self.inner.store.notify_states(&ready))
@@ -927,7 +935,8 @@ impl Harness {
                     let usage=budgets::run_usage(transaction,&id)?;
                     let run_ready=(pending || snapshot.spec.budget.max_turns.is_none_or(|limit| snapshot.turn_count<limit))
                         && snapshot.spec.budget.max_total_tokens.is_none_or(|limit|usage.known_total_tokens<limit);
-                    if run_ready && budgets::admission(transaction,&id)?.is_none() {
+                    let input_blocked = snapshot.error.as_ref().is_some_and(|error| error.code == "budget_input_too_large");
+                    if run_ready && !input_blocked && budgets::admission(transaction,&id)?.is_none() {
                         snapshot.status=RunStatus::Ready;snapshot.waiting_reason=None;snapshot.error=None;
                         emit(transaction,snapshot,RunEventKind::StatusChanged,json!({"status":"ready","reason":"budget_usage_reconciled"}))?;
                     }

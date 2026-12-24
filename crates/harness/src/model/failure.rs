@@ -82,7 +82,13 @@ impl HttpErrorContext {
             .ok()
             .or_else(|| xml_error(bytes))
             .unwrap_or(Value::Null);
-        self.provider(Some(status), &body, retry_after)
+        let mut error = self.provider(Some(status), &body, retry_after);
+        if let HarnessError::Model { details, .. } = &mut error {
+            if matches!(status, 401 | 402 | 403 | 429) {
+                details.insert("generation_rejected".into(), true.into());
+            }
+        }
+        error
     }
 
     pub(super) fn provider(

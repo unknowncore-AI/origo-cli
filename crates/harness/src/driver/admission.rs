@@ -65,19 +65,17 @@ impl Harness {
                 else if last_work { forecast.last_work_and_answer_tokens.unwrap_or(request) }
                 else { request }
             });
-            let pressure = budgets::competing_pressure(transaction, snapshot, group_limit, required)?;
+            let pressure = budgets::admission_pressure(transaction, snapshot, group_limit, required, forecast.input_only)?;
             if !pressure.is_empty() {
                 if snapshot.spec.finalization.is_some() && required != forecast.request_tokens
-                    && budgets::competing_pressure(transaction, snapshot, group_limit, forecast.request_tokens)?.is_empty()
+                    && budgets::admission_pressure(transaction, snapshot, group_limit, forecast.request_tokens, false)?.is_empty()
                 {
                     crate::finalization::budget_closing(transaction, snapshot, &pressure, forecast)?;
                     return Ok(None);
                 }
                 snapshot.status = RunStatus::Waiting;
                 snapshot.waiting_reason = Some(if pressure.iter().any(|item| item["scope"] == "budget_group") { "budget_group" } else { "budget" }.into());
-                snapshot.error = Some(ErrorInfo { code: "budget_headroom_reserved".into(),
-                    message: "Available model allowance is reserved for in-flight requests and retained closing work.".into(),
-                    retryable: true, details: [("token_budgets".into(), json!(pressure))].into() });
+                snapshot.error = Some(budgets::wait_error(pressure, forecast.request_tokens.filter(|_| forecast.input_only)));
                 emit(transaction, snapshot, RunEventKind::StatusChanged, json!({"status":snapshot.status,"waiting_reason":snapshot.waiting_reason,"error":snapshot.error}))?;
                 return Ok(None);
             }
@@ -102,7 +100,7 @@ impl Harness {
             transaction.execute(crate::store::queries::INSERT_ATTEMPT_USAGE,params![attempt_id,id])?;
             let allocated = budgets::retain_reservation(transaction, snapshot, model, &attempt_id, forecast, group_limit)?;
             emit(transaction,snapshot,RunEventKind::TurnStarted,json!({"turn_id":turn_id,"attempt_id":attempt_id,"turn_count":snapshot.turn_count,"model":model,"finalization":snapshot.finalization,
-                "budget_forecast":{"request_tokens":forecast.request_tokens,"remaining_closing_tokens":forecast.remaining_closing_tokens,"allocated_closing_tokens":allocated}}))?;
+                "budget_forecast":{"request_tokens":forecast.request_tokens,"input_only":forecast.input_only,"remaining_closing_tokens":forecast.remaining_closing_tokens,"allocated_closing_tokens":allocated}}))?;
             Ok(Some((turn_id,attempt_id)))
         })
     }

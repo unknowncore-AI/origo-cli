@@ -163,6 +163,27 @@ fn persistence_fixture(root: &std::path::Path) -> (Harness, rusqlite::Connection
 }
 
 #[tokio::test]
+async fn first_embedding_waits_for_enough_input_allowance_without_creating_an_attempt() {
+    let root = tempfile::tempdir().unwrap();
+    let (h, _, _) = persistence_fixture(root.path());
+    let provider = provider().await;
+    provider.release.add_permits(1);
+    let first = request(&provider.url, "index-window");
+    budget(&h, 1, "too-small");
+    let waiting = h.embeddings(first.clone()).await.unwrap();
+    assert_eq!(waiting.status, "waiting");
+    assert_eq!(waiting.error.unwrap().code, "budget_input_too_large");
+    assert!(waiting.attempt_id.is_none());
+    assert!(provider.requests.lock().unwrap().is_empty());
+    budget(&h, 2, "fits");
+    let reply = h.embeddings(first.clone()).await.unwrap();
+    assert_eq!(reply.status, "completed");
+    assert_eq!(h.embeddings(first).await.unwrap(), reply);
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+    assert_eq!(h.budget_group("knowledge").unwrap().usage.known_total_tokens, 7);
+}
+
+#[tokio::test]
 async fn received_embedding_retries_storage_without_holding_model_admission() {
     let root = tempfile::tempdir().unwrap();
     let (harness, writer, admission) = persistence_fixture(root.path());

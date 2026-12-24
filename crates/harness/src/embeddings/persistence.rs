@@ -148,6 +148,15 @@ pub(super) fn admit(
     key: &str,
     request: &EmbeddingRequest,
 ) -> Result<std::result::Result<String, EmbeddingResponse>> {
+    admit_prepared(h, key, request, None)
+}
+
+fn admit_prepared(
+    h: &Harness,
+    key: &str,
+    request: &EmbeddingRequest,
+    measured: Option<u64>,
+) -> Result<std::result::Result<String, EmbeddingResponse>> {
     let mut db = h
         .inner
         .store
@@ -191,12 +200,19 @@ pub(super) fn admit(
     };
     let estimated = if let Some(limit) = budget.max_total_tokens {
         let estimate = crate::budgets::operation_estimate(&tx, &request.budget_group_id, &model, &body(request))?;
-        if let Some(pressure) = crate::budgets::group_reservation_pressure(&tx, &request.budget_group_id, limit, estimate)? {
-            let mut error = failure("budget_headroom_reserved", "Workspace allowance is reserved for in-flight requests and retained closing work", true);
-            error.details.insert("token_budgets".into(), json!([pressure]));
-            return Ok(Err(waiting(request, error)));
+        let Some(tokens) = estimate.or(measured) else {
+            // No route history. Measure outside the writer, then recheck the
+            // allowance and competing requests in the admitting transaction.
+            drop(tx);
+            drop(db);
+            let bpe = tiktoken_rs::o200k_base_singleton();
+            let tokens = request.input.iter().map(|text| bpe.count_ordinary(text) as u64).sum();
+            return admit_prepared(h, key, request, Some(tokens));
+        };
+        if let Some(pressure) = crate::budgets::group_reservation_pressure(&tx, &request.budget_group_id, limit, Some(tokens))? {
+            return Ok(Err(waiting(request, crate::budgets::wait_error(vec![pressure], Some(tokens)))));
         }
-        estimate
+        Some(tokens)
     } else { None };
     tx.execute(Sql::new("admit embedding attempt",
         "INSERT INTO model_attempts(attempt_id,operation_key,status,started_at,request) VALUES(?1,?2,'requesting',?3,?4)",
@@ -238,7 +254,10 @@ pub(super) fn finish(
         params![attempt,if error.is_some() { "failed" } else { "completed" },now(),
             raw.map(serde_json::to_string).transpose()?,error.map(serde_json::to_string).transpose()?])?;
     let reported = crate::budgets::recover_attempt_usage(&tx, attempt)?;
-    let ready = if reported.is_some_and(|usage| usage.total_tokens.is_some()) {
+    let released = if let Some(error) = error {
+        crate::budgets::release_rejected(&tx, attempt, error)?
+    } else { false };
+    let ready = if released || reported.is_some_and(|usage| usage.total_tokens.is_some()) {
         crate::budgets::group_reservation_released(&tx, &request.budget_group_id, None)?
     } else { Vec::new() };
     crate::costs::record(&tx, attempt)?;

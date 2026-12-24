@@ -469,6 +469,10 @@ pub(crate) fn finish(db: &Connection) -> Result<()> {
         })?
         .parse::<u32>()
         .map_err(|_| HarnessError::Configuration("invalid Harness schema version".into()))?;
+    // Versions 1 and 2 have just been split into version 3. The online
+    // preparer requires version 5 or later, so finish these older layouts
+    // under the existing exclusive upgrade transaction.
+    let offline_upgrade = matches!(version, 3 | 4);
     if !prepared && matches!(version, 5 | 6) {
         for table in TABLES {
             if has_rows(db, table, false)? {
@@ -491,7 +495,11 @@ pub(crate) fn finish(db: &Connection) -> Result<()> {
             }
         }
         if has_rows(db, table, true)? {
-            return Err(needs_preparation());
+            if !offline_upgrade {
+                return Err(needs_preparation());
+            }
+            super::backfill(db)?;
+            break;
         }
     }
     for (name, table, definition) in INDEXES {
@@ -507,11 +515,11 @@ pub(crate) fn finish(db: &Connection) -> Result<()> {
             ))?;
         } else {
             let source = TABLES.iter().find(|source| source.name == table).unwrap();
-            if has_rows(db, *source, false)? {
+            if !offline_upgrade && has_rows(db, *source, false)? {
                 return Err(needs_preparation());
             }
             db.execute_batch(Sql::new(
-                "initialize empty content index",
+                "initialize content index",
                 "",
                 &format!("DROP INDEX IF EXISTS {name}; CREATE INDEX {name} ON {table}{definition}"),
             ))?;

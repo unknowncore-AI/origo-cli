@@ -537,6 +537,9 @@ class ResearchTools:
                     value = read_source(service, self.research, args["ref"], scope=spec["scope"],
                                         session_id=spec.get("domain", {}).get("session_id"),
                                         offset=args.get("offset", 0), limit=limit, pointer=args.get("pointer"))
+                    if value["object"].get("kind") in {"note", "topic"}:
+                        if location := service.documents().saved_from(self.research, spec, value["object"]):
+                            value["saved_from"] = location
                     from .knowledge.activity_access import record_read
                     record_read(service, value, scope=spec["scope"], operation_id=key,
                                 session_id=spec.get("domain", {}).get("session_id"),
@@ -601,8 +604,7 @@ class ResearchTools:
                                      else spec.get("working_directory", "."))
                         saving["path"] = source_path(args["path"], spec["workspace_root"],
                             directory, gateway=self.gateway).relative_to(Path(spec["workspace_root"]).resolve()).as_posix()
-                    value = service.documents(**reference_options).save(scope=spec["scope"], command_id=key,
-                        **saving)
+                    value = service.documents(**reference_options).save_from_run(self.research, spec, command_id=key, **saving)
                 elif action == "entries":
                     read_scope = reference_options["reference_scope"](args["ref"]) if reference_options else spec["scope"]
                     value = service.collection_entries(args["ref"], scope=read_scope, path=args.get("path", ""),

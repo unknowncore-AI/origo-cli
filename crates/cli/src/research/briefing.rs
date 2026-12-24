@@ -260,6 +260,12 @@ pub(super) struct Materials {
     references: Vec<String>,
 }
 
+fn rejected_field(error: &dyn std::error::Error, name: &str) -> bool {
+    error.to_string() == format!(
+        "HTTP 400 Bad Request: ResearchService.create_session() got an unexpected keyword argument '{name}'"
+    )
+}
+
 impl Materials {
     pub(super) fn create(&self, api: &ResearchApi, mut body: Value, id: &str) -> Result<Value> {
         if !self.files.is_empty() {
@@ -276,24 +282,35 @@ impl Materials {
                 .collect::<serde_json::Map<_, _>>()
                 .into();
         }
-        if self.references.is_empty() {
+        if self.references.is_empty() && self.files.is_empty() {
             return api.command(&["sessions"], body, Some(id.into()));
         }
-        body["briefing_references"] = serde_json::to_value(&self.references)?;
+        if !self.references.is_empty() {
+            body["briefing_references"] = serde_json::to_value(&self.references)?;
+        }
         body["command_id"] = id.into();
         let submit = |body: &Value| api.request(&["sessions"], &[], Some(body));
         let result = submit(&body).or_else(|error| {
-            if error.to_string() != "HTTP 400 Bad Request: ResearchService.create_session() got an unexpected keyword argument 'briefing_references'" {
+            if self.references.is_empty() || !rejected_field(&*error, "briefing_references") {
                 return Err(error);
             }
-            let Value::Object(fields) = &mut body else { return Err(error) };
+            let Value::Object(fields) = &mut body else {
+                return Err(error);
+            };
             fields.remove("briefing_references");
             body["goal"] = format!(
                 "{}\n\n## Research materials\n\n- {}",
                 field(&body, "goal"),
                 self.references.join("\n- ")
-            ).into();
+            )
+            .into();
             submit(&body)
+        });
+        let result = result.map_err(|error| {
+            if !self.files.is_empty() && rejected_field(&*error, "briefing_sha256") {
+                return "Update the Research service before using --briefing. This server cannot match retries to the original files. No files were uploaded.".into();
+            }
+            error
         });
         ResearchApi::command_result(result, id)
     }

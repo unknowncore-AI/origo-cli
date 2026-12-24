@@ -1,9 +1,12 @@
 use super::{checked, endpoint, field, input_text, ResearchApi, Result, Value};
 use aros_protocol::ResearchMessageSourceInput;
 use clap::Args;
+use reqwest::blocking::Body;
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -79,6 +82,14 @@ impl GoalInput {
                 );
             }
         }
+        let files = files
+            .into_iter()
+            .map(|(name, path)| {
+                let file = Material::read(path)
+                    .map_err(|e| format!("Cannot read briefing/{name}: {e}"))?;
+                Ok((name, file))
+            })
+            .collect::<Result<_>>()?;
         Ok((goal, Materials { files, references }, selected))
     }
 }
@@ -180,8 +191,72 @@ fn collect(path: &Path, base: &Path, files: &mut BTreeMap<String, PathBuf>) -> R
     Ok(())
 }
 
+struct Material {
+    path: PathBuf,
+    sha256: String,
+    size: u64,
+}
+
+impl Material {
+    fn read(path: PathBuf) -> io::Result<Self> {
+        let mut digest = Sha256::new();
+        let size = io::copy(&mut fs::File::open(&path)?, &mut digest)?;
+        Ok(Self {
+            path,
+            size,
+            sha256: format!("{:x}", digest.finalize()),
+        })
+    }
+
+    fn body(&self) -> io::Result<Body> {
+        let file = fs::File::open(&self.path)?;
+        if file.metadata()?.len() != self.size {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Briefing file size changed",
+            ));
+        }
+        Ok(Body::sized(
+            Upload {
+                file: file.take(self.size),
+                digest: Sha256::new(),
+                expected: self.sha256.clone(),
+            },
+            self.size,
+        ))
+    }
+}
+
+// The source can change while the session is being created. Keep the last
+// bytes out of the request unless it still matches the accepted material.
+struct Upload {
+    file: io::Take<fs::File>,
+    digest: Sha256,
+    expected: String,
+}
+
+impl Read for Upload {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.file.limit() == 0 || buffer.is_empty() {
+            return Ok(0);
+        }
+        let n = self.file.read(buffer)?;
+        self.digest.update(&buffer[..n]);
+        if n == 0
+            || (self.file.limit() == 0
+                && format!("{:x}", self.digest.finalize_reset()) != self.expected)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Briefing file changed during upload",
+            ));
+        }
+        Ok(n)
+    }
+}
+
 pub(super) struct Materials {
-    files: BTreeMap<String, PathBuf>,
+    files: BTreeMap<String, Material>,
     references: Vec<String>,
 }
 
@@ -193,6 +268,12 @@ impl Materials {
                 .keys()
                 .map(String::as_str)
                 .collect::<Vec<_>>()
+                .into();
+            body["briefing_sha256"] = self
+                .files
+                .iter()
+                .map(|(name, file)| (name.clone(), Value::from(file.sha256.as_str())))
+                .collect::<serde_json::Map<_, _>>()
                 .into();
         }
         if self.references.is_empty() {
@@ -222,12 +303,13 @@ impl Materials {
         if self.files.is_empty() || !session["current_loop"].is_null() {
             return Ok(());
         }
-        let (url, root) = if let Some(route) = &api.shared {
+        let (url, asset, root) = if let Some(route) = &api.shared {
             let mut route = route.clone();
             route.session = Some(field(session, "id").into());
             route.area = Some("workspace".into());
             (
                 route.files(&api.base, &["files", "content"])?,
+                route.files(&api.base, &["files", "asset"])?,
                 "briefing".to_owned(),
             )
         } else {
@@ -236,18 +318,40 @@ impl Materials {
                 .ok_or("Missing session workspace.")?;
             (
                 endpoint(&api.base, &["v1", "files", "content"])?,
+                endpoint(&api.base, &["v1", "files", "asset"])?,
                 format!("{cwd}/briefing"),
             )
         };
         for (name, source) in &self.files {
-            let file = fs::File::open(source).map_err(|e| format!("{}: {e}", source.display()))?;
+            let query = [("path", format!("{root}/{name}"))];
             let response = api
                 .client
                 .put(url.clone())
-                .query(&[("path", format!("{root}/{name}"))])
+                .query(&query)
+                .header(reqwest::header::IF_NONE_MATCH, "*")
                 .header("content-type", "application/octet-stream")
-                .body(file)
-                .send()?;
+                .body(
+                    source
+                        .body()
+                        .map_err(|e| format!("{}: {e}", source.path.display()))?,
+                )
+                .send()
+                .map_err(|e| format!("Could not upload {name}: {e}"))?;
+            if response.status() == reqwest::StatusCode::CONFLICT {
+                let error: aros_protocol::ErrorInfo = response.json()?;
+                if error.code != "conflict" {
+                    return Err(format!("Could not upload {name}: {}", error.message).into());
+                }
+                let saved: Value =
+                    checked(api.client.get(asset.clone()).query(&query).send()?)?.json()?;
+                if saved["sha256"].as_str() == Some(source.sha256.as_str()) {
+                    continue;
+                }
+                return Err(format!(
+                    "briefing/{name} has different contents. The existing file was kept."
+                )
+                .into());
+            }
             checked(response).map_err(|e| format!("Could not upload {name}: {e}"))?;
         }
         Ok(())

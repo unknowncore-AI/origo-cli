@@ -35,21 +35,36 @@ fn personal_user_id() -> String {
     "local".into()
 }
 
-pub(super) fn data_dir(explicit: Option<&Path>) -> Result<PathBuf> {
-    Ok(aros_state_layout::resolve_state_directory(
-        &selected_data_dir(explicit)?,
-    )?)
-}
-
 pub(super) fn selected_data_dir(explicit: Option<&Path>) -> Result<PathBuf> {
     if let Some(path) = explicit {
-        return absolute(path);
+        return Ok(std::path::absolute(path)?);
     }
     let root = env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|root| PathBuf::from(root).join(".local/state")))
         .map(|root| root.join("origo-cli"));
-    absolute(&root.ok_or("Set --data-dir to store research state.")?)
+    let path = root.ok_or("Set --data-dir to store research state.")?;
+    Ok(std::path::absolute(path)?)
+}
+
+pub(super) fn directory(path: &Path) -> Result<PathBuf> {
+    for parent in path.ancestors() {
+        let mut resolved = match fs::canonicalize(parent) {
+            Ok(root) => root,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        for part in path.strip_prefix(parent)?.components() {
+            match part {
+                std::path::Component::ParentDir => {
+                    resolved.pop();
+                }
+                _ => resolved.push(part),
+            }
+        }
+        return Ok(resolved);
+    }
+    Err(format!("Could not open the parent directory of {}", path.display()).into())
 }
 
 pub(super) fn default_workspace(data_dir: &Path) -> Result<PathBuf> {

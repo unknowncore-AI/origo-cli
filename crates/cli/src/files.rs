@@ -1,7 +1,7 @@
 use crate::{checked, endpoint, print_response};
 use aros_protocol::FileChunk;
 use clap::Subcommand;
-use reqwest::blocking::{Body, Client};
+use reqwest::blocking::Body;
 use std::{
     error::Error,
     fs::File,
@@ -159,11 +159,12 @@ fn save_download(mut source: impl io::Read, mut target: PathBuf) -> io::Result<(
 }
 
 pub fn run_scoped(
-    client: &Client,
-    base: &reqwest::Url,
+    api: &crate::research::ResearchApi,
     command: FilesCommand,
-    route: Option<&crate::research::SharedProjectRoute>,
 ) -> Result<(), Box<dyn Error>> {
+    let client = &api.client;
+    let base = &api.base;
+    let route = api.shared.as_ref();
     let file_url = |tail: &[&str]| {
         if let Some(route) = route {
             route.files(base, tail)
@@ -240,7 +241,7 @@ pub fn run_scoped(
                 println!("\nThe extracted text covers part of the document; --json includes coverage details.");
             }
             if let Some(cursor) = value.next_cursor {
-                let command_prefix = crate::research::command_prefix(base, route);
+                let command_prefix = api.command_prefix();
                 println!("\nContinue: {command_prefix} files document --cursor {cursor}");
             }
             Ok(())
@@ -301,7 +302,7 @@ pub fn run_scoped(
             }
             if let Some(source) = value.source_id {
                 if let Some(page) = value.next_page {
-                    let command_prefix = crate::research::command_prefix(base, route);
+                    let command_prefix = api.command_prefix();
                     println!("\nContinue: {command_prefix} files pdf --source-id {source} --start-page {page}");
                 } else {
                     println!("\nSource: {source}");

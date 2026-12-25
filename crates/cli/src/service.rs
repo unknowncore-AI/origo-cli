@@ -163,8 +163,9 @@ fn observe(data_dir: &Path) -> Result<ServiceReceipt> {
     Ok(receipt)
 }
 
-pub fn local_host(data_dir: Option<&Path>) -> Result<String> {
-    let (root, binding) = local_data(&config::selected_data_dir(data_dir)?)?;
+pub fn local_host(data_dir: Option<&Path>) -> Result<(String, PathBuf)> {
+    let selected = config::selected_data_dir(data_dir)?;
+    let (root, binding) = local_data(&selected)?;
     let current = observe(&root)?;
     let ready = if current.state == "ready" {
         current
@@ -187,6 +188,7 @@ pub fn local_host(data_dir: Option<&Path>) -> Result<String> {
     }
     ready
         .host_url
+        .map(|url| (url, selected))
         .ok_or_else(|| "Local research address is missing".into())
 }
 

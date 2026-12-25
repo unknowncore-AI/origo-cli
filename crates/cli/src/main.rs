@@ -58,7 +58,7 @@ Return to work
     version
 )]
 struct Args {
-    /// Connect to an existing service instead of starting one locally.
+    /// Connect to a service URL, or use "local" for the managed service in --data-dir.
     #[arg(long, env = "ORIGO_HOST", global = true)]
     host: Option<String>,
     /// Directory for local research data and settings.
@@ -382,9 +382,12 @@ fn run() -> Result<(), Box<dyn Error>> {
         value.set_sensitive(true);
         headers.insert(reqwest::header::AUTHORIZATION, value);
     }
-    let host = match args.host {
-        Some(address) => address,
-        None => service::local_host(args.data_dir.as_deref())?,
+    let (host, managed) = match args.host {
+        Some(address) if address != "local" => (address, None),
+        _ => {
+            let (url, root) = service::local_host(args.data_dir.as_deref())?;
+            (url, Some(root))
+        }
     };
     let mut base = reqwest::Url::parse(&host)?;
     if !matches!(base.scheme(), "http" | "https") {
@@ -405,6 +408,12 @@ fn run() -> Result<(), Box<dyn Error>> {
         builder = builder.no_proxy();
     }
     let client = builder.build()?;
+    let research_api = || research::ResearchApi {
+        client: client.clone(),
+        base: base.clone(),
+        shared: route.clone(),
+        managed,
+    };
 
     let endpoint =
         |suffix: &str| -> Result<reqwest::Url, Box<dyn Error>> { Ok(base.join(suffix)?) };
@@ -431,7 +440,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let response = match command {
         Command::Service { .. } | Command::Update | Command::Demo { .. } => unreachable!(),
         Command::Run(start) => {
-            return research::launch(&client, &base, route.as_ref(), start, args.data_dir.as_deref())
+            return research::launch(research_api(), start, args.data_dir.as_deref())
         }
         Command::Notifications { command } => return notifications::run(&client, &base, command),
         Command::Universe { command } => return universe::run(&client, &base, command),
@@ -439,14 +448,12 @@ fn run() -> Result<(), Box<dyn Error>> {
         Command::Schedules { command } => capabilities::schedule(&client, &base, command)?,
         Command::AgentLoops { command } => capabilities::agent_loop(&client, &base, command)?,
         Command::Status { session_id, json } => {
-            return research::status(&client, &base, route.as_ref(), session_id, json)
+            return research::status(research_api(), session_id, json)
         }
         Command::Session { command, list } => {
             return research::run_scoped(
-                &client,
-                &base,
+                research_api(),
                 command.unwrap_or(research::SessionCommand::List(list)),
-                route.as_ref(),
             )
         }
         Command::Project(args) => {
@@ -463,16 +470,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         Command::Dreaming(args) => return research::dreaming(&client, &base, args),
         Command::Chat(chat) => {
-            return research::chat_scoped(
-                &client,
-                &base,
-                chat,
-                route.as_ref(),
-                args.data_dir.as_deref(),
-            )
+            return research::chat_scoped(research_api(), chat, args.data_dir.as_deref())
         }
         Command::Files { command } => {
-            return files::run_scoped(&client, &base, command, route.as_ref())
+            return files::run_scoped(&research_api(), command)
         }
         Command::Exec { command } => return executions::run(&client, &base, command),
         Command::Shell(args) => return executions::launch(&client, &base, args),
@@ -595,14 +596,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             session,
             ..
         } => {
-            return research::resume(
-                &client,
-                &base,
-                route.as_ref(),
-                session,
-                pick,
-                args.data_dir.as_deref(),
-            )
+            return research::resume(research_api(), session, pick, args.data_dir.as_deref())
         }
         Command::Resume {
             run_id: Some(run_id),

@@ -183,7 +183,7 @@ fn connect(client: &Client, base: &reqwest::Url, args: ConnectArgs, show_next: b
         None => {
             return Err(format!(
                 "Choose a provider ID from `{} models providers`.",
-                crate::command_name()
+                crate::research::command_prefix(base, None)
             ).into())
         }
     };
@@ -343,7 +343,7 @@ fn connect(client: &Client, base: &reqwest::Url, args: ConnectArgs, show_next: b
     }
     println!(
         "{} run --goal-file goal.md --connection {}",
-        crate::command_name(),
+        crate::research::command_prefix(base, None),
         if connection.model.model.is_empty() {
             format!("{} --model MODEL_ID", connection.connection_id)
         } else {

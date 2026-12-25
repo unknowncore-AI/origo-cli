@@ -173,9 +173,6 @@ pub fn run_scoped(
             endpoint(base, &path)
         }
     };
-    let command_prefix = route
-        .map(|route| route.command_prefix())
-        .unwrap_or_else(|| crate::command_name().into());
     match command {
         FilesCommand::Find {
             query,
@@ -243,6 +240,7 @@ pub fn run_scoped(
                 println!("\nThe extracted text covers part of the document; --json includes coverage details.");
             }
             if let Some(cursor) = value.next_cursor {
+                let command_prefix = crate::research::command_prefix(base, route);
                 println!("\nContinue: {command_prefix} files document --cursor {cursor}");
             }
             Ok(())
@@ -303,6 +301,7 @@ pub fn run_scoped(
             }
             if let Some(source) = value.source_id {
                 if let Some(page) = value.next_page {
+                    let command_prefix = crate::research::command_prefix(base, route);
                     println!("\nContinue: {command_prefix} files pdf --source-id {source} --start-page {page}");
                 } else {
                     println!("\nSource: {source}");

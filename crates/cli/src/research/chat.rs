@@ -129,12 +129,7 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
     let status_line = views::status_line(&snapshot, &status);
     let mut last_status = status_line.clone();
     let mut console = Console::open()?;
-    let prefix = api
-        .shared
-        .as_ref()
-        .map(|route| route.command_prefix())
-        .unwrap_or_else(|| crate::command_name().into());
-    let resume = format!("{prefix} resume --session {}", display::plain(&args.session));
+    let resume = api.resume_command(&args.session);
     let full = !args.inline && console.workspace(&api, &snapshot, &resume, args.result.as_deref())?;
     if args.result.is_some() && !full {
         return Err("Opening a result in the side panel requires an interactive terminal.".into());
@@ -142,7 +137,7 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
     console.status(status_line);
     cursor.panel = full;
     if !full {
-        console.opening(&display::opening(&snapshot, &status))?;
+        console.opening(&display::opening(&snapshot, &status, &api.command_prefix()))?;
         console.write(&format!(
             "Type / for commands  ·  /exit to detach\nReturn with {resume}"
         ))?;

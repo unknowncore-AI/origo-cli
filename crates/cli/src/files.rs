@@ -1,6 +1,6 @@
 use crate::{checked, endpoint, print_response};
 use aros_protocol::FileChunk;
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 use reqwest::blocking::Body;
 use std::{
     error::Error,
@@ -8,6 +8,26 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
 };
+
+#[derive(Args)]
+pub struct FileVersion {
+    #[arg(
+        long,
+        value_name = "ID",
+        help = "Read from a snapshot. For a published file, use the matching snapshot_path as PATH."
+    )]
+    snapshot_id: Option<String>,
+}
+
+impl FileVersion {
+    fn url(self, mut url: reqwest::Url, path: &str) -> reqwest::Url {
+        url.query_pairs_mut().append_pair("path", path);
+        if let Some(id) = self.snapshot_id {
+            url.query_pairs_mut().append_pair("snapshot_id", &id);
+        }
+        url
+    }
+}
 
 #[derive(Subcommand)]
 pub enum FilesCommand {
@@ -89,12 +109,16 @@ pub enum FilesCommand {
     List {
         #[arg(default_value = ".")]
         path: String,
+        #[command(flatten)]
+        version: FileVersion,
         #[arg(long, default_value_t = 1000)]
         max_entries: usize,
     },
     /// Read one byte range (64 KiB by default). Use the files download subcommand for the full file.
     Read {
         path: String,
+        #[command(flatten)]
+        version: FileVersion,
         #[arg(long, default_value_t = 0)]
         offset: u64,
         #[arg(long, default_value_t = 65536)]
@@ -113,10 +137,17 @@ pub enum FilesCommand {
         create_only: bool,
     },
     #[command(about = "Replace a local file after a complete download, or stream bytes to '-'")]
-    Download { path: String, destination: PathBuf },
+    Download {
+        path: String,
+        destination: PathBuf,
+        #[command(flatten)]
+        version: FileVersion,
+    },
     /// Print a preview/download URL for the selected workspace file.
     Url {
         path: String,
+        #[command(flatten)]
+        version: FileVersion,
         #[arg(long)]
         download: bool,
     },
@@ -358,22 +389,26 @@ pub fn run_scoped(
                 .query(&[("path", path)])
                 .send()?,
         ),
-        FilesCommand::List { path, max_entries } => print_response(
+        FilesCommand::List {
+            path,
+            version,
+            max_entries,
+        } => print_response(
             client
-                .get(file_url(&["files"])?)
-                .query(&[("path", path), ("max_entries", max_entries.to_string())])
+                .get(version.url(file_url(&["files"])?, &path))
+                .query(&[("max_entries", max_entries)])
                 .send()?,
         ),
         FilesCommand::Read {
             path,
+            version,
             offset,
             max_bytes,
             raw,
         } => {
             let response = client
-                .get(file_url(&["files", "read"])?)
+                .get(version.url(file_url(&["files", "read"])?, &path))
                 .query(&[
-                    ("path", path),
                     ("offset", offset.to_string()),
                     ("max_bytes", max_bytes.to_string()),
                 ])
@@ -409,11 +444,15 @@ pub fn run_scoped(
             }
             print_response(request.send()?)
         }
-        FilesCommand::Download { path, destination } => {
+        FilesCommand::Download {
+            path,
+            destination,
+            version,
+        } => {
             let response = checked(
                 client
-                    .get(file_url(&["files", "content"])?)
-                    .query(&[("path", path), ("download", "true".into())])
+                    .get(version.url(file_url(&["files", "content"])?, &path))
+                    .query(&[("download", true)])
                     .send()?,
             )?;
             if response.status() != reqwest::StatusCode::OK {
@@ -427,10 +466,13 @@ pub fn run_scoped(
             save_download(response, destination)?;
             Ok(())
         }
-        FilesCommand::Url { path, download } => {
-            let mut url = file_url(&["files", "content"])?;
+        FilesCommand::Url {
+            path,
+            version,
+            download,
+        } => {
+            let mut url = version.url(file_url(&["files", "content"])?, &path);
             url.query_pairs_mut()
-                .append_pair("path", &path)
                 .append_pair("download", if download { "true" } else { "false" });
             println!("{url}");
             Ok(())

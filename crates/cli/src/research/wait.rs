@@ -318,22 +318,6 @@ fn line(value: &Value) -> Result<()> {
     Ok(())
 }
 
-fn command_prefix(api: &ResearchApi) -> String {
-    use super::routing::shell_arg;
-    let command = api
-        .shared
-        .as_ref()
-        .map(|route| route.command_prefix())
-        .unwrap_or_else(|| crate::command_name().into());
-    // Session IDs are local to a host. Keep the service path, without URL credentials.
-    let host = format!(
-        "{}{}",
-        api.base.origin().ascii_serialization(),
-        api.base.path().trim_end_matches('/')
-    );
-    format!("{command} --host {}", shell_arg(&host))
-}
-
 fn session_line(id: &str, after: u64) -> Result<()> {
     line(&json!({"type":"session","id":id,"after":after}))
 }
@@ -346,7 +330,7 @@ fn start_recovery(
     jsonl: bool,
 ) -> String {
     use super::routing::shell_arg;
-    let command = command_prefix(api);
+    let command = api.command_prefix();
     let session = shell_arg(id);
     let option = |value: &str| {
         let separator = if value.starts_with('-') { "=" } else { " " };
@@ -401,7 +385,7 @@ pub(super) fn finish(
         session_line(id, after)?;
     }
     let followed = follow(api, id, json, &output, &mut cursor, initial);
-    let command = command_prefix(api);
+    let command = api.command_prefix();
     let id = super::routing::shell_arg(id);
     // Reading an older page for the closing answer can fail after the last event.
     let resume = |error: Box<dyn std::error::Error>| {
@@ -517,7 +501,7 @@ pub(super) fn report(
     print(session, false, |s| {
         let status = api.conversation_status(s);
         if conversation {
-            display::session_with_status(s, &status)
+            display::session_with_status(s, &status, &api.command_prefix())
         } else {
             let results = display::results_directory(s)
                 .map(|p| format!("Results: {}", display::plain(&p)))
@@ -527,7 +511,7 @@ pub(super) fn report(
                 display::subject(s),
                 display::usage(s),
                 results,
-                display::decisions(s),
+                display::decisions(s, &api.command_prefix()),
             ]
             .into_iter()
             .filter(|s| !s.is_empty())
@@ -704,9 +688,20 @@ mod tests {
                 area: None,
             }),
         );
+        let prefix = "qiushi --project-owner=alice --shared-project=lab --host https://example.test:8800/team";
+        assert_eq!(api.command_prefix(), prefix);
         assert_eq!(
-            command_prefix(&api),
-            "qiushi --project-owner=alice --shared-project=lab --host https://example.test:8800/team"
+            api.resume_command("run two"),
+            format!("{prefix} resume --session='run two'")
         );
+        let session = json!({"id":"run two","decisions":[{
+            "id":"private-id","active_number":1,"actor":"Agent2","status":"pending","question":"Band?"
+        }]});
+        let answer = format!("{prefix} session answer 1 <text> --session='run two'");
+        let command = api.command_prefix();
+        assert!(display::session(&session, &command).contains(&answer));
+        assert!(display::opening(&session, "Paused", &command).contains(&answer));
+        let prompts = display::decision_updates(&session, &mut Default::default(), false, &command);
+        assert!(prompts[0].contains(&answer));
     }
 }

@@ -32,6 +32,7 @@ pub use knowledge::KnowledgeArgs;
 pub use lifecycle::LifecycleCommand;
 pub use memory::MemoryArgs;
 pub use projects::ProjectArgs;
+pub(crate) use routing::command_prefix;
 pub use routing::{RouteArgs, SharedProjectRoute};
 
 use crate::{checked, endpoint, id};
@@ -653,7 +654,9 @@ impl ResearchApi {
             output.push(status.clone());
             cursor.status = status;
         }
-        output.extend(display::decision_updates(snapshot, &mut cursor.decisions, cursor.panel));
+        output.extend(display::decision_updates(
+            snapshot, &mut cursor.decisions, cursor.panel, &self.command_prefix(),
+        ));
         output
     }
 }
@@ -794,7 +797,10 @@ fn choose_connection(
         let connection = connections
             .into_iter()
             .find(|connection| connection.connection_id == id)
-            .ok_or_else(|| format!("Unknown model connection {id:?}. Run `{} models list`.", crate::command_name()))?;
+            .ok_or_else(|| format!(
+                "Unknown model connection {id:?}. Run `{} models list`.",
+                command_prefix(base, None)
+            ))?;
         if !connection.configured {
             return Err(
                 format!("Model connection {id:?} needs credentials in the host settings.").into(),
@@ -807,7 +813,10 @@ fn choose_connection(
         .filter(|connection| connection.configured)
         .collect();
     match available.len() {
-        0 => Err(format!("Connect a model with `{} models connect PROVIDER`.", crate::command_name()).into()),
+        0 => Err(format!(
+            "Connect a model with `{} models connect PROVIDER`.",
+            command_prefix(base, None)
+        ).into()),
         1 => Ok(available.remove(0)),
         _ if interactive => {
             eprintln!("Choose a model connection:");
@@ -986,7 +995,7 @@ pub fn launch(
         return wait::finish(&api, session_id, json, output, 0, Some(&session));
     }
     if !attach {
-        return print(&session, json, display::session);
+        return print(&session, json, |s| display::session(s, &api.command_prefix()));
     }
     join(api, field(&session, "id"), data_dir)
 }
@@ -1008,9 +1017,9 @@ pub fn resume(
     }
     let id = api
         .select_session(session)?
-        .ok_or_else(|| format!("No sessions to resume. Run {} to start one.", crate::command_name()))?;
+        .ok_or_else(|| format!("No sessions to resume. {}", api.start_hint()))?;
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        return print(&api.session(&id)?, false, display::session);
+        return print(&api.session(&id)?, false, |s| display::session(s, &api.command_prefix()));
     }
     join(api, &id, data_dir)
 }
@@ -1039,7 +1048,7 @@ pub fn status(
     let api = ResearchApi::scoped(client, base, route);
     let Some(id) = api.select_session(session)? else {
         return print(&Value::Null, json, |_| {
-            format!("No active sessions. Run {} to start one.", crate::command_name())
+            format!("No active sessions. {}", api.start_hint())
         });
     };
     let session = api.workspace(&id)?;
@@ -1087,7 +1096,7 @@ pub fn run_scoped(
             print(
                 &api.command(&["sessions", &session_id, "forks"], body, command_id)?,
                 json,
-                display::session,
+                |s| display::session(s, &api.command_prefix()),
             )
         }
         SessionCommand::Create { task, start } => {
@@ -1096,7 +1105,7 @@ pub fn run_scoped(
             if start {
                 session = wait::start(&api, field(&session, "id"), &command_id, false)?;
             }
-            print(&session, json, display::session)
+            print(&session, json, |s| display::session(s, &api.command_prefix()))
         }
         SessionCommand::List(ListArgs {
             life,
@@ -1132,7 +1141,7 @@ pub fn run_scoped(
             print(
                 &api.request(&["sessions"], &params, None)?,
                 json,
-                display::sessions,
+                |sessions| display::sessions(sessions, &api.start_hint()),
             )
         }
         SessionCommand::Title {
@@ -1175,7 +1184,7 @@ pub fn run_scoped(
         SessionCommand::Show { session_id, json } => {
             let session = api.session(&session_id)?;
             print(&session, json, |session| {
-                display::session_with_status(session, &api.conversation_status(session))
+                display::session_with_status(session, &api.conversation_status(session), &api.command_prefix())
             })
         }
         SessionCommand::Work { session_id, json } => print(

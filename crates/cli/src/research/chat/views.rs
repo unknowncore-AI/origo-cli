@@ -122,7 +122,7 @@ impl View {
         }
 
         let session = api.workspace(id)?;
-        let decisions = || display::decisions(&session);
+        let decisions = || display::decisions(&session, &api.command_prefix());
         Ok(match self {
             Self::Goal => {
                 let current = field(&session, "goal");

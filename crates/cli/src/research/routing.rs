@@ -1,5 +1,5 @@
 //! Shared selection changes the destination, never the authenticated human.
-use super::{endpoint, Result};
+use super::{endpoint, ResearchApi, Result};
 use clap::Args;
 
 #[derive(Args, Default)]
@@ -54,6 +54,31 @@ impl RouteArgs {
     }
 }
 
+impl ResearchApi {
+    pub(super) fn command_prefix(&self) -> String {
+        command_prefix(&self.base, self.shared.as_ref())
+    }
+
+    pub(super) fn start_hint(&self) -> String {
+        if let Some(route) = &self.shared {
+            format!(
+                "To start research in {}/{}, use --model-file with the owner's model configuration.",
+                route.owner, route.project
+            )
+        } else {
+            format!("Run {} to start research.", self.command_prefix())
+        }
+    }
+
+    pub(super) fn resume_command(&self, session: &str) -> String {
+        format!(
+            "{} resume --session={}",
+            self.command_prefix(),
+            shell_arg(&super::display::plain(session))
+        )
+    }
+}
+
 impl SharedProjectRoute {
     pub fn endpoint(&self, base: &reqwest::Url, tail: &[&str]) -> Result<reqwest::Url> {
         let mut path = vec!["v1", "shared-projects", &self.owner, &self.project];
@@ -76,21 +101,30 @@ impl SharedProjectRoute {
         }
         Ok(())
     }
-    pub fn command_prefix(&self) -> String {
-        let mut prefix = format!(
-            "{} --project-owner={} --shared-project={}",
-            crate::command_name(),
-            shell_arg(&self.owner),
-            shell_arg(&self.project)
-        );
-        if let Some(session) = &self.session {
+}
+
+pub(crate) fn command_prefix(base: &reqwest::Url, route: Option<&SharedProjectRoute>) -> String {
+    let mut prefix = crate::command_name().to_owned();
+    if let Some(route) = route {
+        prefix.push_str(&format!(
+            " --project-owner={} --shared-project={}",
+            shell_arg(&route.owner),
+            shell_arg(&route.project)
+        ));
+        if let Some(session) = &route.session {
             prefix.push_str(&format!(" --shared-session={}", shell_arg(session)));
         }
-        if let Some(area) = &self.area {
+        if let Some(area) = &route.area {
             prefix.push_str(&format!(" --shared-area={}", shell_arg(area)));
         }
-        prefix
     }
+    // Session numbers and file cursors are local to the service. Omit URL credentials.
+    let host = format!(
+        "{}{}",
+        base.origin().ascii_serialization(),
+        base.path().trim_end_matches('/')
+    );
+    format!("{prefix} --host {}", shell_arg(&host))
 }
 
 pub(super) fn shell_arg(value: &str) -> String {
@@ -102,5 +136,27 @@ pub(super) fn shell_arg(value: &str) -> String {
         value.to_owned()
     } else {
         format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_continuations_preserve_the_service_and_the_selected_area() {
+        let base = "https://example.test:8800/team/".parse().unwrap();
+        let route = SharedProjectRoute {
+            owner: "alice".into(),
+            project: "group one".into(),
+            session: Some("trial 3".into()),
+            area: Some("deliverables".into()),
+        };
+        assert_eq!(command_prefix(&base, None), "qiushi --host https://example.test:8800/team");
+        assert_eq!(
+            command_prefix(&base, Some(&route)),
+            "qiushi --project-owner=alice --shared-project='group one' --shared-session='trial 3' \
+             --shared-area=deliverables --host https://example.test:8800/team"
+        );
     }
 }

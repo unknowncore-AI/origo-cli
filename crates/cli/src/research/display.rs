@@ -477,18 +477,30 @@ pub(super) fn question_ref(item: &Value) -> String {
         .unwrap_or_else(|| field(item, "id").to_owned())
 }
 
-fn prompt(item: &Value) -> String {
+fn prompt(item: &Value, session: &Value, command: &str) -> String {
+    use super::routing::shell_arg;
     let suffix = if item["status"] == "open" { " (optional)" } else { "" };
     let reference = question_ref(item);
-    let scope = if item["active_number"].is_u64() { " --session <session>" } else { "" };
+    let scope = if item["active_number"].is_u64() {
+        session["id"]
+            .as_str()
+            .or_else(|| item["session_id"].as_str())
+            .map(|id| format!(" --session={}", shell_arg(&plain(id))))
+            .unwrap_or_else(|| " --session <session>".into())
+    } else {
+        String::new()
+    };
     format!(
-        "{} asks{}: {}\n/answer {reference} <text> · {} session answer {reference} <text>{scope}",
-        actor(field(item, "actor")), suffix, decision_prompt(item), crate::command_name()
+        "{} asks{}: {}\n/answer {reference} <text> · {command} session answer {} <text>{scope}",
+        actor(field(item, "actor")), suffix, decision_prompt(item), shell_arg(&reference)
     )
 }
 
-pub(super) fn decisions(session: &Value) -> String {
-    pending_decisions(session).map(prompt).collect::<Vec<_>>().join("\n\n")
+pub(super) fn decisions(session: &Value, command: &str) -> String {
+    pending_decisions(session)
+        .map(|item| prompt(item, session, command))
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 fn panel_prompt(item: &Value, single: bool) -> String {
@@ -508,7 +520,12 @@ pub(super) fn panel_questions(session: &Value) -> String {
     pending.iter().map(|item| panel_prompt(item, pending.len() == 1)).collect::<Vec<_>>().join("\n\n")
 }
 
-pub(super) fn decision_updates(session: &Value, previous: &mut DecisionStates, panel: bool) -> Vec<String> {
+pub(super) fn decision_updates(
+    session: &Value,
+    previous: &mut DecisionStates,
+    panel: bool,
+    command: &str,
+) -> Vec<String> {
     let mut updates = Vec::new();
     let single = panel && pending_decisions(session).count() == 1;
     for item in pending_decisions(session) {
@@ -519,15 +536,15 @@ pub(super) fn decision_updates(session: &Value, previous: &mut DecisionStates, p
                 "Answer now required. Use /answer {} <text> or /decisions to review.", question_ref(item)
             )),
             _ if panel => updates.push(panel_prompt(item, single)),
-            _ => updates.push(prompt(item)),
+            _ => updates.push(prompt(item, session, command)),
         }
     }
     *previous = decision_states(session);
     updates
 }
 
-pub(super) fn session(session: &Value) -> String {
-    session_with_status(session, &status(session))
+pub(super) fn session(session: &Value, command: &str) -> String {
+    session_with_status(session, &status(session), command)
 }
 
 fn title(session: &Value) -> Option<&str> {
@@ -593,15 +610,15 @@ pub(super) fn usage(session: &Value) -> String {
     parts.join(" · ")
 }
 
-pub(super) fn session_with_status(session: &Value, status: &str) -> String {
-    session_text(session, status, false)
+pub(super) fn session_with_status(session: &Value, status: &str, command: &str) -> String {
+    session_text(session, status, false, command)
 }
 
-pub(super) fn opening(session: &Value, status: &str) -> String {
-    session_text(session, status, true)
+pub(super) fn opening(session: &Value, status: &str, command: &str) -> String {
+    session_text(session, status, true, command)
 }
 
-fn session_text(session: &Value, status: &str, recent: bool) -> String {
+fn session_text(session: &Value, status: &str, recent: bool, command: &str) -> String {
     let goal = field(session, "goal").trim();
     let mut text = status.to_owned();
     if session["archived"] == true {
@@ -665,7 +682,7 @@ fn session_text(session: &Value, status: &str, recent: bool) -> String {
     {
         text.push_str("\n\nUse /history for earlier messages.");
     }
-    let pending = decisions(session);
+    let pending = decisions(session, command);
     if !pending.is_empty() {
         text.push_str("\n\n");
         text.push_str(&pending);
@@ -693,7 +710,7 @@ pub(super) fn subject(session: &Value) -> String {
 
 // Keep redirected output tab-separated. In a terminal, wrap between the
 // session state and the subject instead of splitting the subject mid-word.
-pub(super) fn sessions(sessions: &Value) -> String {
+pub(super) fn sessions(sessions: &Value, start_hint: &str) -> String {
     use std::io::{self, IsTerminal};
     use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -744,7 +761,7 @@ pub(super) fn sessions(sessions: &Value) -> String {
         })
         .collect::<Vec<_>>();
     if items.is_empty() {
-        format!("No sessions yet. Run `{}` to start research.", crate::command_name())
+        format!("No sessions yet. {start_hint}")
     } else {
         let mut text = items.join("\n");
         if let Some(cursor) = sessions["next_cursor"].as_str() {
@@ -819,7 +836,7 @@ mod status_tests {
             {"id":"b","actor":"Agent2","question":"Preferred format?","status":"open"}
         ]});
         let mut states = DecisionStates::new();
-        let first = decision_updates(&session, &mut states, false);
+        let first = decision_updates(&session, &mut states, false, "qiushi");
         assert_eq!(first.len(), 2);
         assert!(first[0].contains("Spirit asks"));
         assert!(first[0].contains("/answer 7 "));
@@ -829,13 +846,13 @@ mod status_tests {
         assert!(pending_message(&session, &publication));
         assert!(!pending_message(&session, &json!({"kind":"decision_request","id":"old"})));
         session["decisions"][0]["status"] = json!("pending");
-        let updates = decision_updates(&session, &mut states, false);
+        let updates = decision_updates(&session, &mut states, false, "qiushi");
         assert_eq!(updates.len(), 1);
         assert!(updates[0].contains("/answer 7 "));
         assert!(!updates[0].contains("Which route?"));
-        assert!(decision_updates(&session, &mut states, false).is_empty());
+        assert!(decision_updates(&session, &mut states, false, "qiushi").is_empty());
         session["decisions"][0]["status"] = json!("resolved");
-        assert!(decision_updates(&session, &mut states, false).is_empty());
+        assert!(decision_updates(&session, &mut states, false, "qiushi").is_empty());
     }
 
     #[test]
@@ -850,7 +867,7 @@ mod status_tests {
         });
         for state in ["open", "resolved"] {
             session["decisions"][0]["status"] = json!(state);
-            let text = session_with_status(&session, "Running");
+            let text = session_with_status(&session, "Running", "qiushi");
             assert_eq!(text.matches("Hz · kHz").count(), 1);
             assert_eq!(text.matches("sample.csv").count(), 1);
             assert_eq!(text.contains("/answer"), state == "open");
@@ -866,13 +883,13 @@ mod status_tests {
             "questions": [{"question": "Preferred interval?", "options": ["1 s", {"label": "2 s"}]}]
         }]);
         assert_eq!(status(&session), before);
-        let prompt = decisions(&session);
+        let prompt = decisions(&session, "qiushi");
         assert!(prompt.contains("(optional)"));
         assert_eq!(prompt.matches("Preferred interval?").count(), 1);
         assert!(prompt.contains("1 s · 2 s"));
         assert!(prompt.contains("qiushi session answer sampling"));
         session["decisions"][0]["status"] = json!("resolved");
-        assert!(decisions(&session).is_empty());
+        assert!(decisions(&session, "qiushi").is_empty());
     }
 
     #[test]
@@ -889,7 +906,7 @@ mod status_tests {
                 {"question":"Notes?", "options":[]}
              ]}
         ]});
-        let text = decisions(&snapshot);
+        let text = decisions(&snapshot, "qiushi");
         assert!(text.contains("1. Language?\nEnglish · French"));
         assert!(text.contains("2. Figures? (select any)\nTrend (recommended) — By year · Map"));
         assert!(text.contains("3. Notes?"));
@@ -958,10 +975,10 @@ mod status_tests {
             "execution_control":{"state":"running","revision":0,"interruption":null},
             "main_run":{"status":"waiting","kind":"core","waiting_reason":"external_tools","error":null,"delivery_error":null}});
         assert!(status(&session).contains("Waiting for tool result"));
-        assert!(sessions(&json!([session.clone()])).contains("Waiting for tool result"));
+        assert!(sessions(&json!([session.clone()]), "").contains("Waiting for tool result"));
         session["main_run"]["status"] = json!("running");
         assert!(status(&session).contains("Waiting for tool result"));
-        assert!(sessions(&json!([session.clone()])).contains("Waiting for tool result"));
+        assert!(sessions(&json!([session.clone()]), "").contains("Waiting for tool result"));
         session["main_run"]["status"] = json!("waiting");
         session["execution_control"]["interruption"] = json!({"code":"process_restart"});
         assert!(status(&session).contains("Research interrupted"));

@@ -335,12 +335,12 @@ fn run() -> Result<(), Box<dyn Error>> {
         return Err("Put command options after the command name.".into());
     }
     let args = Args::from_arg_matches(&matches)?;
+    let route = args.route.resolve()?;
     let command = match args.command {
         Some(Command::Demo { save, goal, json }) => return research::demo(save, goal, json),
         Some(command) => command,
         None => Command::Run(args.start),
     };
-    let route = args.route.resolve()?;
     if route.is_some()
         && !matches!(
             &command,

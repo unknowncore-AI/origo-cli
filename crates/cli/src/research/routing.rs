@@ -5,26 +5,16 @@ use clap::Args;
 #[derive(Args, Default)]
 pub struct RouteArgs {
     /// Owner of the shared project.
-    #[arg(
-        long,
-        global = true,
-        hide_short_help = true,
-        requires = "shared_project"
-    )]
+    #[arg(long, global = true, hide_short_help = true)]
     pub project_owner: Option<String>,
     /// Project ID for research and file commands.
-    #[arg(
-        long,
-        global = true,
-        hide_short_help = true,
-        requires = "project_owner"
-    )]
+    #[arg(long, global = true, hide_short_help = true)]
     pub shared_project: Option<String>,
     /// Select a session directory within the shared project.
-    #[arg(long, global = true, hide_short_help = true, requires_all = ["project_owner", "shared_project"])]
+    #[arg(long, global = true, hide_short_help = true)]
     pub shared_session: Option<String>,
     /// Resolve paths relative to this session area.
-    #[arg(long, global = true, hide_short_help = true, requires = "shared_session",
+    #[arg(long, global = true, hide_short_help = true,
           value_parser = ["workspace", "deliverables", "trace", "memory", "scaling"])]
     pub shared_area: Option<String>,
 }
@@ -39,6 +29,11 @@ pub struct SharedProjectRoute {
 
 impl RouteArgs {
     pub fn resolve(&self) -> Result<Option<SharedProjectRoute>> {
+        if self.shared_session.as_deref() == Some("")
+            || (self.shared_area.is_some() && self.shared_session.is_none())
+        {
+            return Err("Select a session with --shared-session SESSION".into());
+        }
         match (&self.project_owner, &self.shared_project) {
             (None, None) if self.shared_session.is_none() => Ok(None),
             (Some(owner), Some(project)) if !owner.is_empty() && !project.is_empty() => {
@@ -158,6 +153,49 @@ pub(super) fn shell_arg(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn shared_download_resolves_options_on_both_sides_of_the_command() {
+        let args = crate::Args::try_parse_from([
+            "qiushi",
+            "--project-owner=member",
+            "--shared-project=group",
+            "--shared-session=study",
+            "files",
+            "download",
+            "result.csv",
+            "copy",
+            "--shared-area=deliverables",
+            "--snapshot-id=published",
+        ])
+        .unwrap();
+        let route = args.route.resolve().unwrap().unwrap();
+        let base = "https://example.test/team/".parse().unwrap();
+        let url = route.files(&base, &["files", "content"]).unwrap();
+        assert_eq!(
+            url.as_str(),
+            "https://example.test/team/v1/shared-projects/member/group/files/content?session_id=study&area=deliverables"
+        );
+    }
+
+    #[test]
+    fn incomplete_shared_options_never_resolve_to_personal_files() {
+        for flags in [
+            &["--project-owner=member"][..],
+            &["--shared-project=group"],
+            &["--shared-session=study"],
+            &["--shared-area=workspace"],
+            &["--project-owner=member", "--shared-project=group", "--shared-session="],
+            &["--project-owner=member", "--shared-project=group", "--shared-area=deliverables"],
+        ] {
+            let args = ["qiushi", "files", "list"]
+                .into_iter()
+                .chain(flags.iter().copied());
+            let parsed = crate::Args::try_parse_from(args).unwrap();
+            assert!(parsed.route.resolve().is_err(), "{flags:?}");
+        }
+    }
 
     #[test]
     fn managed_continuations_use_the_original_library_even_if_the_port_changes() {

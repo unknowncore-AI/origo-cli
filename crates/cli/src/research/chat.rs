@@ -78,11 +78,7 @@ impl Pending {
             };
         }
         if let Some(id) = self.answer_id() {
-            let number = decisions
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|item| item["id"] == id)
+            let number = super::decision_by_id(decisions, id)
                 .map(display::question_ref)
                 .unwrap_or_else(|| id.to_owned());
             return format!("/answer {number} {}", field(&self.body, "answer"));
@@ -427,6 +423,12 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, data_dir: Option<&std::path:
                 .rev()
                 .find(|request| id.is_empty() || field(&request.body, "command_id") == id)
             {
+                Some(request) if request.answer_id().is_some_and(|id| {
+                    super::decision_by_id(&decisions, id).is_none()
+                }) => {
+                    console.write("No matching question in this session. The retained answer was not resent.")?;
+                    continue;
+                }
                 Some(request) => request,
                 None => {
                     console.write(
@@ -556,6 +558,8 @@ mod answer_tests {
         let legacy = command("here", "/answer saved-request use cm", None, &decisions).unwrap();
         assert_eq!(answer.path, legacy.path);
         let other = json!([{"id":"another-request", "active_number":8}]);
+        assert!(command("elsewhere", "/answer saved-request yes", None, &other).is_err());
+        assert_eq!(answer.preview(&other), "/answer saved-request use cm");
         let elsewhere = command("elsewhere", "/answer 8 yes", None, &other).unwrap();
         assert_eq!(elsewhere.path[1], "another-request");
     }

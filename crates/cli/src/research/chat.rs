@@ -110,9 +110,11 @@ impl Pending {
     }
 }
 
-pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> Result<()> {
+pub(super) fn run(api: ResearchApi, args: ChatArgs, data_dir: Option<&std::path::Path>) -> Result<()> {
+    let data_dir = data_dir.map(std::path::absolute).transpose()?;
+    let state = crate::service::client_state_dir(data_dir.as_deref())?;
     let mut snapshot = api.workspace(&args.session)?;
-    let outbox = Outbox::open(&api, &snapshot, state)?;
+    let outbox = Outbox::open(&api, &snapshot, &state)?;
     let status = api.conversation_status(&snapshot);
     let mut cursor = Cursor {
         events: number(&snapshot, "last_event_seq")?,
@@ -129,7 +131,7 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, state: &std::path::Path) -> 
     let status_line = views::status_line(&snapshot, &status);
     let mut last_status = status_line.clone();
     let mut console = Console::open()?;
-    let resume = api.resume_command(&args.session);
+    let resume = api.resume_command(&args.session, data_dir.as_deref());
     let full = !args.inline && console.workspace(&api, &snapshot, &resume, args.result.as_deref())?;
     if args.result.is_some() && !full {
         return Err("Opening a result in the side panel requires an interactive terminal.".into());

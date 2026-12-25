@@ -468,7 +468,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 &base,
                 chat,
                 route.as_ref(),
-                &service::client_state_dir(args.data_dir.as_deref())?,
+                args.data_dir.as_deref(),
             )
         }
         Command::Files { command } => {

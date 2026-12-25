@@ -109,73 +109,162 @@ fn referenced(message: &Value, step: &Value) -> bool {
     matches && core_source(message, step)
 }
 
-fn closing_message(messages: &Value, step: &Value) -> Option<String> {
-    let step_id = step["id"].as_str()?;
-    // A handoff can add an empty response after the researcher's answer.
+#[derive(Debug, Default, PartialEq)]
+struct Answer {
+    text: Option<String>,
+    outputs: Value,
+}
+
+fn has_outputs(message: &Value) -> bool {
+    message["outputs"]["artifacts"]
+        .as_array()
+        .is_some_and(|items| !items.is_empty())
+}
+
+fn message_answer(message: &Value) -> Option<Answer> {
+    let text = message["content"]
+        .as_array()?
+        .iter()
+        .filter(|b| b["type"] == "text")
+        .filter_map(|b| b["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = (!text.trim().is_empty()).then_some(text);
+    (text.is_some() || has_outputs(message)).then(|| Answer {
+        text,
+        outputs: message["outputs"].clone(),
+    })
+}
+
+fn attached_publication(message: &Value, step: &Value) -> bool {
+    message["step_id"] == step["id"]
+        && message["kind"] == "communication"
+        && message["actor"] == "SessionSpirit"
+        && has_outputs(message)
+}
+
+fn closing_message(messages: &Value, step: &Value) -> Option<Answer> {
+    let id = step["id"].as_str()?;
     messages
         .as_array()?
         .iter()
         .rev()
         .filter(|m| {
-            (m["step_id"] == step_id && m["kind"] == "response" && m["actor"] != "human")
-                || referenced(m, step)
+            if attached_publication(m, step) {
+                return step["trace"]["runs"].as_array().is_some_and(|runs| {
+                    runs.iter().any(|run| {
+                        run["kind"] == "spirit"
+                            && run["step_id"] == id
+                            && run["id"] == m["outputs"]["source_run_id"]
+                    })
+                });
+            }
+            m["step_id"] == id
+                && m["kind"] == "response"
+                && m["actor"] != "human"
+                && (m["actor"] == "SessionSpirit"
+                    || ((step["role"].is_null() || m["actor"] == step["role"])
+                        && (m["source_run_id"].is_null() || m["source_run_id"] == step["run_id"])))
         })
-        .find_map(|m| {
-            let text = m["content"]
-                .as_array()?
-                .iter()
-                .filter(|b| b["type"] == "text")
-                .filter_map(|b| b["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-            (!text.trim().is_empty()).then_some(text)
-        })
+        .find_map(message_answer)
 }
 
-fn answer(api: &ResearchApi, session: &Value, step: &Value) -> Result<Option<String>> {
+fn cited_message(messages: &Value, step: &Value) -> Option<Answer> {
+    messages
+        .as_array()?
+        .iter()
+        .rev()
+        .filter(|m| referenced(m, step))
+        .find_map(message_answer)
+}
+
+fn answer(api: &ResearchApi, session: &Value, step: &Value) -> Result<Answer> {
     let Some(id) = step["id"].as_str() else {
-        return Ok(None);
+        return Ok(Answer::default());
     };
     let session_id = field(session, "id");
-    let mut record = None;
-    let mut page;
-    let mut messages = &session["conversation"];
+    let route = &["sessions", session_id, "messages"];
+    let read_record = || {
+        api.request(
+            &["sessions", session_id, "steps", id],
+            &[("view", "record".into())],
+            None,
+        )
+    };
     let mut before = session["conversation_before"].as_u64();
     let mut more = session["conversation_has_more"]
         .as_bool()
         .unwrap_or(before.is_some());
+    let mut messages = &session["conversation"];
+    let mut page;
+    let mut record = None;
+    let mut cited = None;
     loop {
-        if let Some(text) = closing_message(messages, record.as_ref().unwrap_or(step)) {
-            return Ok(Some(text));
-        }
-        // Core can explicitly reuse an earlier publication. Workspace summaries
-        // omit the Meta-Trace, so load it only when a candidate actually exists.
         if record.is_none()
-            && step["meta_trace"].is_null()
+            && step["trace"].is_null()
             && messages
                 .as_array()
-                .is_some_and(|ms| ms.iter().any(|m| publication(m, step)))
+                .is_some_and(|items| items.iter().any(|m| attached_publication(m, step)))
         {
-            record = Some(api.request(
-                &["sessions", session_id, "steps", id],
-                &[("view", "record".into())],
-                None,
-            )?);
-            continue;
+            record = Some(read_record()?);
+        }
+        if let Some(reply) = closing_message(messages, record.as_ref().unwrap_or(step)) {
+            return Ok(reply);
+        }
+        if record.is_none()
+            && step["meta_trace"].is_null()
+            && (!more
+                || messages
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|m| publication(m, step))))
+        {
+            record = Some(read_record()?);
+        }
+        if cited.is_none() {
+            cited = cited_message(messages, record.as_ref().unwrap_or(step));
         }
         if !more {
-            return Ok(None);
+            break;
         }
         let seq = before.ok_or("Missing or invalid conversation cursor")?;
         page = api.request(
-            &["sessions", session_id, "messages"],
-            &[("before", seq.to_string()), ("limit", "80".into())],
+            route,
+            &[
+                ("before", seq.to_string()),
+                ("response_step_id", id.into()),
+                ("limit", "80".into()),
+            ],
             None,
         )?;
         before = page["next_before"].as_u64().filter(|n| *n < seq);
         more = page["has_more"].as_bool().unwrap_or(before.is_some());
         messages = &page["items"];
     }
+    if let Some(reply) = cited {
+        return Ok(reply);
+    }
+    let step = record.as_ref().unwrap_or(step);
+    let reference = &step["meta_trace"]["published_message_id"];
+    if reference.is_null() {
+        return Ok(Answer {
+            text: None,
+            outputs: step["outputs"].clone(),
+        });
+    }
+    let Some(run) = step["run_id"].as_str() else {
+        return Ok(Answer::default());
+    };
+    let key = match reference {
+        Value::String(s) if !s.trim().is_empty() => s.clone(),
+        Value::Number(n) if n.is_u64() => n.to_string(),
+        _ => return Ok(Answer::default()),
+    };
+    let page = api.request(
+        route,
+        &[("message_ids", key), ("publication_run_id", run.into())],
+        None,
+    )?;
+    Ok(cited_message(&page["items"], step).unwrap_or_default())
 }
 
 fn summary(api: &ResearchApi, session: &Value) -> Result<Value> {
@@ -205,7 +294,7 @@ fn summary(api: &ResearchApi, session: &Value) -> Result<Value> {
     let answer = if result == "completed" {
         answer(api, session, step)?
     } else {
-        None
+        Answer::default()
     };
     let active = !main["step_number"].is_null();
     Ok(json!({
@@ -218,7 +307,7 @@ fn summary(api: &ResearchApi, session: &Value) -> Result<Value> {
         "actor": main["actor"], "waiting_reason": main["waiting_reason"],
         "last_event_seq": session["last_event_seq"], "last_message_seq": super::last_message_seq(session),
         "results_directory": display::results_directory(session),
-        "pending_decisions": decisions, "open_inquiries": inquiries, "answer": answer
+        "pending_decisions": decisions, "open_inquiries": inquiries, "answer": answer.text, "outputs": answer.outputs
     }))
 }
 
@@ -464,14 +553,14 @@ mod tests {
             {"step_id":"other", "actor":"Agent1", "kind":"response", "content":[{"type":"text", "text":"unrelated"}]}
         ]);
         assert_eq!(
-            closing_message(&messages, &step).as_deref(),
+            closing_message(&messages, &step).unwrap().text.as_deref(),
             Some("result\ndetails")
         );
         assert_eq!(closing_message(&messages, &json!({"id":"empty"})), None);
     }
 
     #[test]
-    fn closing_message_uses_only_the_explicit_publication_of_the_final_researcher() {
+    fn cited_message_uses_only_the_explicit_publication_of_the_final_researcher() {
         let mut step = json!({"id":"last","role":"Agent2","meta_trace":{}});
         let messages = json!([
             {"step_id":"last","actor":"Agent2","kind":"communication","id":"original",
@@ -480,21 +569,77 @@ mod tests {
              "seq":9,"active_number":4,"content":[{"type":"text","text":"progress"}]},
             {"step_id":"last","actor":"SessionSpirit","kind":"response","content":[]}
         ]);
-        assert_eq!(closing_message(&messages, &step), None);
+        assert_eq!(cited_message(&messages, &step), None);
         for reference in [json!(3), json!("3"), json!("original")] {
             step["meta_trace"]["published_message_id"] = reference;
             assert_eq!(
-                closing_message(&messages, &step).as_deref(),
+                cited_message(&messages, &step).unwrap().text.as_deref(),
                 Some("final result")
             );
         }
         for key in ["step_id", "actor", "kind"] {
             let mut other = messages.clone();
             other[0][key] = json!("other");
-            assert_eq!(closing_message(&other, &step), None);
+            assert_eq!(cited_message(&other, &step), None);
         }
         step["meta_trace"]["published_message_id"] = json!("8");
-        assert_eq!(closing_message(&messages, &step), None);
+        assert_eq!(cited_message(&messages, &step), None);
+    }
+
+    #[test]
+    fn final_answer_and_files_come_from_one_publication() {
+        let api = ResearchApi::new(
+            &reqwest::blocking::Client::new(),
+            &"http://127.0.0.1/".parse().unwrap(),
+        );
+        let mut session = json!({
+            "id":"study", "status":"completed", "current_loop":"finished",
+            "steps":[{"id":"last","loop_id":"finished","status":"committed","role":"Agent1",
+                      "run_id":"core","meta_trace":{"published_message_id":"1"}}],
+            "conversation":[
+                {"kind":"communication","step_id":"last","actor":"Agent1","active_number":1,
+                 "source_run_id":"core","content":[{"type":"text","text":"Initial fit"}],
+                 "outputs":{"files":[{"path":"fit.csv"}]}},
+                {"kind":"response","step_id":"last","actor":"SessionSpirit",
+                 "content":[{"type":"text","text":"Final result"}],
+                 "outputs":{"files":[{"path":"final.csv"}]}},
+                {"kind":"response","step_id":"last","actor":"Agent1","source_run_id":"side",
+                 "content":[{"type":"text","text":"Unrelated study"}]}
+            ]
+        });
+        let result = summary(&api, &session).unwrap();
+        assert_eq!(result["answer"], "Final result");
+        assert_eq!(result["outputs"], session["conversation"][1]["outputs"]);
+        session["conversation"][1]["outputs"] = Value::Null;
+        assert!(summary(&api, &session).unwrap()["outputs"].is_null());
+        session["conversation"][1]["content"] = json!([]);
+        let earlier = summary(&api, &session).unwrap();
+        assert_eq!(earlier["answer"], "Initial fit");
+        assert_eq!(earlier["outputs"], session["conversation"][0]["outputs"]);
+    }
+
+    #[test]
+    fn a_handoff_can_publish_files_alone_or_attach_them_to_an_active_reply() {
+        let step = json!({"id":"end","run_id":"core","role":"Agent1","trace":{"runs":[
+            {"id":"review","kind":"spirit","step_id":"end"},
+            {"id":"side","kind":"branch","step_id":"end"}
+        ]}});
+        let mut items = json!([
+            {"kind":"response","step_id":"end","actor":"SessionSpirit","content":[],
+                "outputs":{"source_run_id":"review","artifacts":[{"path":"solver.py"}]}},
+            {"kind":"communication","step_id":"end","actor":"SessionSpirit",
+                "content":[{"type":"text","text":"Progress"}]}
+        ]);
+        let files = closing_message(&items, &step).unwrap();
+        assert_eq!(files.text, None);
+        assert_eq!(files.outputs, items[0]["outputs"]);
+        items[0]["kind"] = json!("communication");
+        items[0]["content"] = json!([{"type":"text","text":"Published comparison"}]);
+        let reused = closing_message(&items, &step).unwrap();
+        assert_eq!(reused.text.as_deref(), Some("Published comparison"));
+        assert_eq!(reused.outputs, files.outputs);
+        items[0]["outputs"]["source_run_id"] = json!("side");
+        assert_eq!(closing_message(&items, &step), None);
     }
 
     #[test]

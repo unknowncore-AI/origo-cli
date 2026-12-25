@@ -168,7 +168,7 @@ If you have several connections, add `--connection lab`. Choose one command per 
 | --- | --- |
 | Live event stream | `qiushi run - --jsonl < goal.md` |
 | Closing text | `qiushi --goal-file goal.md --print > conclusion.md` |
-| Outcome, last step, budget, answer and results directory | `qiushi run --goal-file goal.md --wait --json` |
+| Outcome, last step, budget, answer, attached outputs and results directory | `qiushi run --goal-file goal.md --wait --json` |
 
 `--jsonl` writes a session record with its `id`, one record per event and a final result. Save the last processed `event.seq`. After a disconnect, continue from that point without starting a second study.
 

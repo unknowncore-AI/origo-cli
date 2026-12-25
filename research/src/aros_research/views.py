@@ -41,11 +41,14 @@ def _conversation_text(dialect):
 
 
 def conversation(service, session_id, *, before=None, after=None, limit=80, message_ids=None, query=None,
-                 publication_run_id=None, include_work=True):
+                 publication_run_id=None, response_step_id=None, include_work=True):
     if limit < 1 or limit > 1000:
         raise ValueError("Page size must be between 1 and 1000")
     if before is not None and after is not None:
         raise ValueError("Select either before or after for a conversation page")
+    if response_step_id is not None and (not response_step_id.strip() or message_ids is not None
+                                         or publication_run_id is not None):
+        raise ValueError("Select one response Step or a message reference")
     if publication_run_id is not None and (not publication_run_id.strip() or not message_ids
                                             or len(message_ids) != 1 or not message_ids[0].strip()):
         raise ValueError("A publication lookup requires one Run and one message reference")
@@ -65,6 +68,15 @@ def conversation(service, session_id, *, before=None, after=None, limit=80, mess
         message_ids = [published["id"]] if published else []
     params = {"session": session_id, "limit": limit + 1}
     condition = "m.session_id=:session"
+    if response_step_id is not None:
+        condition += """ AND m.step_id=:response_step
+            AND (m.kind='response' OR (m.actor='SessionSpirit' AND m.kind='communication' AND EXISTS (
+                SELECT 1 FROM research_commands o WHERE o.id=:output_prefix || m.id AND o.operation=:operation)))
+            AND m.actor IN (s.role,'SessionSpirit')
+            AND (m.source_run_id IS NULL OR m.source_run_id=s.run_id OR EXISTS (
+                SELECT 1 FROM research_runs r WHERE r.id=m.source_run_id
+                AND r.session_id=m.session_id AND r.step_id=m.step_id AND r.kind='spirit' AND r.actor=m.actor))"""
+        params.update(response_step=response_step_id, output_prefix=outputs.PREFIX, operation=outputs.OPERATION)
     if query:
         readable = _conversation_text(service.db.dialect)
         contains = "strpos" if service.db.dialect == "postgresql" else "instr"
@@ -93,7 +105,7 @@ def conversation(service, session_id, *, before=None, after=None, limit=80, mess
     items = outputs.messages(service, items)
     from .spirit.publication_view import messages as published_messages
     items = published_messages(service, items)
-    if include_work:
+    if include_work and response_step_id is None:
         from .work_views import messages as message_work
         items = message_work(service, session_id, items)
     if not ascending:

@@ -67,6 +67,7 @@ fn an_installed_client_remembers_each_workspace_across_upgrade_and_remount() {
     install(home);
     stopped(&root, "first");
     symlink(&disk, &alias).unwrap();
+    symlink(home, home.join("mounted")).unwrap();
     assert_eq!(
         service(home, &alias.join("data"), &["status"], true)["instance_id"],
         "first"
@@ -74,7 +75,12 @@ fn an_installed_client_remembers_each_workspace_across_upgrade_and_remount() {
     fs::rename(home.join("share/origo-cli"), home.join("previous")).unwrap();
     install(home);
     fs::rename(&disk, home.join("offline")).unwrap();
-    for path in [&root, &alias.join("data"), &disk.join("missing/../data")] {
+    for path in [
+        &root,
+        &alias.join("data"),
+        &disk.join("missing/../data"),
+        &home.join("missing/../mounted/disk/data"),
+    ] {
         let reply = service(home, path, &["up", "--host-binary", "./no-host"], false);
         assert_eq!(reply["state"], "unknown");
         assert!(!disk.exists());

@@ -59,7 +59,13 @@ pub(super) fn directory(path: &Path) -> Result<PathBuf> {
                 std::path::Component::ParentDir => {
                     resolved.pop();
                 }
-                _ => resolved.push(part),
+                _ => {
+                    resolved.push(part);
+                    // A parent component can bring a missing suffix back onto an existing link.
+                    if resolved.try_exists()? {
+                        resolved = fs::canonicalize(&resolved)?;
+                    }
+                }
             }
         }
         return Ok(resolved);

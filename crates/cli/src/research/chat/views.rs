@@ -235,27 +235,31 @@ impl SessionFiles {
         }
     }
 
-    fn get(&self, path: &str, read: bool) -> Result<reqwest::blocking::RequestBuilder> {
+    fn service_path(&self, path: &str) -> String {
         // The shared project service already scopes paths to the selected session area.
+        if self.api.shared.is_some() {
+            if path.is_empty() { ".".to_owned() } else { path.to_owned() }
+        } else {
+            self.path(path)
+        }
+    }
+
+    fn get(&self, path: &str, read: bool) -> Result<reqwest::blocking::RequestBuilder> {
         let parts: &[&str] = if read {
             &["v1", "files", "read"]
         } else {
             &["v1", "files"]
         };
-        let (url, path) = if let Some(route) = &self.api.shared {
-            let relative = if path.is_empty() { "." } else { path };
-            (
-                route.files(&self.api.base, &parts[1..])?,
-                relative.to_owned(),
-            )
+        let url = if let Some(route) = &self.api.shared {
+            route.files(&self.api.base, &parts[1..])?
         } else {
-            (crate::endpoint(&self.api.base, parts)?, self.path(path))
+            crate::endpoint(&self.api.base, parts)?
         };
         Ok(self
             .api
             .client
             .get(url)
-            .query(&[("path", path)])
+            .query(&[("path", self.service_path(path))])
             .timeout(Duration::from_secs(30)))
     }
 
@@ -292,7 +296,37 @@ fn files(api: &ResearchApi, session: &Value, area: &str, subdir: &str) -> Result
         });
     }
     if listing.truncated {
-        lines.push("Showing 100 entries. Use files list --max-entries for more.".into());
+        let path = super::super::routing::shell_arg(&files.service_path(subdir));
+        let command = files.api.command_prefix();
+        lines.push(format!("Longer listing: {command} files list --max-entries 10000 -- {path}"));
     }
     Ok(lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::research::SharedProjectRoute;
+
+    #[test]
+    fn listing_paths_start_at_the_root_selected_by_the_service() {
+        let mut api = ResearchApi::new(
+            &reqwest::blocking::Client::new(),
+            &"http://localhost/".parse().unwrap(),
+        );
+        let session = serde_json::json!({"id":"S101", "session_directory":"Studies/a"});
+        let personal = SessionFiles::new(api.clone(), &session, "deliverables").unwrap();
+        assert_eq!(personal.service_path("Run A"), "Studies/a/deliverables/Run A");
+
+        api.shared = Some(SharedProjectRoute {
+            owner: "alice".into(),
+            project: "spectra".into(),
+            session: None,
+            area: None,
+        });
+        let shared = SessionFiles::new(api, &session, "deliverables").unwrap();
+        assert_eq!(shared.service_path(""), ".");
+        assert_eq!(shared.service_path("Run A"), "Run A");
+        assert!(shared.api.command_prefix().contains("--shared-session=S101 --shared-area=deliverables"));
+    }
 }

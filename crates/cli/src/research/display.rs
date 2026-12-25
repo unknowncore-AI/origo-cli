@@ -376,20 +376,35 @@ fn status_label(session: &Value) -> &str {
     }
 }
 
-fn choice(option: &Value) -> String {
-    if let Some(text) = option.as_str() {
-        return text.to_owned();
+fn choice_text(option: &Value) -> (&str, &str) {
+    let label = option.as_str().unwrap_or_else(|| field(option, "label"));
+    (label, field(option, "description").trim())
+}
+
+fn append_choices(text: &mut String, options: &[Value], selected: &[Value]) {
+    let mut counts = std::collections::HashMap::new();
+    for option in options {
+        *counts.entry(choice_text(option)).or_insert(0) += 1;
     }
-    let mut label = field(option, "label").to_owned();
-    if option["recommended"] == true {
-        label.push_str(" (recommended)");
+    for (index, option) in options.iter().enumerate() {
+        text.push_str(if index == 0 { "\n" } else { " · " });
+        let (label, description) = choice_text(option);
+        text.push_str(label);
+        let value = option["value"].as_str().unwrap_or(label);
+        if counts[&(label, description)] > 1 && value != label {
+            text.push_str(&format!(" [{value}]"));
+        }
+        if selected.iter().any(|v| v == value) {
+            text.push_str(" (selected)");
+        }
+        if option["recommended"] == true {
+            text.push_str(" (recommended)");
+        }
+        if !description.is_empty() {
+            text.push_str(" — ");
+            text.push_str(description);
+        }
     }
-    let description = field(option, "description").trim();
-    if !description.is_empty() {
-        label.push_str(" — ");
-        label.push_str(description);
-    }
-    label
 }
 
 pub(super) fn decision_prompt(decision: &Value) -> String {
@@ -405,9 +420,14 @@ pub(super) fn decision_prompt(decision: &Value) -> String {
         if item["multiple"] == true {
             text.push_str(" (select any)");
         }
-        if let Some(options) = item["options"].as_array().filter(|o| !o.is_empty()) {
-            text.push('\n');
-            text.push_str(&options.iter().map(choice).collect::<Vec<_>>().join(" · "));
+        if let Some(options) = item["options"].as_array() {
+            let selected = decision["answers"]
+                .as_array()
+                .filter(|_| decision["status"] == "resolved" && item["id"].is_string())
+                .and_then(|answers| answers.iter().find(|a| a["question_id"] == item["id"]))
+                .and_then(|a| a["selected_options"].as_array())
+                .map_or(&[][..], Vec::as_slice);
+            append_choices(&mut text, options, selected);
         }
     }
     plain(&text)
@@ -877,6 +897,51 @@ mod status_tests {
         assert_eq!(text.matches("qiushi session answer").count(), 1);
         assert!(!text.contains("Earlier question"));
         assert!(!text.contains("plot_1"));
+    }
+
+    #[test]
+    fn choices_reveal_values_only_for_indistinguishable_options_in_the_same_question() {
+        let decision = json!({"question":"Select spectra", "questions":[
+            {"question":"Band?", "options":[
+                {"label":"Spectrum", "description":"Nominal", "value":"uv-1"},
+                {"label":"Spectrum", "description":"Nominal", "value":"ir-2", "recommended":true},
+                {"label":"Spectrum", "description":"Corrected", "value":"calibrated"}
+            ]},
+            {"question":"Overlay?", "options":[
+                {"label":"Spectrum", "description":"Nominal", "value":"overlay"},
+                "None"
+            ]}
+        ]});
+        let text = decision_prompt(&decision);
+        assert!(text.contains("Spectrum [uv-1]"));
+        assert!(text.contains("Spectrum [ir-2] (recommended)"));
+        assert!(text.contains("Spectrum — Corrected"));
+        assert!(text.contains("Overlay?\nSpectrum — Nominal · None"));
+        assert!(!text.contains("overlay") && !text.contains("calibrated"));
+    }
+
+    #[test]
+    fn question_history_marks_only_the_recorded_selection_for_each_question() {
+        let options = json!(["Spectrum", {"label":"Spectrum", "value":"ir"}]);
+        let mut decision = json!({
+            "question":"Compare", "actor":"Agent1", "message_id":"m", "status":"resolved",
+            "questions":[
+                {"id":"left","question":"Left?", "options":options},
+                {"id":"right","question":"Right?", "options":options}
+            ],
+            "answers":[
+                {"question_id":"right","selected_options":["Spectrum"]},
+                {"question_id":"left","selected_options":["ir"]}
+            ]
+        });
+        let message = json!({"actor":"Agent1","id":"m","kind":"decision_request",
+            "content":[{"type":"text","text":"Compare"}]});
+        let history = history_message(&message, &json!([decision]));
+        assert!(history.contains("Left?\nSpectrum · Spectrum [ir] (selected)"));
+        assert!(history.contains("Right?\nSpectrum (selected) · Spectrum [ir]"));
+        decision["answers"] = Value::Null;
+        decision["answer"] = json!("ir");
+        assert!(!history_message(&message, &json!([decision])).contains("(selected)"));
     }
 
     #[test]

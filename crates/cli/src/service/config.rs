@@ -39,12 +39,31 @@ pub(super) fn selected_data_dir(explicit: Option<&Path>) -> Result<PathBuf> {
     if let Some(path) = explicit {
         return Ok(std::path::absolute(path)?);
     }
-    let root = env::var_os("XDG_STATE_HOME")
+    let xdg = env::var_os("XDG_STATE_HOME").map(PathBuf::from);
+    if let Some(root) = xdg.as_ref().filter(|path| path.is_absolute()) {
+        return Ok(root.join("origo-cli"));
+    }
+    let default = env::var_os("HOME")
         .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|root| PathBuf::from(root).join(".local/state")))
-        .map(|root| root.join("origo-cli"));
-    let path = root.ok_or("Set --data-dir to store research state.")?;
-    Ok(std::path::absolute(path)?)
+        .filter(|path| path.is_absolute())
+        .map(|home| home.join(".local/state/origo-cli"));
+    if let Some(relative) = xdg {
+        // Earlier releases resolved invalid XDG paths against the command's directory.
+        let old = std::path::absolute(relative.join("origo-cli"))?;
+        if old.join("service/config.json").try_exists()?
+            || old.join(aros_state_layout::RELOCATION_FILE).try_exists()?
+        {
+            if default.as_deref().map(directory).transpose()? != Some(directory(&old)?) {
+                return Err(format!(
+                    "Found earlier research data at {}. Use --data-dir with this path or set XDG_STATE_HOME to an absolute directory.",
+                    old.display()
+                ).into());
+            }
+        } else {
+            super::Binding::for_paths(&[&old])?.verify(&old, None)?;
+        }
+    }
+    default.ok_or_else(|| "Set --data-dir to store research state.".into())
 }
 
 pub(super) fn directory(path: &Path) -> Result<PathBuf> {

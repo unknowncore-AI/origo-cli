@@ -177,6 +177,14 @@ If you have several connections, add `--connection lab`. Choose one command per 
 qiushi session wait "$ID" --jsonl --after "$SEQ"
 ```
 
+To download a result as published, use `snapshot_id` and `snapshot_path` from the **same** entry in the final record's `outputs.files`. Set `SNAPSHOT_ID` and `SNAPSHOT_PATH` to those values.
+
+```bash
+qiushi files download --snapshot-id "$SNAPSHOT_ID" "$SNAPSHOT_PATH" result.csv
+```
+
+`files list`, `files read` and `files url` also accept `--snapshot-id`. Paths inside a snapshot start at its captured directory. Without a snapshot pair, use `path` without the flag to read the current workspace file, which may have changed.
+
 <details>
 <summary>Session state, budgets and shared projects</summary>
 

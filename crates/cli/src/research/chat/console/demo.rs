@@ -132,6 +132,22 @@ struct Study {
 }
 
 const TABS: [&str; 4] = ["Rays", "Total field", "Scattered field", "Scattering"];
+
+fn chart_title(tab: usize, width: usize) -> String {
+    let (name, quantity) = match tab {
+        0 => ("Ray paths", "y/λ"),
+        1 => ("Total field", "Re(Ez/E₀)"),
+        2 => ("Scattered field", "Re(Es/E₀)"),
+        _ => ("Differential width", "dB re 1 λ/rad"),
+    };
+    let full = format!("{name}   ·   {quantity}");
+    if full.width() <= width {
+        full
+    } else {
+        quantity.to_owned()
+    }
+}
+
 fn wrap(text: &str, w: usize) -> Vec<String> {
     let chars: Vec<_> = text.chars().collect();
     let mut view = View::default();
@@ -381,19 +397,13 @@ impl Study {
         };
         let chart = &self.plots[self.index()];
         let mut right = Vec::new();
-        let label = match self.tab {
-            0 => "Ray paths   ·   y/λ",
-            1 => "Total field   ·   Re(Ez/E₀)",
-            2 => "Scattered field   ·   Re(Es/E₀)",
-            _ => "Differential width   ·   dB re 1 λ/rad",
-        };
         let profile = if self.power {
             "Power map"
         } else {
             "Linear map"
         };
         let suffix = if self.tab == 3 { "Both maps" } else { profile };
-        let title = clip(label, cw - suffix.width() - 2);
+        let title = chart_title(self.tab, cw - suffix.width() - 2);
         right.push(format!(
             "{}{}{}",
             paint(Tone::Title, &title),
@@ -403,7 +413,7 @@ impl Study {
         if chart.fits(cw, available - 1) {
             if available >= 16 {
                 right.push(if self.tab == 1 || self.tab == 2 {
-                    paint(Tone::Muted, clip("Blue −   Orange +   ·   x, y in λ", cw))
+                    paint(Tone::Muted, "Blue −  Orange +  ·  x,y in λ")
                 } else {
                     String::new()
                 });
@@ -412,13 +422,13 @@ impl Study {
             right.resize(available - 1, String::new());
             let readout = if self.tab == 0 {
                 let (offset, x, y) = chart.point();
-                paint(
-                    Tone::Star,
-                    clip(
-                        &format!("Offset {offset}λ    x {x}λ    y {:.4}λ", y.unwrap()),
-                        cw,
-                    ),
-                )
+                let y = y.unwrap();
+                let text = format!("Offset {offset}λ    x {x}λ    y {y:.4}λ");
+                if text.width() <= cw {
+                    paint(Tone::Star, text)
+                } else {
+                    paint(Tone::Star, format!("Δ{offset}λ x={x}λ y={y:.4}λ"))
+                }
             } else if self.tab == 3 {
                 let (series, theta, val) = chart.point();
                 let other = if series.starts_with("Bare") {
@@ -437,7 +447,7 @@ impl Study {
                     paint(Tone::Star, clip(&selected, cw))
                 }
             } else {
-                paint(Tone::Star, clip(&chart.readout(), cw))
+                paint(Tone::Star, chart.readout(cw))
             };
             right.push(readout);
         } else {
@@ -471,5 +481,22 @@ impl Study {
             },
         ));
         rows
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrow_chart_titles_keep_the_quantity_and_reference_unit() {
+        for (tab, unit) in ["y/λ", "Re(Ez/E₀)", "Re(Es/E₀)", "dB re 1 λ/rad"]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(chart_title(tab, 17), unit);
+            assert!(chart_title(tab, 64).ends_with(unit));
+        }
+        assert!(chart_title(3, 64).contains("Differential width"));
     }
 }

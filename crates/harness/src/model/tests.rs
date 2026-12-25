@@ -1750,6 +1750,24 @@ async fn cancelling_ollama_closes_the_http_body_and_new_attempt_starts_clean() {
     assert_eq!(requests[0].body, requests[1].body);
 }
 
+#[test]
+fn retained_refusal_fields_do_not_complete_a_run() {
+    for (provider, raw) in [
+        ("openai", json!({"choices":[{"finish_reason":"stop","message":{
+            "role":"assistant","content":null,"refusal":"Request declined."}}]})),
+        ("openai_responses", json!({"status":"completed","output":[{
+            "type":"message","role":"assistant","content":[{"type":"refusal","refusal":"Request declined."}]}]})),
+    ] {
+        let reply = ModelClient::restore_reply(provider, raw.clone()).unwrap();
+        assert_eq!(reply.finish_reason, "refusal");
+        assert_eq!(reply.raw, raw);
+        assert!(!ModelClient::is_final_response(provider, &raw));
+    }
+    assert!(ModelClient::is_final_response("openai", &json!({"choices":[{
+        "finish_reason":"stop","message":{"role":"assistant","refusal":null,"content":"Study refusal rates."}
+    }]})));
+}
+
 #[tokio::test]
 async fn explicit_context_and_output_limits_are_distinct_from_parameter_errors() {
     let mut context_error = Plan::json(

@@ -64,6 +64,30 @@ struct Args {
     loop_profiles: Option<PathBuf>,
 }
 
+fn private_paths(args: &Args) -> std::io::Result<Vec<PathBuf>> {
+    let Some(root) = &args.control_state_root else {
+        return Ok(vec![args.data_dir.clone()]);
+    };
+    if !matches!(args.external_access, Some(ExternalAccess::None | ExternalAccess::Read))
+        || args.data_dir != root.join("host")
+        || args.workspace == *root
+        || !args.workspace.starts_with(root)
+    {
+        return Ok(vec![root.clone()]);
+    }
+
+    // The CLI keeps the workspace beside its control directories by default.
+    // Bind all four, including those created lazily by the worker and client.
+    aros_state_layout::CONTROL_DIRECTORIES
+        .into_iter()
+        .map(|name| {
+            let path = root.join(name);
+            std::fs::create_dir_all(&path)?;
+            Ok(path)
+        })
+        .collect()
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
@@ -93,6 +117,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     aros_state_layout::ensure_control_state_available(&args.data_dir)?;
     std::fs::create_dir_all(&args.data_dir)?;
+    let private_paths = private_paths(&args)?;
     let mut filesystem = args.external_access.map(FilesystemPolicy::from).unwrap_or_default();
     if let FilesystemPolicy::Restricted { read_only, .. } = &mut filesystem {
         read_only.extend(args.software_read_root);
@@ -103,7 +128,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ExecutorOptions {
             policy: ExecutionPolicy {
                 filesystem,
-                private_paths: vec![args.control_state_root.unwrap_or_else(|| args.data_dir.clone())],
+                private_paths,
                 ..Default::default()
             },
             ..Default::default()
@@ -223,5 +248,31 @@ async fn shutdown_signal() -> std::io::Result<()> {
     #[cfg(not(any(unix, windows)))]
     {
         tokio::signal::ctrl_c().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_workspace_is_a_sibling_of_private_state() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("data");
+        let mut args = Args::parse_from([
+            "aros-host", "--data-dir", "host", "--workspace", "workspace",
+            "--external-access", "none",
+        ]);
+        args.data_dir = root.join("host");
+        args.control_state_root = Some(root.clone());
+        args.workspace = root.join("workspace");
+        for access in [ExternalAccess::None, ExternalAccess::Read] {
+            args.external_access = Some(access);
+            let dirs = private_paths(&args).unwrap();
+            assert_eq!(dirs, ["host", "research", "client", "service"].map(|name| root.join(name)));
+            assert!(dirs.iter().all(|dir| dir.is_dir()));
+        }
+        args.workspace = home.path().join("project");
+        assert_eq!(private_paths(&args).unwrap(), [root]);
     }
 }

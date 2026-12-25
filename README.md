@@ -195,7 +195,9 @@ The Rust CLI starts a local service on demand. The Rust host handles model calls
 
 Run `qiushi service status` to see **Data** (session records and settings) and **Workspace** (research files, including `Sessions` and `Knowledge`). The data directory defaults to `$XDG_STATE_HOME/origo-cli` or `~/.local/state/origo-cli`. The workspace defaults to its `workspace` subdirectory. Changing your shell's working directory does not move either one.
 
-Multiple terminals can use the same personal service. To run a second independent service, choose a separate `ORIGO_DATA_DIR` and a separate workspace. If a saved workspace is unavailable, reconnect the original storage at the saved location before restarting. Keep the whole workspace, including `System`, together when backing it up.
+Multiple terminals can use the same personal service. To run a second independent service, choose a separate `ORIGO_DATA_DIR` and a separate workspace. Keep the whole workspace, including `System`, together when backing it up.
+
+The installed CLI remembers each data directory's workspace ID under `$PREFIX/share/.origo-workspaces` across updates. If the original data directory is offline or another workspace appears at the same path, reconnect the original storage before restarting. After upgrading an older installation, run `qiushi service status` while the original storage is connected to register its existing workspace ID.
 
 ### Update
 

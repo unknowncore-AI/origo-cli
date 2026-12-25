@@ -21,7 +21,8 @@ pub(super) fn select(
             root.display()
         )
     })?;
-    if let Some(bound) = &bound {
+    let original = old.filter(|config| config.workspace_identity.is_some());
+    if let Some(bound) = bound.as_ref().or_else(|| original.map(|config| &config.workspace)) {
         if &workspace != bound {
             return Err(format!(
                 "This execution state belongs to {}. Reopen that workspace or select a separate data directory.",

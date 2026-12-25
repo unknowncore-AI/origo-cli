@@ -24,7 +24,9 @@ pub struct AccessSupportArgs {
     json: bool,
 }
 
-pub(super) fn support(root: &Path, args: &AccessSupportArgs) -> Result<()> {
+pub(super) fn support(selected: &Path, args: &AccessSupportArgs) -> Result<()> {
+    let source = config::directory(selected)?;
+    let root = source.as_path();
     let relocation = read_relocation(root)?;
     let root = match &relocation {
         Some(record) => {
@@ -44,6 +46,7 @@ pub(super) fn support(root: &Path, args: &AccessSupportArgs) -> Result<()> {
             Some(record) => store::read(&record.destination.join("service/config.json"))?,
             None => None,
         });
+    super::Binding::for_paths(&[selected, &source, &root])?.verify(&root, saved.as_ref())?;
     let selected = runtime::selected_path(
         args.runtime.as_deref(),
         args.host_binary.is_none() && saved.is_none(),

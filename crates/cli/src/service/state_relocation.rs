@@ -11,9 +11,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) fn relocate(root: &Path, requested_destination: &Path) -> Result<ServiceReceipt> {
+pub(super) fn relocate(selected: &Path, requested_destination: &Path) -> Result<ServiceReceipt> {
+    let root: &Path = &super::config::directory(selected)?;
     let destination = absolute_destination(requested_destination)?;
     let previous = read_relocation(root)?.or(read_relocation(&destination)?);
+    let source = previous
+        .as_ref()
+        .map(|record| record.source.clone())
+        .unwrap_or_else(|| root.to_owned());
+    let binding =
+        super::Binding::for_paths(&[selected, &source, requested_destination, &destination])?;
     if let Some(record) = &previous {
         if (root != record.source && root != record.destination)
             || destination != record.destination
@@ -21,13 +28,10 @@ pub(super) fn relocate(root: &Path, requested_destination: &Path) -> Result<Serv
             return Err("Repeat the original control-state relocation destination".into());
         }
         if relocation_complete(record)? {
+            binding.open(&destination)?;
             return super::observe(&resolve_state_directory(&destination)?);
         }
     }
-    let source = previous
-        .as_ref()
-        .map(|record| record.source.clone())
-        .unwrap_or_else(|| root.to_owned());
     let service_roots = [source.join("service"), destination.join("service")];
     let config_path = unique_file(&service_roots, "config.json")?
         .ok_or("No saved service owner exists at the selected control-state directory")?;
@@ -47,6 +51,7 @@ pub(super) fn relocate(root: &Path, requested_destination: &Path) -> Result<Serv
         .transpose()?
         .unwrap_or(false)
     {
+        binding.open(&destination)?;
         return super::observe(&resolve_state_directory(&destination)?);
     }
     let owner_path = service_lock_path(&service_roots, "owner.lock")?;
@@ -57,6 +62,7 @@ pub(super) fn relocate(root: &Path, requested_destination: &Path) -> Result<Serv
     let config = store
         .config()?
         .ok_or("The service has no saved configuration")?;
+    binding.verify(owner_root, Some(&config))?;
     let receipt = super::observe(owner_root)?;
     if receipt.state != "stopped" || super::supervisor::owned_endpoint_alive(&receipt) {
         return Err("Stop the managed service before relocating control state".into());
@@ -121,6 +127,7 @@ pub(super) fn relocate(root: &Path, requested_destination: &Path) -> Result<Serv
         .ok_or("The relocated service configuration is missing")?;
     saved.data_dir = destination.clone();
     store.write("config.json", &saved)?;
+    binding.remember(&saved)?;
     let mut complete = record;
     complete.complete = true;
     write_record(&destination, &complete)?;
@@ -180,28 +187,7 @@ fn absolute_destination(path: &Path) -> Result<PathBuf> {
             "Choose an absolute control-state destination without parent components".into(),
         );
     }
-    if path.exists() {
-        return Ok(fs::canonicalize(path)?);
-    }
-    let parent = path
-        .parent()
-        .ok_or("Control-state destination has no parent")?;
-    let mut missing = Vec::new();
-    let mut base = parent;
-    while !base.exists() {
-        missing.push(
-            base.file_name()
-                .ok_or("Invalid destination directory")?
-                .to_owned(),
-        );
-        base = base.parent().ok_or("Invalid destination directory")?;
-    }
-    let mut resolved = fs::canonicalize(base)?;
-    for component in missing.into_iter().rev() {
-        resolved.push(component);
-    }
-    resolved.push(path.file_name().ok_or("Invalid destination directory")?);
-    Ok(resolved)
+    super::config::directory(path)
 }
 
 fn validate_trees(record: &StateRelocation) -> Result<()> {

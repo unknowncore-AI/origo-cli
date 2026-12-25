@@ -1,5 +1,6 @@
 //! Local product lifecycle. Research and model loops remain in their owners.
 mod access;
+mod binding;
 mod config;
 mod platform;
 mod runtime;
@@ -11,6 +12,7 @@ mod workspace;
 pub(crate) use platform::prepare_cli_stdio;
 
 use aros_protocol::{ErrorInfo, ServiceReceipt};
+use binding::Binding;
 use clap::{Args, Subcommand};
 use std::{
     error::Error,
@@ -25,7 +27,16 @@ use store::{Control, Store};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 pub(crate) fn client_state_dir(explicit: Option<&Path>) -> Result<PathBuf> {
-    Ok(config::data_dir(explicit)?.join("client"))
+    let selected = config::selected_data_dir(explicit)?;
+    Ok(local_data(&selected)?.0.join("client"))
+}
+
+fn local_data(selected: &Path) -> Result<(PathBuf, Binding)> {
+    let source = config::directory(selected)?;
+    let root = aros_state_layout::resolve_state_directory(&source)?;
+    let binding = Binding::for_paths(&[selected, &source, &root])?;
+    binding.open(&root)?;
+    Ok((root, binding))
 }
 
 #[derive(Subcommand)]
@@ -151,13 +162,14 @@ fn observe(data_dir: &Path) -> Result<ServiceReceipt> {
 }
 
 pub fn local_host(data_dir: Option<&Path>) -> Result<String> {
-    let root = config::data_dir(data_dir)?;
+    let (root, binding) = local_data(&config::selected_data_dir(data_dir)?)?;
     let current = observe(&root)?;
     let ready = if current.state == "ready" {
         current
     } else {
         up(
             &root,
+            &binding,
             &UpArgs {
                 startup_timeout: 60,
                 ..Default::default()
@@ -176,17 +188,17 @@ pub fn local_host(data_dir: Option<&Path>) -> Result<String> {
         .ok_or_else(|| "Local research address is missing".into())
 }
 
-fn up(data_dir: &Path, args: &UpArgs) -> Result<ServiceReceipt> {
+fn up(data_dir: &Path, binding: &Binding, args: &UpArgs) -> Result<ServiceReceipt> {
     let store = Store::open(data_dir)?;
     let operation = store.operation_lock()?;
     if aros_state_layout::resolve_state_directory(data_dir)? != data_dir {
         return Err("Control state moved while this command was waiting; repeat service up".into());
     }
+    let old = store.config()?;
+    binding.verify(data_dir, old.as_ref())?;
     let existing = observe(data_dir)?;
     if matches!(existing.state.as_str(), "ready" | "starting") {
-        let config = store
-            .config()?
-            .ok_or("The running instance has no saved startup configuration")?;
+        let config = old.ok_or("The running instance has no saved startup configuration")?;
         if !config::same_requested(args, &config)? {
             return Err("This data directory already has a running instance with different configuration; stop it explicitly before changing startup paths or ports.".into());
         }
@@ -202,7 +214,6 @@ fn up(data_dir: &Path, args: &UpArgs) -> Result<ServiceReceipt> {
     if supervisor::owned_endpoint_alive(&existing) {
         return Err("A matching managed service remains reachable without its supervisor. Refusing to start a second owner; inspect service status and logs.".into());
     }
-    let old = store.config()?;
     let previous_access = old
         .as_ref()
         .and_then(|value| value.external_access)
@@ -221,6 +232,7 @@ fn up(data_dir: &Path, args: &UpArgs) -> Result<ServiceReceipt> {
         workspace::prepare_start(&config.workspace, &mut config.workspace_identity)?;
     config::prepare_workspace(&config)?;
     store.write("config.json", &config)?;
+    binding.remember(&config)?;
     drop(executions);
     let initial = supervisor::initial(&config);
     store.write("receipt.json", &initial)?;
@@ -358,7 +370,7 @@ fn stopped_unowned(store: &Store, receipt: &ServiceReceipt) -> Result<Option<Ser
     Ok(Some(stopped))
 }
 
-fn down(data_dir: &Path, timeout: u64, force: bool) -> Result<ServiceReceipt> {
+fn down(data_dir: &Path, binding: &Binding, timeout: u64, force: bool) -> Result<ServiceReceipt> {
     if !data_dir.join("service").exists() {
         return Ok(empty(data_dir));
     }
@@ -369,6 +381,7 @@ fn down(data_dir: &Path, timeout: u64, force: bool) -> Result<ServiceReceipt> {
             "Control state moved while this command was waiting; repeat service down".into(),
         );
     }
+    binding.open(data_dir)?;
     let current = observe(data_dir)?;
     if current.state == "stopped" {
         return Ok(current);
@@ -472,13 +485,13 @@ fn output(receipt: &ServiceReceipt, json: bool) -> Result<()> {
 }
 
 pub fn run(data_dir: Option<PathBuf>, command: ServiceCommand) -> Result<()> {
-    let root = config::selected_data_dir(data_dir.as_deref())?;
+    let selected = config::selected_data_dir(data_dir.as_deref())?;
     if let ServiceCommand::AccessSupport(args) = command {
-        return access::support(&root, &args);
+        return access::support(&selected, &args);
     }
     if let ServiceCommand::Supervise { instance_id } = command {
         return supervisor::run(
-            &aros_state_layout::resolve_state_directory(&root)?,
+            &aros_state_layout::resolve_state_directory(&config::directory(&selected)?)?,
             &instance_id,
         );
     }
@@ -491,26 +504,24 @@ pub fn run(data_dir: Option<PathBuf>, command: ServiceCommand) -> Result<()> {
     };
     let stop_requested = matches!(&command, ServiceCommand::Down { .. });
     let start_requested = matches!(&command, ServiceCommand::Up(_));
-    let result = match command {
-        ServiceCommand::Up(args) => aros_state_layout::resolve_state_directory(&root)
-            .map_err(Into::into)
-            .and_then(|root| up(&root, &args)),
-        ServiceCommand::Status { .. } => aros_state_layout::resolve_state_directory(&root)
-            .map_err(Into::into)
-            .and_then(|root| observe(&root)),
-        ServiceCommand::Down { timeout, force, .. } => {
-            aros_state_layout::resolve_state_directory(&root)
-                .map_err(Into::into)
-                .and_then(|root| down(&root, timeout, force))
-        }
-        ServiceCommand::RelocateState { destination, .. } => {
-            state_relocation::relocate(&root, &destination)
-        }
-        _ => unreachable!(),
+    let result = if let ServiceCommand::RelocateState { destination, .. } = command {
+        state_relocation::relocate(&selected, &destination)
+    } else {
+        local_data(&selected).and_then(|(root, binding)| match command {
+            ServiceCommand::Up(args) => up(&root, &binding, &args),
+            ServiceCommand::Status { .. } => observe(&root),
+            ServiceCommand::Down { timeout, force, .. } => down(&root, &binding, timeout, force),
+            _ => unreachable!(),
+        })
     };
     let command_failed = result.is_err();
     let receipt = result.unwrap_or_else(|failure| {
-        let mut receipt = observe(&root).unwrap_or_else(|_| empty(&root));
+        let mut receipt = local_data(&selected)
+            .and_then(|(root, _)| observe(&root))
+            .unwrap_or_else(|_| ServiceReceipt {
+                state: "unknown".into(),
+                ..empty(&selected)
+            });
         receipt.error = Some(error("service_command", failure.to_string()));
         receipt
     });

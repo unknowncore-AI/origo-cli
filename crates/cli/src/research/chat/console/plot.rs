@@ -219,7 +219,7 @@ impl Plot {
         rows.extend(self.chart(width, height - 4));
         rows.push(String::new());
         let count = format!("{}/{}", self.cursor + 1, self.coords.len());
-        let point = clip(&self.readout(), width - count.len() - 1);
+        let point = self.readout(width - count.len() - 1);
         rows.push(format!(
             "{}{}{}",
             paint(Tone::Star, &point),
@@ -229,15 +229,21 @@ impl Plot {
         rows
     }
 
-    pub(super) fn readout(&self) -> String {
+    pub(super) fn readout(&self, width: usize) -> String {
         let (label, coord, value) = self.point();
         let u = number(coord);
         let value = value.map(number).unwrap_or_else(|| "—".into());
-        if self.grid {
-            format!("x {label}   y {u}   value {value}")
+        let text = if self.grid {
+            let full = format!("x {label}   y {u}   value {value}");
+            if full.width() <= width {
+                full
+            } else {
+                format!("x {label} y {u} → {value}")
+            }
         } else {
             format!("{} {u}    {} {value}", clip(&self.x, 12), clip(label, 12))
-        }
+        };
+        clip(&text, width)
     }
 
     pub(super) fn chart(&self, width: usize, height: usize) -> Vec<String> {
@@ -307,12 +313,14 @@ impl Plot {
             rows.push(line);
         }
         let (a, b) = (number(left), number(right));
-        let gap = w.saturating_sub(a.len() + b.len());
+        // Center the first tick over the start of the axis, using the empty left margin.
+        let shift = (a.len() / 2).min(axis + 2);
+        let gap = (w + shift).saturating_sub(a.len() + b.len());
         let label = clip(&self.x, gap.saturating_sub(2));
         let pad = gap - label.width();
         rows.push(dim(format!(
             "{}{}{}{}{}{}",
-            " ".repeat(axis + 2),
+            " ".repeat(axis + 2 - shift),
             a,
             " ".repeat(pad / 2),
             label,
@@ -415,6 +423,15 @@ fn segment(grid: &mut [Vec<u8>], (x, y): (usize, usize), (u, v): (usize, usize))
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn narrow_plot_uses_the_left_margin_and_keeps_the_selected_value() {
+        let plot = Plot::parse("angle.csv", "Angle (deg),I\n-180,-11.68967\n180,16.2").unwrap();
+        assert!(plot.chart(30, 10).last().unwrap().contains("Angle (deg)"));
+        let mut grid = Plot::parse("grid.csv", "y/x,-5.875,0\n-4.125,-0.224,0\n0,0,1").unwrap();
+        grid.select(-4.125, -5.875);
+        assert_eq!(grid.readout(30), "x -5.875 y -4.125 → -0.224");
+    }
 
     #[test]
     fn selected_series_and_grid_cells_refer_to_the_source() {

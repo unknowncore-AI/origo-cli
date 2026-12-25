@@ -191,8 +191,8 @@ impl Welcome {
         } else {
             rows.push(if width >= crate::PRODUCT.width() + 6 {
                 format!("  {}  {name}", mark("Q↗"))
-            } else if width >= crate::PRODUCT.width() {
-                name
+            } else if width >= crate::PRODUCT.width() + 4 {
+                format!("{}  {name}", mark("Q↗"))
             } else {
                 format!("{}  {}", mark("Q↗"), paint(Tone::Title, "Qiushi"))
             });

@@ -331,6 +331,9 @@ pub(super) fn finish_reason(raw: &Value) -> String {
         .unwrap_or("unknown")
     {
         "length" => "output_limit".into(),
+        "stop" if raw.pointer("/choices/0/message/refusal")
+            .and_then(Value::as_str)
+            .is_some_and(|reason| !reason.trim().is_empty()) => "refusal".into(),
         reason => reason.into(),
     }
 }

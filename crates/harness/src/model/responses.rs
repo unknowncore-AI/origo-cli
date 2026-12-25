@@ -321,14 +321,19 @@ pub(super) fn usage(raw: &Value) -> Usage {
 
 pub(super) fn finish_reason(raw: &Value) -> String {
     match raw["status"].as_str() {
-        Some("completed")
-            if raw["output"].as_array().is_some_and(|output| {
-                output.iter().any(|item| item["type"] == "function_call")
-            }) =>
-        {
-            "tool_calls".into()
+        Some("completed") => {
+            let mut reason = "stop";
+            for item in raw["output"].as_array().into_iter().flatten() {
+                match item["type"].as_str() {
+                    Some("function_call") => return "tool_calls".into(),
+                    Some("message") if item["content"].as_array().is_some_and(|blocks| {
+                        blocks.iter().any(|block| block["type"] == "refusal")
+                    }) => reason = "refusal",
+                    _ => {}
+                }
+            }
+            reason.into()
         }
-        Some("completed") => "stop".into(),
         Some("incomplete") if raw["incomplete_details"]["reason"] == "max_output_tokens" => {
             "output_limit".into()
         }

@@ -352,7 +352,14 @@ impl Workspace {
             frame.push(format!("{margin}{}", self.header(inner, status)));
         }
         if h > 4 {
-            frame.push(paint(Tone::Muted, "─".repeat(w)));
+            let rule = if let Some(route) = &self.api.shared {
+                let scope = clip(&format!("─ Shared: {}/{} ", route.owner, route.project), w);
+                let remaining = w.saturating_sub(scope.width());
+                scope + &"─".repeat(remaining)
+            } else {
+                "─".repeat(w)
+            };
+            frame.push(paint(Tone::Muted, rule));
         }
         let body = h.saturating_sub(frame.len());
         if body > 0 {

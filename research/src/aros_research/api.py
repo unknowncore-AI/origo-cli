@@ -453,6 +453,9 @@ class ResearchApplication:
                         return result
                 if action == "messages" and method == "GET":
                     publication = query.get("publication_run_id")
+                    response_step = query.get("response_step_id")
+                    if response_step is not None and (len(response_step) != 1 or query.get("view") == ["outline"]):
+                        raise ValueError("Select one response Step without an outline")
                     if publication is not None and (len(publication) != 1 or query.get("view") == ["outline"]):
                         raise ValueError("Select one publication Run without an outline")
                     if query.get("view") == ["outline"]:
@@ -465,6 +468,7 @@ class ResearchApplication:
                                         after=int(query["after"][0]) if "after" in query else None,
                                         message_ids=query.get("message_ids"),
                                         publication_run_id=publication[0] if publication else None,
+                                        response_step_id=response_step[0] if response_step else None,
                                         query=query.get("query", [None])[0],
                                         limit=int(query.get("limit", ["80"])[0]))
                 if action == "mode" and method in {"GET", "POST"}:

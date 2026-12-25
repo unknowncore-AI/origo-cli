@@ -1034,7 +1034,7 @@ fn join(api: ResearchApi, id: &str, data_dir: Option<&std::path::Path>) -> Resul
             to: None,
             poll_ms: 1000,
         },
-        &crate::service::client_state_dir(data_dir)?,
+        data_dir,
     )
 }
 
@@ -1448,7 +1448,7 @@ pub fn chat_scoped(
     base: &reqwest::Url,
     args: ChatArgs,
     route: Option<&SharedProjectRoute>,
-    state: &std::path::Path,
+    data_dir: Option<&std::path::Path>,
 ) -> Result<()> {
-    chat::run(ResearchApi::scoped(client, base, route), args, state)
+    chat::run(ResearchApi::scoped(client, base, route), args, data_dir)
 }

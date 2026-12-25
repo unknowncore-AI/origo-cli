@@ -70,10 +70,14 @@ impl ResearchApi {
         }
     }
 
-    pub(super) fn resume_command(&self, session: &str) -> String {
+    pub(super) fn resume_command(&self, session: &str, data_dir: Option<&std::path::Path>) -> String {
+        let mut prefix = self.command_prefix();
+        // Unconfirmed sends live in the selected client directory, not on the server.
+        if let Some(path) = data_dir {
+            prefix.push_str(&format!(" --data-dir={}", shell_arg(&path.to_string_lossy())));
+        }
         format!(
-            "{} resume --session={}",
-            self.command_prefix(),
+            "{prefix} resume --session={}",
             shell_arg(&super::display::plain(session))
         )
     }

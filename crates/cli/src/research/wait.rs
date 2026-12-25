@@ -691,8 +691,12 @@ mod tests {
         let prefix = "qiushi --project-owner=alice --shared-project=lab --host https://example.test:8800/team";
         assert_eq!(api.command_prefix(), prefix);
         assert_eq!(
-            api.resume_command("run two"),
+            api.resume_command("run two", None),
             format!("{prefix} resume --session='run two'")
+        );
+        assert_eq!(
+            api.resume_command("run two", Some(std::path::Path::new("/lab/member files"))),
+            format!("{prefix} --data-dir='/lab/member files' resume --session='run two'")
         );
         let session = json!({"id":"run two","decisions":[{
             "id":"private-id","active_number":1,"actor":"Agent2","status":"pending","question":"Band?"

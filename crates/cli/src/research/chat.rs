@@ -71,17 +71,40 @@ impl Pending {
     }
 
     fn preview(&self, decisions: &Value) -> String {
-        let Some(id) = self.answer_id() else {
-            return field(&self.body, "text").to_owned();
-        };
-        let number = decisions
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|item| item["id"] == id)
-            .map(display::question_ref)
-            .unwrap_or_else(|| id.to_owned());
-        format!("/answer {number} {}", field(&self.body, "answer"))
+        if let Some(run) = &self.reply {
+            return match self.body["expected_revision"].as_u64() {
+                Some(rev) => format!("/retry (reply {run}, revision {rev})"),
+                None => format!("/retry (reply {run})"),
+            };
+        }
+        if let Some(id) = self.answer_id() {
+            let number = decisions
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|item| item["id"] == id)
+                .map(display::question_ref)
+                .unwrap_or_else(|| id.to_owned());
+            return format!("/answer {number} {}", field(&self.body, "answer"));
+        }
+        match self.path.last().map(String::as_str) {
+            Some("control") => match field(&self.body, "action") {
+                "retry" => "/retry-step".into(),
+                action => format!("/{action}"),
+            },
+            Some("loops") => match self.body["max_steps"].as_u64() {
+                Some(steps) => format!("/start {steps}"),
+                None => "/start".into(),
+            },
+            Some("messages") => {
+                let text = field(&self.body, "text");
+                match self.body["recipient"].as_str() {
+                    Some(to) => format!("You → {}: {text}", display::actor(to)),
+                    None => format!("You: {text}"),
+                }
+            }
+            _ => self.path.join("/"),
+        }
     }
 
     fn new(path: &[&str], mut body: Value) -> Self {
@@ -496,6 +519,29 @@ fn command(session: &str, line: &str, recipient: Option<&str>, decisions: &Value
 #[cfg(test)]
 mod answer_tests {
     use super::*;
+
+    #[test]
+    fn pending_previews_distinguish_actions_recipients_and_literal_commands() {
+        let decisions = json!([{"id":"saved-request", "active_number":8}]);
+        for (input, to, preview) in [
+            ("/pause", None, "/pause"),
+            ("/resume", None, "/resume"),
+            ("/cancel", None, "/cancel"),
+            ("/retry-step", None, "/retry-step"),
+            ("/start", None, "/start"),
+            ("/start 8", None, "/start 8"),
+            ("//cancel", None, "You: /cancel"),
+            ("sample", Some("Agent2"), "You → Constructor: sample"),
+            ("sample", Some("Spirit"), "You → Spirit: sample"),
+            ("/answer 8 ir-2", None, "/answer 8 ir-2"),
+        ] {
+            let saved = command("here", input, to, &decisions).unwrap();
+            assert_eq!(saved.preview(&decisions), preview);
+        }
+        let mut reply = Pending::new(&[], json!({"expected_revision":4}));
+        reply.reply = Some("run-2".into());
+        assert_eq!(reply.preview(&decisions), "/retry (reply run-2, revision 4)");
+    }
 
     #[test]
     fn question_number_is_session_local_and_bound_before_retry() {

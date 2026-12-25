@@ -58,6 +58,55 @@ fn service(home: &Path, data: &Path, args: &[&str], succeeds: bool) -> Value {
 }
 
 #[test]
+fn invalid_xdg_does_not_switch_research_directories_with_the_shell() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    install(home);
+    let default = home.join(".local/state/origo-cli");
+    stopped(&default, "default");
+    let mut command = Command::new(home.join("share/origo-cli/bin/origo"));
+    command
+        .env_clear()
+        .env("HOME", home)
+        .args(["service", "status", "--json"]);
+    let check = |command: &mut Command, expected: &str| {
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let data: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(data["instance_id"], expected);
+    };
+    let project = home.join("project");
+    fs::create_dir(&project).unwrap();
+    for cwd in [home, project.as_path()] {
+        for xdg in ["", "relative"] {
+            check(
+                command.current_dir(cwd).env("XDG_STATE_HOME", xdg),
+                "default",
+            );
+        }
+    }
+    let legacy = project.join("relative/origo-cli");
+    stopped(&legacy, "earlier");
+    let error = command.output().unwrap();
+    assert!(!error.status.success());
+    let message = String::from_utf8(error.stderr).unwrap();
+    assert!(message.contains(legacy.to_str().unwrap()), "{message}");
+    assert!(message.contains("--data-dir"), "{message}");
+    check(
+        command.env("ORIGO_DATA_DIR", "relative/origo-cli"),
+        "earlier",
+    );
+    check(
+        command
+            .env_remove("ORIGO_DATA_DIR")
+            .env("XDG_STATE_HOME", project.join("relative")),
+        "earlier",
+    );
+    symlink(home.join(".local/state"), project.join("alias")).unwrap();
+    check(command.env("XDG_STATE_HOME", "alias"), "default");
+}
+
+#[test]
 fn an_installed_client_remembers_each_workspace_across_upgrade_and_remount() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();

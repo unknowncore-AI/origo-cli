@@ -55,7 +55,15 @@ impl RouteArgs {
 }
 
 impl ResearchApi {
-    pub(super) fn command_prefix(&self) -> String {
+    pub(crate) fn command_prefix(&self) -> String {
+        if let Some(root) = &self.managed {
+            // A loopback port may belong to a different installation after restart.
+            return format!(
+                "{} --host local --data-dir={}",
+                project_prefix(self.shared.as_ref()),
+                shell_arg(&root.to_string_lossy())
+            );
+        }
         command_prefix(&self.base, self.shared.as_ref())
     }
 
@@ -73,7 +81,7 @@ impl ResearchApi {
     pub(super) fn resume_command(&self, session: &str, data_dir: Option<&std::path::Path>) -> String {
         let mut prefix = self.command_prefix();
         // Unconfirmed sends live in the selected client directory, not on the server.
-        if let Some(path) = data_dir {
+        if let Some(path) = data_dir.filter(|_| self.managed.is_none()) {
             prefix.push_str(&format!(" --data-dir={}", shell_arg(&path.to_string_lossy())));
         }
         format!(
@@ -107,7 +115,7 @@ impl SharedProjectRoute {
     }
 }
 
-pub(crate) fn command_prefix(base: &reqwest::Url, route: Option<&SharedProjectRoute>) -> String {
+fn project_prefix(route: Option<&SharedProjectRoute>) -> String {
     let mut prefix = crate::command_name().to_owned();
     if let Some(route) = route {
         prefix.push_str(&format!(
@@ -122,13 +130,17 @@ pub(crate) fn command_prefix(base: &reqwest::Url, route: Option<&SharedProjectRo
             prefix.push_str(&format!(" --shared-area={}", shell_arg(area)));
         }
     }
-    // Session numbers and file cursors are local to the service. Omit URL credentials.
+    prefix
+}
+
+pub(crate) fn command_prefix(base: &reqwest::Url, route: Option<&SharedProjectRoute>) -> String {
+    // Keep the explicit service path without URL credentials.
     let host = format!(
         "{}{}",
         base.origin().ascii_serialization(),
         base.path().trim_end_matches('/')
     );
-    format!("{prefix} --host {}", shell_arg(&host))
+    format!("{} --host {}", project_prefix(route), shell_arg(&host))
 }
 
 pub(super) fn shell_arg(value: &str) -> String {
@@ -146,6 +158,22 @@ pub(super) fn shell_arg(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_continuations_use_the_original_library_even_if_the_port_changes() {
+        let mut api = ResearchApi::new(
+            &reqwest::blocking::Client::new(),
+            &"http://127.0.0.1:37123/".parse().unwrap(),
+        );
+        api.managed = Some("/lab/Run A".into());
+        let prefix = "qiushi --host local --data-dir='/lab/Run A'";
+        assert_eq!(api.command_prefix(), prefix);
+        api.base.set_port(Some(37321)).unwrap();
+        assert_eq!(
+            api.resume_command("S101", api.managed.as_deref()),
+            format!("{prefix} resume --session=S101")
+        );
+    }
 
     #[test]
     fn file_continuations_preserve_the_service_and_the_selected_area() {

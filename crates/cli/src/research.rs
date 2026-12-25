@@ -376,10 +376,11 @@ fn result_path(path: &str) -> std::result::Result<String, String> {
 }
 
 #[derive(Clone)]
-struct ResearchApi {
-    client: Client,
-    base: reqwest::Url,
-    shared: Option<SharedProjectRoute>,
+pub(crate) struct ResearchApi {
+    pub(crate) client: Client,
+    pub(crate) base: reqwest::Url,
+    pub(crate) shared: Option<SharedProjectRoute>,
+    pub(crate) managed: Option<std::path::PathBuf>,
 }
 
 pub(crate) fn model_defaults_scope(
@@ -400,6 +401,7 @@ impl ResearchApi {
             client: client.clone(),
             base: base.clone(),
             shared: None,
+            managed: None,
         }
     }
     fn scoped(client: &Client, base: &reqwest::Url, route: Option<&SharedProjectRoute>) -> Self {
@@ -953,9 +955,7 @@ fn create_session(api: &ResearchApi, task: Goal, interactive: bool) -> Result<(V
 }
 
 pub fn launch(
-    client: &Client,
-    base: &reqwest::Url,
-    route: Option<&SharedProjectRoute>,
+    api: ResearchApi,
     start: Start,
     data_dir: Option<&std::path::Path>,
 ) -> Result<()> {
@@ -964,7 +964,7 @@ pub fn launch(
         wait,
         output,
     } = start;
-    if route.is_some_and(|r| r.session.is_some()) {
+    if api.shared.as_ref().is_some_and(|r| r.session.is_some()) {
         return Err(
             "To start a new study, omit --shared-session. Use resume for an existing session."
                 .into(),
@@ -973,7 +973,6 @@ pub fn launch(
     let follow = output.jsonl || output.print;
     let interactive =
         io::stdin().is_terminal() && io::stdout().is_terminal() && !task.json && !follow;
-    let api = ResearchApi::scoped(client, base, route);
     if !task.input.has_goal() {
         if interactive {
             match home::read(&api, &mut task.input)? {
@@ -1001,14 +1000,11 @@ pub fn launch(
 }
 
 pub fn resume(
-    client: &Client,
-    base: &reqwest::Url,
-    route: Option<&SharedProjectRoute>,
+    api: ResearchApi,
     session: Option<String>,
     pick: bool,
     data_dir: Option<&std::path::Path>,
 ) -> Result<()> {
-    let api = ResearchApi::scoped(client, base, route);
     if pick {
         return match picker::select(&api)? {
             Some(id) => join(api, &id, data_dir),
@@ -1039,13 +1035,10 @@ fn join(api: ResearchApi, id: &str, data_dir: Option<&std::path::Path>) -> Resul
 }
 
 pub fn status(
-    client: &Client,
-    base: &reqwest::Url,
-    route: Option<&SharedProjectRoute>,
+    api: ResearchApi,
     session: Option<String>,
     json: bool,
 ) -> Result<()> {
-    let api = ResearchApi::scoped(client, base, route);
     let Some(id) = api.select_session(session)? else {
         return print(&Value::Null, json, |_| {
             format!("No active sessions. {}", api.start_hint())
@@ -1055,13 +1048,7 @@ pub fn status(
     wait::report(&api, &session, json, false)
 }
 
-pub fn run_scoped(
-    client: &Client,
-    base: &reqwest::Url,
-    command: SessionCommand,
-    route: Option<&SharedProjectRoute>,
-) -> Result<()> {
-    let api = ResearchApi::scoped(client, base, route);
+pub fn run_scoped(api: ResearchApi, command: SessionCommand) -> Result<()> {
     match command {
         SessionCommand::History(args) => history::run(&api, args),
         SessionCommand::ContextPolicy { command, json } => context_policy::run(&api, command, json),
@@ -1444,11 +1431,9 @@ fn metadata(
 }
 
 pub fn chat_scoped(
-    client: &Client,
-    base: &reqwest::Url,
+    api: ResearchApi,
     args: ChatArgs,
-    route: Option<&SharedProjectRoute>,
     data_dir: Option<&std::path::Path>,
 ) -> Result<()> {
-    chat::run(ResearchApi::scoped(client, base, route), args, data_dir)
+    chat::run(api, args, data_dir)
 }

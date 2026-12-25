@@ -8,6 +8,7 @@
   <a href="#install">Install</a> &nbsp;·&nbsp;
   <a href="#explore-the-cloak">Cloaking study</a> &nbsp;·&nbsp;
   <a href="#start-a-study">First study</a> &nbsp;·&nbsp;
+  <a href="#local-runtime">Storage and access</a> &nbsp;·&nbsp;
   <a href="#run-from-a-script">Automation</a> &nbsp;·&nbsp;
   <a href="#research-and-press">Research</a> &nbsp;·&nbsp;
   <a href="https://github.com/unknowncore-AI/qiushi-engine-cli/releases">Releases</a>
@@ -191,13 +192,56 @@ For a shared project, pass `--project-owner OWNER --shared-project PROJECT --mod
 
 ## Local runtime
 
-The Rust CLI starts a local service on demand. The Rust host handles model calls and code execution. A Python worker coordinates research steps and manages context. Universe indexes research material and formats citations.
+Run `qiushi service status` to see **Data** and **Workspace** before starting work. In a fresh installation, choose a different disk or restrict outside file access **before** the first study. Local research commands start the service on demand.
 
-Run `qiushi service status` to see **Data** (session records and settings) and **Workspace** (research files, including `Sessions` and `Knowledge`). The data directory defaults to `$XDG_STATE_HOME/origo-cli` when `XDG_STATE_HOME` is absolute, otherwise `~/.local/state/origo-cli`. The workspace defaults to its `workspace` subdirectory. Changing your shell's working directory does not move either one. If an older installation used a relative state directory, select it explicitly with `--data-dir` and its full path.
+```text
+Terminal on the client                         Research service
+  --goal-file / --instructions-file  ──text──▶   Host and research worker
+  --briefing                         ──copy──▶     ├─ Workspace  Sessions, Knowledge, System
+  --reference                        ──path──▶     ├─ Data       settings, records, execution state
+                                                    └─ Backend    runs programs where the data is accessible
+```
 
-Multiple terminals can use the same personal service. To run a second independent service, choose a separate `ORIGO_DATA_DIR` and a separate workspace. Keep the whole workspace, including `System`, together when backing it up.
+Changing directories affects relative filenames you supply to the CLI. It does not select a different study or load a local AGENTS.md. Use `qiushi resume --session ID` to choose a study. Pass methods explicitly with `--instructions-file`.
 
-The installed CLI remembers each data directory's workspace ID under `$PREFIX/share/.origo-workspaces` across updates. If the original data directory is offline or another workspace appears at the same path, reconnect the original storage before restarting. After upgrading an older installation, run `qiushi service status` while the original storage is connected to register its existing workspace ID.
+### Choose storage
+
+The installed executable and Python environment stay in the installation prefix. Data defaults to `$XDG_STATE_HOME/origo-cli` when `XDG_STATE_HOME` is absolute, otherwise `~/.local/state/origo-cli`. Workspace defaults to `workspace/` inside Data.
+
+For a **new** service on a mounted data disk, substitute a writable directory on that disk. Use the same absolute `ORIGO_DATA_DIR` in every terminal that should attach to it.
+
+```bash
+export ORIGO_DATA_DIR="/mnt/lab/qiushi/state"
+qiushi service access-support --workspace "/mnt/lab/qiushi/research" --json
+qiushi service up --workspace "/mnt/lab/qiushi/research" --external-access read
+qiushi service status
+```
+
+- `--data-dir` overrides `ORIGO_DATA_DIR` for one invocation. A relative override follows your terminal directory. Use the original absolute path to reopen data created by an older relative setting.
+- The first start binds the workspace to its data directory. Later starts reuse it. For a second independent service, choose a separate pair. To resume the original, reconnect both locations.
+- Before an offline backup, let independent jobs finish and stop the service. Keep Data and the whole Workspace together, including `System/`. The installed CLI remembers workspace identities under `$PREFIX/share/.origo-workspaces`. After upgrading, run `qiushi service status` with the original storage connected. If the disk is missing or the identity differs, reconnect it before restarting.
+
+### Choose access and compute
+
+`qiushi service access-support --json` reports supported filesystem modes and the saved choice. On a new personal service the default is `read_write`. Later starts retain the saved mode. To change it, finish any independent jobs, stop the service and use `qiushi service up --external-access MODE`.
+
+| Mode | Local programs using a dataset outside the workspace |
+| --- | --- |
+| `none` | No general access to the dataset. Required system files and selected software remain available. Import selected inputs with `--briefing`. |
+| `read` | Read data allowed by the service account. Write analysis outputs in the workspace. |
+| `read_write` | Use the service account’s existing read and write permissions. Changes can affect the original dataset. |
+
+These modes govern local filesystem access. A task can have a narrower write scope. Network settings, remote account permissions and container mounts are separate. A workspace URI names a file within the connected workspace. A reference gives its location without granting access or copying a large dataset.
+
+```bash
+qiushi exec backends
+qiushi exec resources
+qiushi --host "$SERVICE_URL" exec backends
+```
+
+The first two commands show execution locations and local pool capacity, reservations and queues. A reservation describes what the scheduler sets aside. Use the reported enforcement mode to interpret it. Only a configured backend can run a job on another machine or inside a container. Check that it can see the selected data. Installing a container engine or adding a disk alone does not register a backend.
+
+To use an existing research service, set `SERVICE_URL` to its address and pass `--host "$SERVICE_URL"` as above, or set `ORIGO_HOST`. Client files still originate in this terminal. `service` and `update` manage the local installation. Run them on the machine that owns it without a Host override.
 
 ### Update
 

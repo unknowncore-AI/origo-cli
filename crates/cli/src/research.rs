@@ -729,14 +729,19 @@ fn field<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or("")
 }
 
-fn decision_id<'a>(decisions: &'a Value, reference: &'a str) -> Result<&'a str> {
-    let Ok(number) = reference.parse::<u64>() else {
-        return Ok(reference);
+fn decision_by_id<'a>(decisions: &'a Value, id: &str) -> Option<&'a Value> {
+    decisions.as_array()?.iter().find(|item| item["id"] == id)
+}
+
+fn decision_id<'a>(decisions: &'a Value, reference: &str) -> Result<&'a str> {
+    let question = match reference.parse::<u64>() {
+        Ok(number) => decisions.as_array().into_iter().flatten()
+            .find(|item| item["active_number"] == number)
+            .ok_or_else(|| format!("No question #{number} in this session."))?,
+        Err(_) => decision_by_id(decisions, reference)
+            .ok_or("No question with that ID in this session.")?,
     };
-    decisions.as_array().into_iter().flatten()
-        .find(|item| item["active_number"] == number)
-        .and_then(|item| item["id"].as_str())
-        .ok_or_else(|| format!("No question #{number} in this session.").into())
+    question["id"].as_str().ok_or_else(|| "Missing question ID.".into())
 }
 
 fn last_message_seq(snapshot: &Value) -> u64 {
@@ -1274,14 +1279,18 @@ pub fn run_scoped(api: ResearchApi, command: SessionCommand) -> Result<()> {
             command_id,
             json,
         } => {
-            let snapshot = if reference.parse::<u64>().is_ok() {
-                let scope = session.or_else(|| api.shared.as_ref()?.session.clone())
-                    .ok_or("A question number requires --session <session>.")?;
-                api.workspace(&scope)?
-            } else {
-                Value::Null
+            let scope = session.as_deref().or_else(|| api.shared.as_ref()?.session.as_deref());
+            let snapshot;
+            let id = match scope {
+                Some(sid) => {
+                    snapshot = api.workspace(sid)?;
+                    decision_id(&snapshot["decisions"], &reference)?
+                }
+                None if reference.parse::<u64>().is_ok() => {
+                    return Err("A question number requires --session <session>.".into());
+                }
+                None => &reference,
             };
-            let id = decision_id(&snapshot["decisions"], &reference)?;
             print(
                 &api.command(
                     &["decisions", id, "resolve"],

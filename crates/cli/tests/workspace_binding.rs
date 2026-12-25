@@ -183,3 +183,25 @@ fn relocation_keeps_both_paths_with_the_original_workspace() {
         assert!(!dest.exists());
     }
 }
+
+#[test]
+fn local_service_commands_reject_a_remote_target() {
+    let host = "http://127.0.0.1:1";
+    let tmp = tempfile::tempdir().unwrap();
+    let run = |args: &[&str], from_env: bool, expected: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_origo"));
+        cmd.env_remove("ORIGO_HOST").arg("--data-dir").arg(tmp.path());
+        if from_env {
+            cmd.env("ORIGO_HOST", host);
+        }
+        let result = cmd.args(args).output().unwrap();
+        assert!(!result.status.success(), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains(expected), "{result:?}");
+    };
+    run(&["--host", host, "service", "down"], false, "--host");
+    run(&["service", "status", "--host", host], false, "--host");
+    run(&["service", "up"], true, "ORIGO_HOST");
+    run(&["--project-owner", "lab", "--shared-project", "one", "service", "down"], false, "shared-project");
+    run(&["--host", host, "update"], false, "--host");
+    assert!(tmp.path().read_dir().unwrap().next().is_none());
+}

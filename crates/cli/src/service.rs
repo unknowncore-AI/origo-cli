@@ -87,8 +87,10 @@ pub struct UpArgs {
     /// Qiushi Engine CLI installation directory.
     #[arg(long)]
     runtime: Option<PathBuf>,
+    /// Choose the research directory on first start. Later starts reuse the saved workspace.
     #[arg(long)]
     workspace: Option<PathBuf>,
+    /// Local process access outside the workspace. Omit to keep the saved mode (initially read_write).
     #[arg(long, value_name = "none|read|read_write")]
     external_access: Option<aros_protocol::ExternalAccess>,
     #[arg(long, env = "ORIGO_HOST_BINARY")]

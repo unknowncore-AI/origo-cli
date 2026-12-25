@@ -336,8 +336,6 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     let args = Args::from_arg_matches(&matches)?;
     let command = match args.command {
-        Some(Command::Service { command }) => return service::run(args.data_dir, command),
-        Some(Command::Update) => return update(),
         Some(Command::Demo { save, goal, json }) => return research::demo(save, goal, json),
         Some(command) => command,
         None => Command::Run(args.start),
@@ -365,6 +363,14 @@ fn run() -> Result<(), Box<dyn Error>> {
         && !matches!(&command, Command::Knowledge(args) if args.supports_shared())
     {
         return Err("This command has no shared-project operation; omit the shared project flags to use your own workspace".into());
+    }
+    match command {
+        Command::Service { .. } | Command::Update if args.host.is_some() => {
+            return Err("Service management and updates run locally. Run this command on the intended machine without --host or ORIGO_HOST.".into());
+        }
+        Command::Service { command } => return service::run(args.data_dir, command),
+        Command::Update => return update(),
+        _ => {}
     }
     let mut headers = reqwest::header::HeaderMap::new();
     let token = match args.token_file {

@@ -13009,6 +13009,25 @@
         }
       }
     },
+    "ResearchDecisionSelection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "question_id",
+        "selected_options"
+      ],
+      "properties": {
+        "question_id": {
+          "type": "string"
+        },
+        "selected_options": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "ResearchMessage": {
       "type": "object",
       "description": "A durable research conversation message. Human messages may include the current reply projection; missing historical reply records are null.",
@@ -13034,6 +13053,13 @@
           "type": "integer",
           "minimum": 1,
           "description": "Session-local publication number shared by updates, inquiries and required decisions. An upgrade keeps its number."
+        },
+        "decision_answers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResearchDecisionSelection"
+          },
+          "description": "Selections for a human decision reply in the original question order. Text-only questions retain their position with an empty list. The original reply text is unchanged."
         },
         "session_id": {
           "type": "string"

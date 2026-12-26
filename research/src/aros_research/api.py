@@ -469,6 +469,7 @@ class ResearchApplication:
                                         message_ids=query.get("message_ids"),
                                         publication_run_id=publication[0] if publication else None,
                                         response_step_id=response_step[0] if response_step else None,
+                                        include_selections=query.get("include_selections") == ["true"],
                                         query=query.get("query", [None])[0],
                                         limit=int(query.get("limit", ["80"])[0]))
                 if action == "mode" and method in {"GET", "POST"}:

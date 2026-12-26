@@ -97,7 +97,8 @@ impl View {
 
     pub fn read(self, api: &ResearchApi, id: &str, known_decisions: &Value) -> Result<String> {
         if let Self::History(before) = self {
-            let mut query = vec![("limit", "10".into())];
+            // A submitted answer can be on this page before the next workspace refresh.
+            let mut query = vec![("limit", "10".into()), ("include_selections", "true".into())];
             if let Some(seq) = before {
                 query.push(("before", seq.to_string()));
             }

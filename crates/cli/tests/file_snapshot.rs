@@ -80,6 +80,15 @@ async fn published_outputs_use_the_snapshot_path_even_after_the_live_file_change
     assert_eq!(files(&["read", &path, "--raw"]), b"edited");
     files(&["download", &path, "copy"]);
     assert_eq!(fs::read(root.join("copy")).unwrap(), b"edited");
+    let asset: serde_json::Value = serde_json::from_slice(&files(&["asset", &path])).unwrap();
+    let uri = asset["uri"].as_str().unwrap();
+    for args in [&["write", uri, "copy"], &["move", &path, uri]] {
+        let failed = cli("files", args);
+        assert!(!failed.status.success());
+        assert!(String::from_utf8_lossy(&failed.stderr).contains("workspace-relative path"));
+    }
+    assert!(!workspace.join("workspace:").exists());
+    assert_eq!(fs::read(session.join(name)).unwrap(), b"edited");
     let listing: DirectoryListing =
         serde_json::from_slice(&files(&["list", "--snapshot-id", id])).unwrap();
     assert_eq!(listing.entries.len(), 1);

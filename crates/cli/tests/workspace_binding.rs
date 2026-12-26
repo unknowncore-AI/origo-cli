@@ -3,6 +3,13 @@
 use serde_json::{json, Value};
 use std::{fs, os::unix::fs::symlink, path::Path, process::Command};
 
+fn installed_home() -> tempfile::TempDir {
+    // Keep the executable on its own filesystem so parallel starts can use hard links.
+    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    install(home.path());
+    home
+}
+
 fn install(home: &Path) {
     let root = home.join("share/origo-cli");
     fs::create_dir_all(root.join("bin")).unwrap();
@@ -58,10 +65,34 @@ fn service(home: &Path, data: &Path, args: &[&str], succeeds: bool) -> Value {
 }
 
 #[test]
-fn invalid_xdg_does_not_switch_research_directories_with_the_shell() {
-    let tmp = tempfile::tempdir().unwrap();
+fn status_distinguishes_no_record_from_a_detached_workspace() {
+    let tmp = installed_home();
     let home = tmp.path();
-    install(home);
+    let state = home.join("state");
+    let status = || {
+        let result = Command::new(home.join("share/origo-cli/bin/origo"))
+            .env_clear()
+            .env("HOME", home)
+            .env("ORIGO_DATA_DIR", &state)
+            .args(["service", "status"])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        String::from_utf8(result.stdout).unwrap()
+    };
+    assert!(status().contains("No managed instance recorded"));
+    assert!(!state.exists());
+    stopped(&state, "original");
+    assert!(status().contains("Instance: original"));
+    fs::rename(state.join("workspace"), home.join("detached")).unwrap();
+    assert!(status().contains("Cannot access the saved workspace"));
+    assert!(!state.join("workspace").exists());
+}
+
+#[test]
+fn invalid_xdg_does_not_switch_research_directories_with_the_shell() {
+    let tmp = installed_home();
+    let home = tmp.path();
     let default = home.join(".local/state/origo-cli");
     stopped(&default, "default");
     let mut command = Command::new(home.join("share/origo-cli/bin/origo"));
@@ -108,12 +139,11 @@ fn invalid_xdg_does_not_switch_research_directories_with_the_shell() {
 
 #[test]
 fn an_installed_client_remembers_each_workspace_across_upgrade_and_remount() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = installed_home();
     let home = tmp.path();
     let disk = home.join("disk");
     let root = disk.join("data");
     let alias = home.join("link");
-    install(home);
     stopped(&root, "first");
     symlink(&disk, &alias).unwrap();
     symlink(home, home.join("mounted")).unwrap();
@@ -155,11 +185,10 @@ fn an_installed_client_remembers_each_workspace_across_upgrade_and_remount() {
 
 #[test]
 fn relocation_keeps_both_paths_with_the_original_workspace() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = installed_home();
     let home = tmp.path();
     let source = home.join("source");
     let dest = home.join("new");
-    install(home);
     stopped(&source, "original");
     for lock in ["owner.lock", "operation.lock"] {
         fs::write(source.join("service").join(lock), []).unwrap();

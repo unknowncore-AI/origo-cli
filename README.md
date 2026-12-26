@@ -215,7 +215,7 @@ For a shared project, pass `--project-owner OWNER --shared-project PROJECT --mod
 
 ## Local runtime
 
-Run `qiushi service status` to see **Data** and **Workspace** before starting work. In a fresh installation, choose a different disk or restrict outside file access **before** the first study. Local research commands start the service on demand.
+Run `qiushi service status` to see **Data** and the workspace before starting work. With no instance recorded, the workspace shown is a default, not evidence of an earlier study. Check the selected directory and reconnect any detached storage before resuming. In a fresh installation, choose a different disk or restrict outside file access **before** the first study. Local research commands start the service on demand.
 
 ```text
 Terminal on the client                         Research service
@@ -265,6 +265,8 @@ qiushi --host "$SERVICE_URL" exec backends
 The first two commands show execution locations and local pool capacity, reservations and queues. A reservation describes what the scheduler sets aside. Use the reported enforcement mode to interpret it. Only a configured backend can run a job on another machine or inside a container. Check that it can see the selected data. Installing a container engine or adding a disk alone does not register a backend.
 
 To use an existing research service, set `SERVICE_URL` to its address and pass `--host "$SERVICE_URL"` as above, or set `ORIGO_HOST`. Client files still originate in this terminal. `service` and `update` manage the local installation. Run them on the machine that owns it without a Host override.
+
+In `files write PATH SOURCE` and `files download PATH DESTINATION`, PATH is relative to the connected workspace. Pass the exact filename, not the `workspace:///` URI from `files asset`. SOURCE and DESTINATION refer to this computer. The local program access setting does not change which files these commands address.
 
 ### Update
 

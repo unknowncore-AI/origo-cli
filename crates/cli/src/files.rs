@@ -29,12 +29,19 @@ impl FileVersion {
     }
 }
 
+fn relative_path(path: &str) -> Result<String, &'static str> {
+    if path.starts_with("workspace://") {
+        return Err("Expected a workspace-relative path, not a URI. Use the file's path with spaces unescaped.");
+    }
+    Ok(path.to_owned())
+}
+
 #[derive(Subcommand)]
 pub enum FilesCommand {
     /// Find files and directories by a literal substring of their relative path.
     Find {
         query: String,
-        #[arg(long, default_value = ".")]
+        #[arg(long, default_value = ".", value_parser = relative_path)]
         path: String,
         #[arg(long, default_value_t = 100)]
         max_results: u32,
@@ -46,11 +53,16 @@ pub enum FilesCommand {
         no_ignore: bool,
     },
     /// Create a directory tree in the connected user workspace.
-    Mkdir { path: String },
+    Mkdir {
+        #[arg(value_parser = relative_path)]
+        path: String,
+    },
     /// Rename or move one entry. The destination must not exist.
     #[command(alias = "rename", alias = "mv")]
     Move {
+        #[arg(value_parser = relative_path)]
         source: String,
+        #[arg(value_parser = relative_path)]
         destination: String,
         #[arg(long)]
         expected_sha256: Option<String>,
@@ -61,6 +73,7 @@ pub enum FilesCommand {
     /// Permanently delete one file/link, empty directory, or explicit tree.
     #[command(alias = "rm")]
     Delete {
+        #[arg(value_parser = relative_path)]
         path: String,
         #[arg(long)]
         recursive: bool,
@@ -70,11 +83,14 @@ pub enum FilesCommand {
         command_id: Option<String>,
     },
     /// Identify original binary/text bytes by MIME type, digest and workspace URI.
-    Asset { path: String },
+    Asset {
+        #[arg(value_parser = relative_path)]
+        path: String,
+    },
     /// Read Word, slides, spreadsheets, EPUB, HTML or text with pinned pagination.
     #[command(alias = "doc")]
     Document {
-        #[arg(required_unless_present_any = ["source_id", "cursor"])]
+        #[arg(required_unless_present_any = ["source_id", "cursor"], value_parser = relative_path)]
         path: Option<String>,
         #[arg(long, conflicts_with_all = ["path", "cursor"])]
         source_id: Option<String>,
@@ -92,7 +108,7 @@ pub enum FilesCommand {
     },
     /// Read selected PDF pages with image/text coverage and a pinned continuation.
     Pdf {
-        #[arg(required_unless_present = "source_id")]
+        #[arg(required_unless_present = "source_id", value_parser = relative_path)]
         path: Option<String>,
         #[arg(long, conflicts_with = "path", required_unless_present = "path")]
         source_id: Option<String>,
@@ -107,7 +123,7 @@ pub enum FilesCommand {
         json: bool,
     },
     List {
-        #[arg(default_value = ".")]
+        #[arg(default_value = ".", value_parser = relative_path)]
         path: String,
         #[command(flatten)]
         version: FileVersion,
@@ -116,6 +132,7 @@ pub enum FilesCommand {
     },
     /// Read one byte range (64 KiB by default). Use the files download subcommand for the full file.
     Read {
+        #[arg(value_parser = relative_path)]
         path: String,
         #[command(flatten)]
         version: FileVersion,
@@ -129,7 +146,10 @@ pub enum FilesCommand {
     },
     /// Atomically upload bytes from a local file, or '-' for standard input.
     Write {
+        /// Destination relative to the service workspace.
+        #[arg(value_parser = relative_path)]
         path: String,
+        /// Local file to upload, or '-' to read stdin.
         source: PathBuf,
         #[arg(long)]
         expected_sha256: Option<String>,
@@ -138,13 +158,17 @@ pub enum FilesCommand {
     },
     #[command(about = "Replace a local file after a complete download, or stream bytes to '-'")]
     Download {
+        /// Source relative to the service workspace.
+        #[arg(value_parser = relative_path)]
         path: String,
+        /// Local output path, or '-' to stream to stdout.
         destination: PathBuf,
         #[command(flatten)]
         version: FileVersion,
     },
     /// Print a preview/download URL for the selected workspace file.
     Url {
+        #[arg(value_parser = relative_path)]
         path: String,
         #[command(flatten)]
         version: FileVersion,

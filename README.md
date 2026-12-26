@@ -146,6 +146,8 @@ The study panel shows the original objective, any revision, active work, open qu
 
 Questions keep their numbers within a session. When a single question is open, type `/answer` and press **Tab** to fill in its number. A required decision pauses the study until you reply. Optional questions leave it running.
 
+In chat, type `/choose 2` to answer a group one part at a time. Enter a displayed number, or comma-separated numbers when multiple choices are allowed. Add a note with `2: use ten samples` or give your own answer with `0: use the previous settings`. For parts without options, type your text directly. Use `/back` to revise an answer and `/send` to submit the reviewed group. **Esc** or `/cancel` inside the form discards the unsent answers and returns to your draft.
+
 Reply from another terminal with `qiushi session answer 2 "use milliseconds" --session "$ID"`. Full question IDs from earlier versions still work.
 
 For a group of questions, get the question IDs and option values from `qiushi session show "$ID" --json`. Send one entry per question. Use an option's value when present, even when two options share a label. A text-only entry is valid.

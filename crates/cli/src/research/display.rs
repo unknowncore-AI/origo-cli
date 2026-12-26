@@ -381,6 +381,29 @@ fn choice_text(option: &Value) -> (&str, &str) {
     (label, field(option, "description").trim())
 }
 
+pub(super) fn choice_value(option: &Value) -> &str {
+    option["value"].as_str().unwrap_or_else(|| choice_text(option).0)
+}
+
+pub(super) fn append_choice(text: &mut String, option: &Value, show_value: bool, selected: &[Value]) {
+    let (label, description) = choice_text(option);
+    text.push_str(label);
+    let value = choice_value(option);
+    if show_value && value != label {
+        text.push_str(&format!(" [{value}]"));
+    }
+    if selected.iter().any(|v| v == value) {
+        text.push_str(" (selected)");
+    }
+    if option["recommended"] == true {
+        text.push_str(" (recommended)");
+    }
+    if !description.is_empty() {
+        text.push_str(" — ");
+        text.push_str(description);
+    }
+}
+
 fn append_choices(text: &mut String, options: &[Value], selected: &[Value]) {
     let mut counts = std::collections::HashMap::new();
     for option in options {
@@ -388,22 +411,7 @@ fn append_choices(text: &mut String, options: &[Value], selected: &[Value]) {
     }
     for (index, option) in options.iter().enumerate() {
         text.push_str(if index == 0 { "\n" } else { " · " });
-        let (label, description) = choice_text(option);
-        text.push_str(label);
-        let value = option["value"].as_str().unwrap_or(label);
-        if counts[&(label, description)] > 1 && value != label {
-            text.push_str(&format!(" [{value}]"));
-        }
-        if selected.iter().any(|v| v == value) {
-            text.push_str(" (selected)");
-        }
-        if option["recommended"] == true {
-            text.push_str(" (recommended)");
-        }
-        if !description.is_empty() {
-            text.push_str(" — ");
-            text.push_str(description);
-        }
+        append_choice(text, option, counts[&choice_text(option)] > 1, selected);
     }
 }
 
@@ -490,8 +498,9 @@ fn prompt(item: &Value, session: &Value, command: &str) -> String {
     } else {
         String::new()
     };
+    let choose = choice_hint(item);
     format!(
-        "{} asks{}: {}\n/answer {reference} <text> · {command} session answer {} <text>{scope}",
+        "{} asks{}: {}\n{choose}/answer {reference} <text> · {command} session answer {} <text>{scope}",
         actor(field(item, "actor")), suffix, decision_prompt(item), shell_arg(&reference)
     )
 }
@@ -503,6 +512,14 @@ pub(super) fn decisions(session: &Value, command: &str) -> String {
         .join("\n\n")
 }
 
+fn choice_hint(item: &Value) -> String {
+    if item["questions"].as_array().is_some_and(|qs| !qs.is_empty()) {
+        format!("/choose {} · ", question_ref(item))
+    } else {
+        String::new()
+    }
+}
+
 fn panel_prompt(item: &Value, single: bool) -> String {
     let title = actor(field(item, "actor"));
     let number = item["active_number"].as_u64().map(|n| format!(" · #{n}")).unwrap_or_default();
@@ -512,7 +529,7 @@ fn panel_prompt(item: &Value, single: bool) -> String {
     } else {
         format!("/answer {} <text>", question_ref(item))
     };
-    format!("{title}{number}{optional}\n{}\n{action}", decision_prompt(item))
+    format!("{title}{number}{optional}\n{}\n{}{action}", decision_prompt(item), choice_hint(item))
 }
 
 pub(super) fn panel_questions(session: &Value) -> String {

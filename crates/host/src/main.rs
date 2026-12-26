@@ -122,6 +122,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let FilesystemPolicy::Restricted { read_only, .. } = &mut filesystem {
         read_only.extend(args.software_read_root);
     }
+    // Opening the executor restores its saved pool under a shared lock.
+    // Resolve idle capacity before we acquire that lock ourselves.
+    tracing::info!(phase = "resources", elapsed_ms = started.elapsed().as_millis(), "Preparing local Host");
+    let resources: aros_execution::LocalResourcePoolConfig = match args.execution_resources {
+        Some(path) => serde_json::from_slice(&std::fs::read(path)?)?,
+        None => aros_execution::LocalResourcePoolConfig::default(),
+    };
+    let shared = resources.state_root.is_some();
+    let pool = Arc::new(aros_execution::LocalResourcePool::open(
+        args.data_dir.join("execution-resources"),
+        resources,
+    )?);
     let executor = Arc::new(LocalExecutor::open_with_options(
         &args.workspace,
         args.data_dir.join("execution"),
@@ -135,16 +147,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?);
     executor.workspace().initialize_user_research_space()?;
-    tracing::info!(phase = "resources", elapsed_ms = started.elapsed().as_millis(), "Preparing local Host");
-    let resources: aros_execution::LocalResourcePoolConfig = match args.execution_resources {
-        Some(path) => serde_json::from_slice(&std::fs::read(path)?)?,
-        None => aros_execution::LocalResourcePoolConfig::default(),
-    };
-    let shared = resources.state_root.is_some();
-    let pool = Arc::new(aros_execution::LocalResourcePool::open(
-        args.data_dir.join("execution-resources"),
-        resources,
-    )?);
     if shared {
         executor.bind_local_resources(pool, &args.user_id)?;
     } else {

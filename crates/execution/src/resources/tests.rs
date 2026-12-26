@@ -250,3 +250,30 @@ fn unreserved_work_keeps_effective_native_limits_and_user_thread_settings() {
     assert_eq!(request.limits.cpu_cores, Some(1.0));
     assert_eq!(request.limits.memory_bytes, Some(2 * GIB));
 }
+
+#[test]
+fn only_idle_automatic_reservations_follow_the_host() {
+    let config = LocalResourcePoolConfig::default();
+    let current = config.resolve(None, true).unwrap();
+    let mut earlier = current.clone();
+    earlier.capacity.cpu_millis += config.default_cpu_millis;
+    earlier.capacity.max_processes += 1;
+    earlier.capacity.memory_bytes += GIB;
+
+    assert_eq!(config.resolve(Some(&earlier), false).unwrap(), earlier);
+    assert_eq!(config.resolve(Some(&earlier), true).unwrap(), current);
+
+    let pinned = LocalResourcePoolConfig {
+        cpu_millis: Some(earlier.capacity.cpu_millis),
+        ..Default::default()
+    }.resolve(Some(&earlier), true).unwrap();
+    assert_eq!(pinned.capacity.memory_bytes, current.capacity.memory_bytes);
+    assert_eq!(config.resolve(Some(&pinned), true).unwrap(), pinned);
+
+    let mut legacy = serde_json::to_value(&earlier).unwrap();
+    for field in ["automatic_cpu", "automatic_memory"] {
+        legacy.as_object_mut().unwrap().remove(field);
+    }
+    let legacy: Settings = serde_json::from_value(legacy).unwrap();
+    assert_eq!(config.resolve(Some(&legacy), true).unwrap(), legacy);
+}

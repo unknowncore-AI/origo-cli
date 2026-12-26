@@ -224,21 +224,15 @@ impl LocalResourcePool {
             .optional()
             .map_err(sql)?;
         let previous: Option<Settings> = previous.map(|v| serde_json::from_str(&v)).transpose()?;
-        let mut settings = config.resolve(previous.as_ref())?;
-        // An automatic default may change between product versions. Existing
-        // owners and jobs finish with their shared capacity; an idle reopen
-        // adopts the new default. Explicit deployment changes still require
-        // the normal configuration handover below.
-        if config.max_processes == 0 {
+        // An idle owner can refresh detected capacity. An active pool must
+        // keep one shared budget, including its process limit.
+        let idle = exclusive && !tx
+            .query_row("SELECT EXISTS(SELECT 1 FROM leases)", [], |r| r.get::<_, bool>(0))
+            .map_err(sql)?;
+        let mut settings = config.resolve(previous.as_ref(), idle)?;
+        if !idle && config.max_processes == 0 {
             if let Some(previous) = &previous {
-                if previous.capacity.max_processes != settings.capacity.max_processes {
-                    let occupied: bool = tx
-                        .query_row("SELECT EXISTS(SELECT 1 FROM leases)", [], |r| r.get(0))
-                        .map_err(sql)?;
-                    if !exclusive || occupied {
-                        settings.capacity.max_processes = previous.capacity.max_processes;
-                    }
-                }
+                settings.capacity.max_processes = previous.capacity.max_processes;
             }
         }
         if previous.as_ref().is_some_and(|p| p != &settings) {
@@ -250,10 +244,7 @@ impl LocalResourcePool {
                     "resource pool_id is immutable; existing execution bindings refer to it",
                 ));
             }
-            let occupied: bool = tx
-                .query_row("SELECT EXISTS(SELECT 1 FROM leases)", [], |r| r.get(0))
-                .map_err(sql)?;
-            if !exclusive || occupied {
+            if !idle {
                 return Err(invalid("resource pool configuration differs while pool handles or unfinished leases remain; stop owners and reconcile workloads before changing capacity"));
             }
             tx.execute(

@@ -71,6 +71,15 @@ struct DirectoryAlias {
     to: String,
 }
 
+// Access selection and extension migration must agree on what the machine can run.
+pub(crate) fn migration_network(access: ExternalAccess) -> ProcessNetwork {
+    if cfg!(target_os = "linux") && access != ExternalAccess::ReadWrite {
+        ProcessNetwork::Isolated
+    } else {
+        ProcessNetwork::Inherit
+    }
+}
+
 impl ProductPythonConfig {
     pub fn from_environment() -> Option<Self> {
         env::var_os("AROS_RESEARCH_PYTHON").map(|python| Self {
@@ -157,11 +166,7 @@ impl ProductPythonConfig {
                 read_only,
                 read_write: Vec::new(),
             },
-            network: if cfg!(target_os = "linux") {
-                ProcessNetwork::Isolated
-            } else {
-                ProcessNetwork::Inherit
-            },
+            network: migration_network(access),
             ..Default::default()
         });
         workspace.process_aliases = Arc::new(aliases);

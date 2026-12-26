@@ -1,3 +1,4 @@
+mod form;
 mod projection;
 mod streams;
 use streams::Streams;
@@ -23,7 +24,7 @@ use uuid::Uuid;
 
 const HELP: &str = "Study      /study  /goal  /status  /budget  /steps [count]  /decisions
 Files      /files [directory]  /results [directory]
-Chat       /history [before]  /answer <number> <text>  /to <recipient>
+Chat       /history [before]  /answer <number> <text>  /choose <number>  /to <recipient>
 Research   /start [steps]  /pause  /resume  /cancel  /retry-step
 Delivery   /retry (reply)  /pending  /retry-send [id]  /discard-send <id>
 Recipients Agent1, Agent2, Agent3, Agent4, Spirit or all
@@ -81,6 +82,9 @@ impl Pending {
             let number = super::decision_by_id(decisions, id)
                 .map(display::question_ref)
                 .unwrap_or_else(|| id.to_owned());
+            if let Some(answers) = self.body["answers"].as_array() {
+                return format!("/choose {number}\n{}", form::summary(answers));
+            }
             return format!("/answer {number} {}", field(&self.body, "answer"));
         }
         match self.path.last().map(String::as_str) {
@@ -320,7 +324,9 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, data_dir: Option<&std::path:
             .as_deref()
             .map(|name| format!("You → {}", display::actor(name)))
             .unwrap_or_else(|| "You".into());
-        let prompt = if actions.outstanding > 0 {
+        let prompt = if console.form.is_some() {
+            " Answer › ".to_owned()
+        } else if actions.outstanding > 0 {
             format!(" {label} (sending) › ")
         } else {
             format!(" {label} › ")
@@ -343,6 +349,33 @@ pub(super) fn run(api: ResearchApi, args: ChatArgs, data_dir: Option<&std::path:
             closing = true;
             if actions.outstanding > 0 {
                 console.write("Finishing submitted commands before disconnecting…")?;
+            }
+            continue;
+        }
+        if let Some(active) = &mut console.form {
+            if line == "/cancel" {
+                console.close_form();
+                console.write("Answer discarded.")?;
+                continue;
+            }
+            match active.input(&decisions, line) {
+                Ok(Some(request)) => {
+                    console.close_form();
+                    actions.submit(Action::Send(request))?;
+                }
+                Ok(None) => {
+                    let text = active.prompt();
+                    console.write(&text)?;
+                }
+                Err(error) => console.write(&error.to_string())?,
+            }
+            continue;
+        }
+        if line == "/choose" || line.starts_with("/choose ") {
+            let reference = line["/choose".len()..].trim();
+            match form::Form::open(&decisions, reference) {
+                Ok(form) => console.open_form(form)?,
+                Err(error) => console.write(&error.to_string())?,
             }
             continue;
         }

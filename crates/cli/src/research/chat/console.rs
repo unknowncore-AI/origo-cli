@@ -239,6 +239,7 @@ pub(super) struct Console {
     anchor: usize,
     menu: menu::Menu,
     saved: Option<SavedDraft>,
+    pub(super) form: Option<super::form::Form>,
 }
 
 impl Console {
@@ -454,13 +455,14 @@ impl Console {
     }
 
     fn menu_options(&self) -> Vec<menu::Entry> {
-        if self.workspace.as_ref().is_some_and(|w| w.focused) {
+        if self.form.is_some() || self.workspace.as_ref().is_some_and(|w| w.focused) {
             return Vec::new();
         }
         self.menu.options(self.home.is_some(), &self.text)
     }
 
     fn redraw(&mut self) -> Result<()> {
+        let placeholder = self.form.as_ref().map_or("Send a message or type / for commands", super::form::Form::hint);
         if let Some(w) = &mut self.workspace {
             self.dirty |= w.poll();
         }
@@ -522,6 +524,8 @@ impl Console {
                     "↑↓  Enter  Tab  Esc"
                 };
                 format!("{}/{}  {keys}", self.menu.index + 1, options.len())
+            } else if self.form.is_some() && !workspace.focused {
+                "/back  Esc discard".to_owned()
             } else if self.saved.is_some() && !workspace.focused {
                 "Esc back to draft".to_owned()
             } else {
@@ -548,10 +552,7 @@ impl Console {
                 let input = if self.text.is_empty() {
                     paint(
                         Tone::Muted,
-                        clip(
-                            "Send a message or type / for commands",
-                            width.saturating_sub(prefix),
-                        ),
+                        clip(placeholder, width.saturating_sub(prefix)),
                     )
                 } else {
                     clip(
@@ -656,7 +657,7 @@ impl Console {
                     "Research goal: paste a brief or describe your objective"
                 }
             } else {
-                "Send a message or type / for commands"
+                placeholder
             };
             write!(
                 frame,
@@ -794,10 +795,27 @@ impl Console {
         i
     }
 
+    pub(super) fn open_form(&mut self, form: super::form::Form) -> Result<()> {
+        self.save_draft(Vec::new());
+        self.write(&form.prompt())?;
+        self.form = Some(form);
+        Ok(())
+    }
+
+    pub(super) fn close_form(&mut self) {
+        self.form = None;
+        self.restore_draft();
+    }
+
     fn open_commands(&mut self) {
+        self.save_draft(vec!['/']);
+    }
+
+    fn save_draft(&mut self, input: Vec<char>) {
+        let cursor = input.len();
         self.saved = Some(SavedDraft {
-            text: std::mem::replace(&mut self.text, vec!['/']),
-            cursor: std::mem::replace(&mut self.cursor, 1),
+            text: std::mem::replace(&mut self.text, input),
+            cursor: std::mem::replace(&mut self.cursor, cursor),
             recall: self.recall.take(),
             menu: std::mem::take(&mut self.menu),
         });
@@ -889,6 +907,9 @@ impl Console {
                         self.open_commands();
                         return Ok(Input::Waiting);
                     }
+                    KeyCode::Esc if self.form.is_some() => {
+                        return Ok(Input::Line("/cancel".into()));
+                    }
                     KeyCode::Esc if self.saved.is_some() => {
                         self.restore_draft();
                         return Ok(Input::Waiting);
@@ -945,6 +966,12 @@ impl Console {
                     }
                     KeyCode::Enter => {
                         let line: String = self.text.iter().collect();
+                        if self.form.is_some() {
+                            self.text.clear();
+                            self.cursor = 0;
+                            self.recall = None;
+                            return Ok(Input::Line(line));
+                        }
                         if self.saved.is_some()
                             && (!line.starts_with('/') || line.starts_with("//"))
                         {

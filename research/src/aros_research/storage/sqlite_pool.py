@@ -1,8 +1,10 @@
+from collections import deque
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 import sqlite3
-from threading import Lock
+from threading import Event, Lock
+from time import monotonic
 
 import sqlalchemy as sa
 from sqlalchemy.pool import QueuePool
@@ -83,10 +85,13 @@ class RetainedSQLitePool(QueuePool):
             self.dispose()
 
 
-def _observe_identity(path, engine):
+def observe_identity(path, engine, *, pooled):
     @sa.event.listens_for(engine, "connect")
     def remember(connection, record):
         record.info["source_identity"] = _identity(path)
+
+    if not pooled:
+        return
 
     @sa.event.listens_for(engine, "checkout")
     def checkout(connection, record, proxy):
@@ -96,6 +101,59 @@ def _observe_identity(path, engine):
             current = None
         if record.info["source_identity"] != current:
             raise sa.exc.DisconnectionError("SQLite source was replaced")
+
+
+# SQLite retries competing writers independently. A busy worker can repeatedly
+# reacquire its file before an older request gets a chance to start.
+_writers = {}
+_writer_lock = Lock()
+
+
+@contextmanager
+def write_slot(connection):
+    """Keep a FIFO position per open database through commit or rollback."""
+    key = connection.info.get("source_identity")
+    if key is None:  # Private in-memory database.
+        yield None
+        return
+
+    with _writer_lock:
+        queue = _writers.setdefault(key, deque())
+        ready = Event() if queue else None
+        queue.append(ready)
+    try:
+        yield ready
+    finally:
+        with _writer_lock:
+            if queue[0] is ready:
+                queue.popleft()
+                if queue:
+                    queue[0].set()
+                else:
+                    del _writers[key]
+            else:
+                queue.remove(ready)  # Timed out or interrupted before handoff.
+
+
+def begin_write(connection, ready):
+    db = connection.connection.driver_connection
+    if ready is None:
+        db.execute("BEGIN IMMEDIATE")
+        return
+    # Local waiters and competing processes share the existing timeout.
+    timeout = db.execute("PRAGMA busy_timeout").fetchone()[0]
+    start = monotonic()
+    if not ready.wait(timeout / 1000):
+        error = sqlite3.OperationalError("database is locked")
+        error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        error.sqlite_errorname = "SQLITE_BUSY"
+        raise error
+    left = max(0, timeout - int((monotonic() - start) * 1000))
+    db.execute(f"PRAGMA busy_timeout={left}")
+    try:
+        db.execute("BEGIN IMMEDIATE")
+    finally:
+        db.execute(f"PRAGMA busy_timeout={timeout}")
 
 
 class SQLiteConnections:
@@ -144,7 +202,6 @@ class SQLiteConnections:
                 return None
             if path not in self._engines:
                 engine = factory(target)
-                _observe_identity(path, engine)
                 self._engines[path] = engine
             return self._engines[path]
 

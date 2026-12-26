@@ -3,7 +3,7 @@ from __future__ import annotations
 import atexit
 from collections import OrderedDict
 from collections.abc import Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from math import ceil
 import os
 from pathlib import Path
@@ -17,7 +17,8 @@ from sqlalchemy.pool import NullPool, QueuePool
 from .config import DatabaseTarget, StorageConfigurationError
 from .source import initialize_wal
 from .sqlite import connect_sqlite
-from .sqlite_pool import RetainedSQLitePool, connection_lease, current_engine, leased_connect
+from .sqlite_pool import (RetainedSQLitePool, begin_write, connection_lease, current_engine,
+                          leased_connect, observe_identity, write_slot)
 
 
 OWNERS = sa.Table("aros_storage_owners", sa.MetaData(),
@@ -112,6 +113,9 @@ def _sqlite_engine(target, *, pooled=False):
     engine = sa.create_engine(sa.URL.create("sqlite+pysqlite", database=str(target.local_path)),
         isolation_level="AUTOCOMMIT", hide_parameters=True, creator=create,
         **({"poolclass": RetainedSQLitePool, "pool_size": 4, "max_overflow": -1} if pooled else {"poolclass": NullPool}))
+
+    if str(target.local_path) != ":memory:":
+        observe_identity(target.local_path, engine, pooled=pooled)
 
     @sa.event.listens_for(engine, "connect")
     def configure(dbapi, _):
@@ -335,12 +339,18 @@ class Connection:
             raise ValueError("An unmanaged transaction is already active")
         if write and self.dialect == "postgresql" and not keys:
             raise ValueError("A PostgreSQL write transaction needs its domain owner")
-        with self.session():
-            self._write, self._owners, self._rollback_only = write, keys, False
-            self.execute("BEGIN IMMEDIATE" if write and self.dialect == "sqlite" else
-                         "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" if not write and self.dialect == "postgresql" else "BEGIN")
-            self._depth = 1
+        sqlite_writer = write and self.dialect == "sqlite"
+        slot = write_slot(self.connection) if sqlite_writer else nullcontext()
+        with self.session(), slot as ready:
             try:
+                if sqlite_writer:
+                    begin_write(self.connection, ready)
+                elif self.dialect == "postgresql" and not write:
+                    self.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                else:
+                    self.execute("BEGIN")
+                self._write, self._owners, self._rollback_only = write, keys, False
+                self._depth = 1
                 if write and self.dialect == "postgresql":
                     try:
                         for kind, ident in keys:

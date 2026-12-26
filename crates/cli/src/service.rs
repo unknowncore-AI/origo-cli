@@ -233,10 +233,19 @@ fn up(data_dir: &Path, binding: &Binding, args: &UpArgs) -> Result<ServiceReceip
         .transpose()?;
     let mut config = config::resolve(data_dir, args, old.as_ref())?;
     let _runtime_lease = runtime::lease(config.runtime_root.as_deref())?;
-    let (_workspace_start, workspace_owner) =
-        workspace::prepare_start(&config.workspace, &mut config.workspace_identity)?;
+    let initial = old.is_none()
+        && aros_execution::LocalExecutor::bound_workspace(&data_dir.join("host/execution"))?
+            .is_none();
+    let (_workspace_start, workspace_owner) = workspace::prepare_start(
+        &config.workspace,
+        &mut config.workspace_identity,
+        initial.then_some(&store),
+    )?;
     config::prepare_workspace(&config)?;
     store.write("config.json", &config)?;
+    if initial {
+        std::fs::remove_file(store.root.join(workspace::PENDING_OWNER))?;
+    }
     binding.remember(&config)?;
     drop(executions);
     let initial = supervisor::initial(&config);
@@ -249,6 +258,7 @@ fn up(data_dir: &Path, binding: &Binding, args: &UpArgs) -> Result<ServiceReceip
             .open(store.root.join("logs/supervisor.log"))?;
         let mut command = Command::new(std::env::current_exe()?);
         command
+            .env_remove("ORIGO_HOST")
             .arg("--data-dir")
             .arg(&config.data_dir)
             .args(["service", "supervise", "--instance-id", &config.instance_id])

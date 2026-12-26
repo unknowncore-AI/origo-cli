@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -eu
 
-cd "$(dirname "$0")/.."
+source "$(dirname "$0")/../install.sh"
+cd "$bundle"
 python=${PYTHON:-python3}
-source ./install.sh
 name="$archive"
 [[ $(uname -m) == x86_64 && $(uname -s) == Linux ]] || { echo "Build this package on Linux x86-64." >&2; exit 1; }
 stage=$(mktemp -d)
@@ -20,7 +20,7 @@ cp tools/qiushi "$package/tools/"
 cp universe/vendor/hayagriva/{LICENSE-APACHE,LICENSE-MIT,NOTICE} "$package/notices/hayagriva/"
 "$python" -m pip wheel --disable-pip-version-check --quiet --no-deps --wheel-dir "$package/wheels" \
     ./contracts/generated/python ./extensions ./research
-TIKTOKEN_CACHE_DIR="$package/tokenizer-cache" "$python" -c 'import tiktoken; tiktoken.get_encoding("o200k_base")'
+stage_tokenizer "$python" "$package/tokenizer-cache"
 mkdir -p dist
 tar -C "$stage" -czf "dist/$name" package
 printf '%s\n' "dist/$name"

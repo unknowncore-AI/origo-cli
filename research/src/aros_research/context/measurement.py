@@ -1,20 +1,49 @@
 """Planning estimates only; provider usage remains the authority for billing."""
 from functools import lru_cache
 import json
+import os
+from pathlib import Path
+import sys
+import warnings
 
 
 @lru_cache(maxsize=1)
 def _encoding():
     try:
         import tiktoken
-    except ImportError:
+    except ModuleNotFoundError as error:
+        if error.name != "tiktoken":
+            raise
+        warnings.warn("Install the Research dependencies in this interpreter. Without tiktoken, "
+                      "UTF-8 byte estimates can exclude recent history.", RuntimeWarning)
         return None
-    return tiktoken.get_encoding("o200k_base")
+    # The CLI normally supplies this location. The installed Python entry point
+    # can also run directly, without the supervisor's environment.
+    configured = os.environ.get("TIKTOKEN_CACHE_DIR")
+    legacy = os.environ.get("DATA_GYM_CACHE_DIR")
+    if configured or (legacy and configured is None):
+        return tiktoken.get_encoding("o200k_base")
+    prefix = Path(sys.prefix)
+    cache = prefix.parent / "python" / "tokenizer-cache"
+    if prefix.name != "venv" or not (prefix.parent / "bin" / "origo").is_file() or not cache.is_dir():
+        return tiktoken.get_encoding("o200k_base")
+    os.environ["TIKTOKEN_CACHE_DIR"] = legacy or str(cache)
+    try:
+        return tiktoken.get_encoding("o200k_base")
+    finally:
+        if configured is None:
+            os.environ.pop("TIKTOKEN_CACHE_DIR", None)
+        else:
+            os.environ["TIKTOKEN_CACHE_DIR"] = configured
 
 
 def text_size(text):
     encoding = _encoding()
-    return len(encoding.encode(text, disallowed_special=())) if encoding else len(text.encode("utf-8"))
+    return len(encoding.encode_ordinary(text)) if encoding else len(text.encode("utf-8"))
+
+
+def summary_counter():
+    return text_size if _encoding() is not None else None
 
 
 def measure(value):

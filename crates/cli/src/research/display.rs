@@ -114,6 +114,24 @@ pub(super) fn history_message(message: &Value, decisions: &Value) -> String {
     render_message(message, false, decisions)
 }
 
+pub(super) fn published_files(message: &Value) -> impl Iterator<Item = String> + '_ {
+    message["outputs"]["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|file| {
+            let (version, path) = match field(file, "mode") {
+                "current" => ("current".to_owned(), field(file, "path")),
+                "snapshot" => {
+                    let id = file["snapshot_id"].as_str().filter(|id| !id.is_empty())?;
+                    (format!("snapshot {id}"), field(file, "snapshot_path"))
+                }
+                _ => return None,
+            };
+            (!path.is_empty()).then(|| plain(&format!("File ({version}): {path}")))
+        })
+}
+
 fn render_message(message: &Value, skip_goal: bool, decisions: &Value) -> String {
     let mut actor = actor(field(message, "actor")).to_owned();
     if field(message, "actor") == "human" {
@@ -162,6 +180,7 @@ fn render_message(message: &Value, skip_goal: bool, decisions: &Value) -> String
             plain(field(&source["ref"], "version_id"))
         ));
     }
+    content.extend(published_files(message));
     if skip_goal && content.is_empty() {
         return String::new();
     }
@@ -792,6 +811,23 @@ pub(super) fn sessions(sessions: &Value, start_hint: &str) -> String {
 mod status_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn file_only_reply_keeps_the_published_version_and_its_own_path() {
+        let publication = json!({"actor":"SessionSpirit", "content":[], "outputs":{
+            "artifacts":[{"path":"unresolved.txt"}],
+            "files":[
+                {"mode":"snapshot","path":"live/plot.pdf","snapshot_id":"original",
+                 "snapshot_path":"figures/plot.pdf"},
+                {"mode":"current","path":"draft/figure #2.pdf"},
+                {"mode":"snapshot","path":"live/unavailable.csv","snapshot_id":"missing"}
+            ]
+        }});
+        assert_eq!(
+            message(&publication),
+            "Spirit\nFile (snapshot original): figures/plot.pdf\nFile (current): draft/figure #2.pdf"
+        );
+    }
 
     #[test]
     fn interim_updates_keep_delivery_distinct_from_a_subsequent_response() {

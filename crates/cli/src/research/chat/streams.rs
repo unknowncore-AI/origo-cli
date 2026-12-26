@@ -92,11 +92,45 @@ impl Streams {
                     .join("\n")
                     == streamed
             {
-                return None;
+                let files = display::published_files(message)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return (!files.is_empty()).then_some(files);
             }
         }
         Some(display::history_message(message, decisions))
     }
+}
+
+#[test]
+fn repeated_live_text_does_not_hide_a_new_attachment() {
+    let api = ResearchApi::new(
+        &reqwest::blocking::Client::new(),
+        &"http://localhost/".parse().unwrap(),
+    );
+    let (updates, _receiver) = std::sync::mpsc::sync_channel(2);
+    let streams = Streams::new(api, Arc::default(), updates);
+    let mut message = serde_json::json!({
+        "source_run_id":"main", "actor":"Agent2", "kind":"response",
+        "content":[{"type":"text", "text":"Updated"}]
+    });
+    let send = |message: &Value| {
+        streams.replies.lock().unwrap().insert(
+            "main".into(),
+            Reply {
+                actor: "Agent2".into(),
+                text: "Updated".into(),
+                canonical: false,
+            },
+        );
+        streams.message(message, &Value::Null)
+    };
+    assert_eq!(send(&message), None);
+    message["outputs"] = serde_json::json!({"files":[{"mode":"current","path":"study/fit.csv"}]});
+    assert_eq!(
+        send(&message).as_deref(),
+        Some("File (current): study/fit.csv")
+    );
 }
 
 fn follow(

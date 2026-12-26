@@ -2,6 +2,8 @@ use aros_execution::LocalExecutor;
 use aros_harness::Harness;
 use aros_host::Host;
 use aros_protocol::{DirectoryListing, WorkspaceSnapshotRequest};
+use axum::{routing::get, Json, Router};
+use serde_json::json;
 use std::{fs, process::Command, sync::Arc};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -27,21 +29,34 @@ async fn published_outputs_use_the_snapshot_path_even_after_the_live_file_change
     fs::write(workspace.join("later"), b"live only").unwrap();
 
     let harness = Harness::open(root.join("runs.sqlite"), executor.clone()).unwrap();
-    let app = Host::new(harness, executor).router();
+    let path = format!("study/{name}");
+    let page = json!({"has_more":false,"next_before":null,"next_after":null,"items":[{
+        "session_id":"study","id":"m1","seq":1,"kind":"response","actor":"Agent1",
+        "created_at":"2026-01-01T00:00:00Z","content":[],
+        "outputs":{"source_run_id":"r1","working_directory":"study","artifacts":[{"path":name}],
+                   "files":[{"mode":"snapshot","artifact_index":0,"path":path,
+                             "snapshot_id":id,"snapshot_path":name}]}
+    }]});
+    let app = Router::new()
+        .route(
+            "/v1/research/sessions/study/messages",
+            get(move || async move { Json(page) }),
+        )
+        .fallback_service(Host::new(harness, executor).router());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let cli = |args: &[&str]| {
+    let cli = |command: &str, args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_origo"))
             .env_clear()
             .current_dir(root)
-            .args(["--host", &url, "files"])
+            .args(["--host", &url, command])
             .args(args)
             .output()
             .unwrap()
     };
     let files = |args: &[&str]| {
-        let output = cli(args);
+        let output = cli("files", args);
         assert!(
             output.status.success(),
             "{}",
@@ -50,7 +65,18 @@ async fn published_outputs_use_the_snapshot_path_even_after_the_live_file_change
         output.stdout
     };
 
-    let path = format!("study/{name}");
+    let history = cli("session", &["history", "study"]);
+    assert!(
+        history.status.success(),
+        "{}",
+        String::from_utf8_lossy(&history.stderr)
+    );
+    let text = String::from_utf8(history.stdout).unwrap();
+    assert!(
+        text.contains(&format!("File (snapshot {id}): {name}")),
+        "{text}"
+    );
+    assert!(!text.contains(&path));
     assert_eq!(files(&["read", &path, "--raw"]), b"edited");
     files(&["download", &path, "copy"]);
     assert_eq!(fs::read(root.join("copy")).unwrap(), b"edited");
@@ -88,9 +114,11 @@ async fn published_outputs_use_the_snapshot_path_even_after_the_live_file_change
         .await
         .unwrap();
     assert_eq!(body.as_ref(), original);
-    assert!(!cli(&["download", "later", "copy", "--snapshot-id", id])
-        .status
-        .success());
+    assert!(
+        !cli("files", &["download", "later", "copy", "--snapshot-id", id])
+            .status
+            .success()
+    );
     assert_eq!(fs::read(root.join("copy")).unwrap(), original);
     server.abort();
 }

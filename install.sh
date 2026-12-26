@@ -15,6 +15,26 @@ fi
 root="$prefix/share/origo-cli"
 entry="$prefix/bin/qiushi"
 native="$root/bin/origo"
+tokenizer_cache=${TIKTOKEN_CACHE_DIR:-${DATA_GYM_CACHE_DIR:-}}
+if [[ -n $tokenizer_cache && $tokenizer_cache != /* ]]; then tokenizer_cache="$PWD/$tokenizer_cache"; fi
+
+stage_tokenizer() {
+    local python=$1 destination=$2 cache
+    # Only carry tiktoken's o200k_base file, never a user's entire cache.
+    local key=fb374d419588a4632f3f557e76b4b70aebbca790
+    local prepared=$tokenizer_cache
+    if [[ -z $prepared ]]; then
+        prepared=$("$python" -c 'import tempfile; print(tempfile.gettempdir())')/data-gym-cache
+    fi
+    mkdir -p "$destination"
+    for cache in tokenizer-cache "$prepared" "${3:-}"; do
+        if [[ -n $cache && -f $cache/$key ]]; then
+            cp "$cache/$key" "$destination/"
+            break
+        fi
+    done
+    TIKTOKEN_CACHE_DIR="$destination" "$python" -c 'import tiktoken; tiktoken.get_encoding("o200k_base")'
+}
 
 install_origo() (
     mode=${1:-download}
@@ -64,7 +84,7 @@ install_origo() (
     esac
 
     next="$stage/runtime"
-    mkdir -p "$next/bin" "$next/python/tokenizer-cache"
+    mkdir -p "$next/bin"
     install -m 755 install.sh "$next/install.sh"
     for tool in origo aros-host aros-execution-supervisor aros-universe; do
         install -m 755 "$binaries/$tool" "$next/bin/$tool"
@@ -84,11 +104,7 @@ install_origo() (
     python="$next/venv/bin/python"
     uv pip install --quiet --python "$python" "${packages[0]}" "${packages[1]}" \
         "${packages[2]}[tokenization,knowledge,knowledge-pdf,knowledge-epub]"
-    export TIKTOKEN_CACHE_DIR="$next/python/tokenizer-cache"
-    if [[ -d tokenizer-cache ]]; then
-        cp -R tokenizer-cache/. "$TIKTOKEN_CACHE_DIR/"
-    fi
-    "$python" -c 'import tiktoken; tiktoken.get_encoding("o200k_base")'
+    stage_tokenizer "$python" "$next/python/tokenizer-cache" "$root/python/tokenizer-cache"
 
     if [[ -d $root ]]; then mv "$root" "$stage/previous"; fi
     if ! mv "$next" "$root"; then

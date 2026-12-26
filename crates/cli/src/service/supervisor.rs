@@ -263,8 +263,12 @@ fn spawn(config: &Config, store: &Store, name: &'static str, control: &Control) 
         command.env("AROS_CONTROL_TOKEN", &control.token);
         command.env("AROS_PERSONAL_USER_ID", &config.personal_user_id);
         config::python_environment(&mut command, &config.python_paths)?;
-        if std::env::var_os("TIKTOKEN_CACHE_DIR").is_none() {
-            if let Some(root) = &config.runtime_root {
+        if std::env::var_os("TIKTOKEN_CACHE_DIR").is_none_or(|dir| dir.is_empty()) {
+            if let Some(cache) =
+                std::env::var_os("DATA_GYM_CACHE_DIR").filter(|dir| !dir.is_empty())
+            {
+                command.env("TIKTOKEN_CACHE_DIR", cache);
+            } else if let Some(root) = &config.runtime_root {
                 let cache = root.join("python/tokenizer-cache");
                 if cache.is_dir() {
                     command.env("TIKTOKEN_CACHE_DIR", cache);

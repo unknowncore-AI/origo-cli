@@ -1,21 +1,11 @@
 """Product access to subresearch, published materials and scoped Dreaming."""
 from __future__ import annotations
 
-from functools import lru_cache
 from contextlib import contextmanager
 
 from .api import ApiError
+from .context.measurement import summary_counter
 from .universe_adapter import DreamingPublisher
-
-
-@lru_cache(maxsize=1)
-def summary_counter():
-    try:
-        import tiktoken
-    except ImportError:
-        return None
-    encoding = tiktoken.get_encoding("o200k_base")
-    return lambda text: len(encoding.encode(text, disallowed_special=()))
 
 
 class SupportAPI:

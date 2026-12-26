@@ -283,6 +283,8 @@ Install a current stable Rust toolchain, a C compiler, `pkg-config` and OpenSSL 
 ~/.local/bin/qiushi
 ```
 
+Research installs `tiktoken` by default. To reuse an existing `o200k_base` vocabulary during a source build, set `TIKTOKEN_CACHE_DIR` to its cache directory before running the installer. Without a prepared vocabulary, the installer downloads it once. The Linux package already includes it.
+
 For noninteractive use, `qiushi demo --goal` prints the Markdown research objective and `qiushi demo --json` returns the computed values.
 
 ## Research and press

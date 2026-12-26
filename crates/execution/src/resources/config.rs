@@ -12,9 +12,9 @@ pub struct LocalResourcePoolConfig {
     pub pool_id: String,
     /// Zero selects capacity from the pool's CPU reservation and job defaults.
     pub max_processes: u32,
-    /// None inherits an existing pool, or detects available logical CPUs once.
+    /// None preserves an explicit reservation or detects CPUs on idle startup.
     pub cpu_millis: Option<u64>,
-    /// None inherits an existing pool, or reserves 75% of host RAM once.
+    /// None preserves an explicit reservation or detects RAM on idle startup.
     pub memory_bytes: Option<u64>,
     pub default_cpu_millis: u64,
     pub default_memory_bytes: u64,
@@ -70,6 +70,11 @@ pub struct LocalResourceCapacity {
 pub(super) struct Settings {
     pub pool_id: String,
     pub capacity: LocalResourceCapacity,
+    // Older pools do not record the origin. Preserve their reservations.
+    #[serde(default)]
+    pub automatic_cpu: bool,
+    #[serde(default)]
+    pub automatic_memory: bool,
     pub default_cpu_millis: u64,
     pub default_memory_bytes: u64,
     pub starvation_guard_ms: u64,
@@ -77,7 +82,7 @@ pub(super) struct Settings {
     pub user_environment: Option<UserEnvironmentResources>,
 }
 impl LocalResourcePoolConfig {
-    pub(super) fn resolve(&self, previous: Option<&Settings>) -> Result<Settings> {
+    pub(super) fn resolve(&self, previous: Option<&Settings>, idle: bool) -> Result<Settings> {
         if self.pool_id.is_empty()
             || self.pool_id.len() > 128
             || !self
@@ -87,16 +92,18 @@ impl LocalResourcePoolConfig {
         {
             return Err(invalid("resource pool_id must be an ASCII identifier"));
         }
+        let automatic_cpu = self.cpu_millis.is_none() && previous.is_none_or(|p| p.automatic_cpu);
+        let automatic_memory = self.memory_bytes.is_none() && previous.is_none_or(|p| p.automatic_memory);
         let cpu_millis = match self
             .cpu_millis
-            .or_else(|| previous.map(|p| p.capacity.cpu_millis))
+            .or_else(|| previous.filter(|_| !(idle && automatic_cpu)).map(|p| p.capacity.cpu_millis))
         {
             Some(value) => value,
             None => std::thread::available_parallelism()?.get() as u64 * 1000,
         };
         let memory_bytes = match self
             .memory_bytes
-            .or_else(|| previous.map(|p| p.capacity.memory_bytes))
+            .or_else(|| previous.filter(|_| !(idle && automatic_memory)).map(|p| p.capacity.memory_bytes))
         {
             Some(value) => value,
             None => total_memory()?.saturating_mul(3) / 4,
@@ -148,6 +155,8 @@ impl LocalResourcePoolConfig {
             }
         }
         Ok(Settings {
+            automatic_cpu,
+            automatic_memory,
             pool_id: self.pool_id.clone(),
             capacity: LocalResourceCapacity {
                 max_processes,

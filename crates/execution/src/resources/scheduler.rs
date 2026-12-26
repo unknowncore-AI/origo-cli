@@ -266,7 +266,7 @@ mod tests {
             }),
             ..Default::default()
         }
-        .resolve(None)
+        .resolve(None, true)
         .unwrap()
     }
 

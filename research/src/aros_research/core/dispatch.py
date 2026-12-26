@@ -404,6 +404,13 @@ def dispatch(service, session_id, *, command_ids=None):
         try:
             _dispatch_command(service, command, payload, deferred_budgets)
         except Exception as exc:
+            # A busy database defers this owner until the next worker poll.
+            # Keep the command pending with the same ID, even if the gateway
+            # already replied. Other owners can still make progress.
+            from aros_research.continuation_errors import category
+            if category(exc) == "contention":
+                blocked.add(owner)
+                continue
             with service.store.transaction(session_id):
                 service.db.execute("UPDATE research_outbox SET error=:error WHERE command_id=:id AND state='pending'",
                                    {"error": f"{type(exc).__name__}: {exc}", "id": command["command_id"]})

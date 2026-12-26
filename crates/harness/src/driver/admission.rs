@@ -74,8 +74,9 @@ impl Harness {
                     return Ok(None);
                 }
                 snapshot.status = RunStatus::Waiting;
-                snapshot.waiting_reason = Some(if pressure.iter().any(|item| item["scope"] == "budget_group") { "budget_group" } else { "budget" }.into());
-                snapshot.error = Some(budgets::wait_error(pressure, forecast.request_tokens.filter(|_| forecast.input_only)));
+                let (reason, error) = budgets::wait_decision(pressure, forecast.request_tokens.filter(|_| forecast.input_only));
+                snapshot.waiting_reason = Some(reason.into());
+                snapshot.error = Some(error);
                 emit(transaction, snapshot, RunEventKind::StatusChanged, json!({"status":snapshot.status,"waiting_reason":snapshot.waiting_reason,"error":snapshot.error}))?;
                 return Ok(None);
             }

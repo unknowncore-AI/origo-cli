@@ -186,23 +186,30 @@ pub(crate) fn admission_pressure(
 }
 
 pub(crate) fn wait_error(pressure: Vec<Value>, input: Option<u64>) -> ErrorInfo {
+    wait_decision(pressure, input).1
+}
+
+pub(crate) fn wait_decision(pressure: Vec<Value>, input: Option<u64>) -> (&'static str, ErrorInfo) {
+    // A live hold in the group cannot fix a shortfall in the Run itself.
     let blocked = input.and_then(|tokens| pressure.iter().find_map(|item| {
         let left = item["remaining_before_reservations"].as_u64()?;
-        let scope = if item["scope"] == "run" { "Run" } else { "shared" };
-        (tokens > left).then_some((tokens, left, scope))
+        (tokens > left).then_some((tokens, left, item["scope"] == "budget_group"))
     }));
-    let (code, message) = match blocked {
-        Some((tokens, left, scope)) => (
-            "budget_input_too_large",
-            format!("The estimated input needs {tokens} tokens. The {scope} allowance has {left} left after reported and estimated usage. Reduce the input or increase the limit."),
-        ),
+    let (shared, code, message) = match blocked {
+        Some((tokens, left, shared)) => {
+            let scope = if shared { "shared" } else { "Run" };
+            (shared, "budget_input_too_large",
+             format!("The estimated input needs {tokens} tokens. The {scope} allowance has {left} left after reported and estimated usage. Reduce the input or increase the limit."))
+        }
         None => (
+            pressure.iter().any(|row| row["scope"] == "budget_group"),
             "budget_headroom_reserved",
             "Available model allowance is reserved for in-flight requests and retained closing work.".into(),
         ),
     };
-    ErrorInfo { code: code.into(), message, retryable: true,
-        details: [("token_budgets".into(), Value::Array(pressure))].into() }
+    let reason = if shared { "budget_group" } else { "budget" };
+    (reason, ErrorInfo { code: code.into(), message, retryable: true,
+        details: [("token_budgets".into(), Value::Array(pressure))].into() })
 }
 
 // Refused before generation. Keep the unknown usage and original forecast
@@ -805,6 +812,16 @@ mod tests {
         assert_eq!(row["retained_estimate_tokens"], 350);
         assert_eq!(row["remaining_before_reservations"], 150);
         assert_eq!(row["remaining_tokens_upper_bound"], 50);
+    }
+
+    #[test]
+    fn report_the_limit_that_would_still_block_after_live_calls_end() {
+        let run = json!({"scope":"run", "remaining_before_reservations":80});
+        let group = json!({"scope":"budget_group", "remaining_before_reservations":200});
+        let (reason, error) = wait_decision(vec![run, group], Some(100));
+        assert_eq!(reason, "budget");
+        assert_eq!(error.code, "budget_input_too_large");
+        assert!(error.message.contains("Run allowance"));
     }
 
     #[test]

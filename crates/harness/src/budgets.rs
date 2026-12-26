@@ -13,7 +13,7 @@ mod reservations;
 mod settlements;
 pub(crate) use settlements::{Owner as BudgetOwner, Settlements};
 pub(crate) use reservations::{group_pressure as group_reservation_pressure, group_released as group_reservation_released,
-    admission_pressure, release_rejected, wait_error, operation_estimate, pressure as reservation_pressure, provisional as provisional_usage,
+    admission_pressure, release_rejected, wait_decision, wait_error, operation_estimate, pressure as reservation_pressure, provisional as provisional_usage,
     released as reservation_released, request_forecast, retain as retain_reservation,
     terminal as terminal_reservation, RequestForecast};
 

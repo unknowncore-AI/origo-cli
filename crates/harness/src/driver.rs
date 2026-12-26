@@ -308,7 +308,9 @@ impl Harness {
                         .collect::<Result<Vec<_>>>()?;
                     let mut forecast = budgets::request_forecast(&snapshot, &selected_model, estimate.as_ref(), pending.is_some(),
                         crate::output_continuation::unfinished_response(&snapshot.messages).is_some());
-                    if forecast.request_tokens.is_none() && harness.has_limited_group(&snapshot)? {
+                    if forecast.request_tokens.is_none()
+                        && (snapshot.spec.budget.max_total_tokens.is_some() || harness.has_limited_group(&snapshot)?)
+                    {
                         forecast.request_tokens = Some(crate::context_pressure::prepared_input_tokens(&request)?);
                         forecast.input_only = true;
                     }

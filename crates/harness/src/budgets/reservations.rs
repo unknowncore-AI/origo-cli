@@ -170,16 +170,28 @@ pub(crate) fn admission_pressure(
     Ok(pressure)
 }
 
+// A finished call without reported usage retains its estimate. With no request
+// in flight, waiting for another completion cannot return these tokens.
+// Closing reservations are distinct and can still be released by other Runs.
+fn input_allowance(item: &Value) -> Option<u64> {
+    let left = item["remaining_before_reservations"].as_u64()?;
+    if item["in_flight_attempts"] == 0 && item["unknown_attempts"].as_u64().unwrap_or(0) > 0 {
+        Some(left.saturating_sub(item["provisional_attempt_tokens"].as_u64()?))
+    } else {
+        Some(left)
+    }
+}
+
 pub(crate) fn wait_error(pressure: Vec<Value>, input: Option<u64>) -> ErrorInfo {
     let blocked = input.and_then(|tokens| pressure.iter().find_map(|item| {
-        let left = item["remaining_before_reservations"].as_u64()?;
+        let left = input_allowance(item)?;
         let scope = if item["scope"] == "run" { "Run" } else { "shared" };
         (tokens > left).then_some((tokens, left, scope))
     }));
     let (code, message) = match blocked {
         Some((tokens, left, scope)) => (
             "budget_input_too_large",
-            format!("The estimated input needs {tokens} tokens. The {scope} allowance has {left} left before reservations."),
+            format!("The estimated input needs {tokens} tokens. The {scope} allowance has {left} left after accounting for earlier calls."),
         ),
         None => (
             "budget_headroom_reserved",
@@ -438,6 +450,30 @@ mod tests {
             assert_eq!(provisional(&db, "group", true).unwrap(), 1_600);
             assert_eq!(other_closing(&db, "group", "b").unwrap().0, 3_500);
         }
+    }
+
+    #[test]
+    fn missing_usage_blocks_input_only_after_the_outstanding_call_finishes() {
+        let fixture = Fixture::new(Some(1_000));
+        fixture.run("holder");
+        fixture.run("next");
+        let (turn, attempt) = fixture.admit("holder", None, &forecast(700, 0, 0)).unwrap();
+        let next = RequestForecast { request_tokens: Some(400), input_only: true, ..Default::default() };
+        assert!(fixture.admit("next", None, &next).is_none());
+        let waiting = fixture.harness.get_run("next").unwrap();
+        assert_eq!(waiting.error.unwrap().code, "budget_headroom_reserved");
+
+        fixture.settle("holder", &turn, &attempt, None);
+        let db = fixture.harness.inner.store.reader().unwrap();
+        let pressure = group_pressure(&db, "group", 1_000, Some(400)).unwrap().unwrap();
+        assert_eq!(pressure["unknown_attempts"], 1);
+        assert_eq!(pressure["known_total_tokens"], 0);
+        assert_eq!(pressure["in_flight_attempts"], 0);
+        assert_eq!(input_allowance(&pressure), Some(300));
+        let error = wait_error(vec![pressure], Some(400));
+        assert_eq!(error.code, "budget_input_too_large");
+        assert!(error.message.contains("300"));
+        assert!(group_pressure(&db, "group", 1_000, Some(300)).unwrap().is_none());
     }
 
     #[test]

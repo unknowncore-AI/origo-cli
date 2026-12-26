@@ -114,7 +114,7 @@ enum Command {
     },
     /// Talk to a participant in a session.
     Chat(research::ChatArgs),
-    /// List, read and transfer workspace files.
+    /// Work with paths relative to the connected workspace. Use plain paths, not workspace:/// URIs.
     Files {
         #[command(subcommand)]
         command: files::FilesCommand,

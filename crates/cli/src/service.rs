@@ -90,7 +90,8 @@ pub struct UpArgs {
     /// Choose the research directory on first start. Later starts reuse the saved workspace.
     #[arg(long)]
     workspace: Option<PathBuf>,
-    /// Local process access outside the workspace. Omit to keep the saved mode (initially read_write).
+    /// Local program access outside the workspace. This does not extend file commands or mounts.
+    /// Omit to keep the saved mode (initially read_write).
     #[arg(long, value_name = "none|read|read_write")]
     external_access: Option<aros_protocol::ExternalAccess>,
     #[arg(long, env = "ORIGO_HOST_BINARY")]
@@ -450,6 +451,12 @@ fn output(receipt: &ServiceReceipt, json: bool) -> Result<()> {
         writeln!(io::stdout().lock(), "{}", serde_json::to_string(receipt)?)?;
     } else {
         let mut output = io::stdout().lock();
+        if receipt.instance_id.is_none() && receipt.state == "stopped" && receipt.error.is_none() {
+            writeln!(output, "No managed instance recorded.\nData: {}\nDefault workspace: {}",
+                receipt.data_dir, receipt.workspace_root)?;
+            writeln!(output, "If reopening existing work, check the selected directory and storage first.")?;
+            return Ok(());
+        }
         writeln!(output, "Research service: {}", receipt.state)?;
         if let Some(id) = &receipt.instance_id {
             writeln!(output, "Instance: {id}")?;
@@ -462,6 +469,9 @@ fn output(receipt: &ServiceReceipt, json: bool) -> Result<()> {
             "Workspace: {}\nData: {}",
             receipt.workspace_root, receipt.data_dir
         )?;
+        if receipt.state == "stopped" && !Path::new(&receipt.workspace_root).is_dir() {
+            writeln!(output, "Cannot access the saved workspace. Check the mount and permissions before starting.")?;
+        }
         for process in &receipt.processes {
             writeln!(
                 output,

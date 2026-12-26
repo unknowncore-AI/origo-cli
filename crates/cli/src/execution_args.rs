@@ -72,8 +72,10 @@ pub struct RunArgs {
     /// Stable identity for retries; omitted identities are generated once.
     #[arg(long)]
     execution_id: Option<String>,
+    /// Working directory relative to the backend workspace, independent of the CLI directory.
     #[arg(long, default_value = ".")]
     cwd: String,
+    /// Choose a location from `exec backends`. Check mounts and remote paths on that backend.
     #[arg(long)]
     backend_id: Option<String>,
     /// Exact reference returned by `exec environments`.

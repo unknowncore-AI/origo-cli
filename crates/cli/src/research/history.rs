@@ -22,6 +22,9 @@ pub struct HistoryArgs {
 
 pub(super) fn run(api: &ResearchApi, args: HistoryArgs) -> Result<()> {
     let mut query = vec![("limit", args.limit.to_string())];
+    if !args.json {
+        query.push(("include_selections", "true".into()));
+    }
     for (name, cursor) in [("before", args.before), ("after", args.after)] {
         if let Some(cursor) = cursor {
             query.push((name, cursor.to_string()));

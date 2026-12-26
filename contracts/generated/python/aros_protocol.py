@@ -2718,10 +2718,15 @@ class ResearchReplyRetryReceipt(TypedDict):
     generation: int
     run_id: str
 
+class ResearchDecisionSelection(TypedDict):
+    question_id: str
+    selected_options: list[str]
+
 class ResearchMessage(TypedDict):
     id: str
     seq: int
     active_number: NotRequired[int]
+    decision_answers: NotRequired[list[ResearchDecisionSelection]]
     session_id: str
     actor: str
     human_user_id: NotRequired[str | None]

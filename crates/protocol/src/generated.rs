@@ -10384,11 +10384,29 @@ impl Default for ResearchReplyRetryReceipt {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ResearchDecisionSelection {
+    pub question_id: String,
+    pub selected_options: Vec<String>,
+}
+
+impl Default for ResearchDecisionSelection {
+    fn default() -> Self {
+        Self {
+            question_id: Default::default(),
+            selected_options: Default::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ResearchMessage {
     pub id: String,
     pub seq: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_number: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_answers: Option<Vec<ResearchDecisionSelection>>,
     pub session_id: String,
     pub actor: String,
     #[serde(default)]
@@ -10426,6 +10444,7 @@ impl Default for ResearchMessage {
             id: Default::default(),
             seq: Default::default(),
             active_number: Default::default(),
+            decision_answers: Default::default(),
             session_id: Default::default(),
             actor: Default::default(),
             human_user_id: Default::default(),

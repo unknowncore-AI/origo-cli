@@ -132,6 +132,22 @@ pub(super) fn published_files(message: &Value) -> impl Iterator<Item = String> +
         })
 }
 
+fn reply_answers<'a>(message: &'a Value, decisions: &'a Value) -> Option<&'a [Value]> {
+    if message["kind"] != "decision_reply" || message["actor"] != "human" {
+        return None;
+    }
+    if let Some(answers) = message["decision_answers"].as_array() {
+        return Some(answers);
+    }
+    // Reopened chats already carry decisions, even if the question is off the page.
+    let session = message["session_id"].as_str()?;
+    let number = message["active_number"].as_u64()?;
+    let decision = decisions.as_array()?.iter().find(|d| {
+        d["session_id"] == session && d["active_number"] == number && d["status"] == "resolved"
+    })?;
+    decision["answers"].as_array().map(Vec::as_slice)
+}
+
 fn render_message(message: &Value, skip_goal: bool, decisions: &Value) -> String {
     let mut actor = actor(field(message, "actor")).to_owned();
     if field(message, "actor") == "human" {
@@ -171,6 +187,14 @@ fn render_message(message: &Value, skip_goal: bool, decisions: &Value) -> String
             kind => Some(format!("[{}]", plain(kind))),
         })
         .collect();
+    if let Some(answers) = reply_answers(message, decisions) {
+        for (index, answer) in answers.iter().enumerate() {
+            if let Some(values) = answer["selected_options"].as_array().filter(|v| !v.is_empty()) {
+                let choices = values.iter().map(Value::to_string).collect::<Vec<_>>().join(", ");
+                content.push(format!("Selected for question {}: {choices}", index + 1));
+            }
+        }
+    }
     for source in message["sources"].as_array().into_iter().flatten() {
         content.push(format!(
             "Source: {} · {} / {} / {}",
@@ -811,6 +835,30 @@ pub(super) fn sessions(sessions: &Value, start_hint: &str) -> String {
 mod status_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reply_only_pages_keep_selected_values_separate_from_the_original_text() {
+        let answers = json!([
+            {"question_id":"z","selected_options":[]},
+            {"question_id":"a","selected_options":["near, IR","visible"]}
+        ]);
+        let mut reply = json!({"actor":"human","kind":"decision_reply","session_id":"here",
+            "active_number":1,"content":[{"type":"text","text":"1. Detector?\nSpectrum\n2. Bands?\n- Spectrum"}]});
+        let mut decisions = json!([
+            {"session_id":"elsewhere","active_number":1,"status":"resolved",
+             "answers":[{"question_id":"z","selected_options":["other"]}]},
+            {"session_id":"here","active_number":1,"status":"resolved","answers":answers}
+        ]);
+        let original = message(&reply);
+        let selected = format!("{original}\nSelected for question 2: \"near, IR\", \"visible\"");
+        assert_eq!(history_message(&reply, &decisions), selected);
+        decisions[1]["answers"] = Value::Null;
+        assert_eq!(history_message(&reply, &decisions), original);
+        reply["decision_answers"] = answers;
+        assert_eq!(message(&reply), selected);
+        reply["kind"] = json!("communication");
+        assert_eq!(message(&reply), original);
+    }
 
     #[test]
     fn file_only_reply_keeps_the_published_version_and_its_own_path() {

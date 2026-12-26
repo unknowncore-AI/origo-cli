@@ -5,12 +5,12 @@ from aros_research.context.meta_trace import output_object, result_text
 from .publication import is_response
 
 
-def messages(service, items):
+def messages(service, items, *, include_selections=False):
     from aros_research.core.decisions import annotate
     from aros_research.human_identity import attributed
     if items:
         items = [attributed(item) for item in items]
-        annotate(service, items[0]["session_id"], items)
+        annotate(service, items[0]["session_id"], items, include_selections=include_selections)
     candidates = {}
     for item in items:
         content = item["content"]

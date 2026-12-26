@@ -41,7 +41,7 @@ def _conversation_text(dialect):
 
 
 def conversation(service, session_id, *, before=None, after=None, limit=80, message_ids=None, query=None,
-                 publication_run_id=None, response_step_id=None, include_work=True):
+                 publication_run_id=None, response_step_id=None, include_work=True, include_selections=False):
     if limit < 1 or limit > 1000:
         raise ValueError("Page size must be between 1 and 1000")
     if before is not None and after is not None:
@@ -104,7 +104,7 @@ def conversation(service, session_id, *, before=None, after=None, limit=80, mess
     items = [reply_message(session, decode(row, "content")) for row in rows[:limit]]
     items = outputs.messages(service, items)
     from .spirit.publication_view import messages as published_messages
-    items = published_messages(service, items)
+    items = published_messages(service, items, include_selections=include_selections)
     if include_work and response_step_id is None:
         from .work_views import messages as message_work
         items = message_work(service, session_id, items)

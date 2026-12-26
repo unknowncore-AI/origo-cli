@@ -1,4 +1,4 @@
-use super::Result;
+use super::{store::Store, Result};
 use aros_execution::{EntryKind, Workspace, WorkspaceEntry};
 use fs2::FileExt;
 use std::{fs, io::Read, path::Path};
@@ -99,11 +99,47 @@ pub(super) fn supervise(config: &super::config::Config) -> Result<fs::File> {
     Ok(owner(&files, Some(expected))?.0)
 }
 
+pub(super) const PENDING_OWNER: &str = "workspace-claim.json";
+
+// A stopped service releases its lock but keeps its workspace. Only allow
+// first startup to resume a claim made by this very same state directory.
+fn initial_owner(files: &Workspace, store: &Store) -> Result<String> {
+    let marker = files.bind_entry(OWNER, false)?;
+    let pending = store.read::<(std::path::PathBuf, String)>(PENDING_OWNER)?;
+    let pending = pending
+        .filter(|(root, _)| root == files.root())
+        .map(|(_, id)| id);
+    let occupied = || {
+        format!(
+        "Workspace {} belongs to existing research. Reopen it with the original --data-dir or choose a new --workspace.",
+        files.root().display()
+    )
+    };
+    if marker.kind()?.is_some() {
+        return pending.ok_or_else(|| occupied().into());
+    }
+    // Older workspaces may have session files but no owner marker.
+    match fs::read_dir(files.root().join("Sessions")) {
+        Ok(mut entries) => {
+            if entries.next().transpose()?.is_some() {
+                return Err(occupied().into());
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error.into()),
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    store.write(PENDING_OWNER, &(files.root(), &id))?;
+    files.write(OWNER, id.as_bytes(), Some(""))?;
+    Ok(id)
+}
+
 // The launcher holds the layout lock through startup. The detached supervisor
 // takes the owner lock before starting either service and keeps it until exit.
 pub(super) fn prepare_start(
     root: &Path,
     identity: &mut Option<String>,
+    initial: Option<&Store>,
 ) -> Result<(fs::File, fs::File)> {
     let files = Workspace::open_existing(root)?;
     let entry = files
@@ -115,6 +151,9 @@ pub(super) fn prepare_start(
             )
         })?;
     let layout = claim(&files, &entry)?;
+    if let Some(store) = initial {
+        *identity = Some(initial_owner(&files, store)?);
+    }
     let (lease, id) = owner(&files, identity.as_deref())?;
     *identity = Some(id);
     for (name, old, current) in [
@@ -287,8 +326,30 @@ pub(super) fn directory_alias(source: &Path, destination: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn stopped_workspace_requires_its_own_state_even_after_interrupted_setup() {
+        let disk = tempfile::tempdir().unwrap();
+        let root = disk.path().join("workspace");
+        fs::create_dir_all(&root).unwrap();
+        let a = Store::open(&disk.path().join("one")).unwrap();
+        let b = Store::open(&disk.path().join("two")).unwrap();
+        let mut id = None;
+        drop(prepare_start(&root, &mut id, Some(&a)).unwrap());
+        let mut retry = None;
+        assert!(prepare_start(&root, &mut None, Some(&b)).is_err());
+        drop(prepare_start(&root, &mut retry, Some(&a)).unwrap());
+        assert_eq!(retry, id);
+        fs::remove_file(a.root.join(PENDING_OWNER)).unwrap();
+        drop(prepare_start(&root, &mut id, None).unwrap());
+        assert!(prepare_start(&root, &mut None, Some(&b)).is_err());
+        fs::create_dir_all(root.join("Sessions/first")).unwrap();
+        fs::remove_file(root.join(OWNER)).unwrap();
+        assert!(prepare_start(&root, &mut None, Some(&b)).is_err());
+        assert!(!root.join(OWNER).exists());
+    }
+
     fn prepare(root: &Path) -> Result<()> {
-        prepare_start(root, &mut None).map(drop)
+        prepare_start(root, &mut None, None).map(drop)
     }
 
     #[test]
@@ -296,21 +357,21 @@ mod tests {
         let first = tempfile::tempdir().unwrap();
         let second = tempfile::tempdir().unwrap();
         let mut id = None;
-        let (layout, lease) = prepare_start(first.path(), &mut id).unwrap();
+        let (layout, lease) = prepare_start(first.path(), &mut id, None).unwrap();
         let files = Workspace::open_existing(first.path()).unwrap();
         assert!(owner(&files, id.as_deref()).is_err());
         drop(lease);
-        assert!(prepare_start(first.path(), &mut None).is_err());
+        assert!(prepare_start(first.path(), &mut None, None).is_err());
         let supervisor = owner(&files, id.as_deref()).unwrap();
         drop(layout);
-        assert!(prepare_start(first.path(), &mut None).is_err());
+        assert!(prepare_start(first.path(), &mut None, None).is_err());
         let mut other = None;
-        drop(prepare_start(second.path(), &mut other).unwrap());
+        drop(prepare_start(second.path(), &mut other, None).unwrap());
         assert_ne!(id, other);
-        assert!(prepare_start(second.path(), &mut id).is_err());
+        assert!(prepare_start(second.path(), &mut id, None).is_err());
         drop(supervisor);
         let mut reopened = None;
-        drop(prepare_start(first.path(), &mut reopened).unwrap());
+        drop(prepare_start(first.path(), &mut reopened, None).unwrap());
         assert_eq!(reopened, id);
     }
 
@@ -338,7 +399,7 @@ mod tests {
         fs::rename(&detached, &volume).unwrap();
         let (restored, mut id) = select(&workspace, root.path(), None).unwrap();
         assert_eq!(restored, fs::canonicalize(&workspace).unwrap());
-        drop(prepare_start(&restored, &mut id).unwrap());
+        drop(prepare_start(&restored, &mut id, None).unwrap());
         assert!(id.is_some());
     }
 

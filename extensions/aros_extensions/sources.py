@@ -453,8 +453,20 @@ class ExtensionSources:
         return value
 
     def search(self, query="", kind=None, source_id=None, cursor=None, limit=30, environment=None, refresh=False):
-        if kind not in {None, "skill", "plugin", "mcp"} or not isinstance(limit, int) or not 1 <= limit <= 100:
-            raise PackageError("provide skill/mcp/plugin and a page size from 1 to 100")
+        if query is None:
+            query = ""
+        if not isinstance(query, str):
+            raise PackageError("query must be text")
+        if kind not in (None, "skill", "plugin", "mcp"):
+            raise PackageError("kind must be skill, plugin or mcp")
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise PackageError("limit must be an integer from 1 to 100")
+        if environment is not None and not isinstance(environment, bool):
+            raise PackageError("environment must be true or false")
+        if source_id is not None and (not isinstance(source_id, str) or not source_id.strip()):
+            raise PackageError("source_id must name a source or be omitted")
+        if cursor is not None and not isinstance(cursor, str):
+            raise PackageError("cursor must be the next_cursor from a search")
         if not isinstance(refresh, bool):
             raise PackageError("refresh must be true or false")
         sources = [source for source in self.list()["sources"] if source_id is None or source["source_id"] == source_id]
@@ -482,7 +494,9 @@ class ExtensionSources:
         if cursor:
             try:
                 position = json.loads(base64.urlsafe_b64decode(cursor))
-                if position["signature"] != signature or position["index"] < 0 or position["offset"] < 0:
+                if (position["signature"] != signature
+                        or type(position["index"]) is not int or not 0 <= position["index"] < len(sources)
+                        or type(position["offset"]) is not int or position["offset"] < 0):
                     raise ValueError()
             except (ValueError, KeyError, TypeError):
                 raise PackageError("extension sources changed or search cursor is invalid; search again") from None

@@ -162,7 +162,7 @@ pub(crate) fn admission_pressure(
     let mut pressure = Vec::new();
     let run = &snapshot.spec.run_id;
     if let Some(limit) = snapshot.spec.budget.max_total_tokens {
-        pressure.extend(observe(db, run, None, limit, required, true)?);
+        pressure.extend(observe(db, run, None, limit, required, !input_only)?);
     }
     if let Some(limit) = group_limit {
         pressure.extend(observe(db, run, snapshot.spec.budget_group_id.as_deref(), limit, required, !input_only)?);
@@ -171,14 +171,17 @@ pub(crate) fn admission_pressure(
 }
 
 pub(crate) fn wait_error(pressure: Vec<Value>, input: Option<u64>) -> ErrorInfo {
-    let available = pressure.iter().find(|item| item["scope"] == "budget_group")
-        .and_then(|item| item["remaining_before_reservations"].as_u64());
-    let (code, message) = match (input, available) {
-        (Some(tokens), Some(left)) if tokens > left => (
+    let blocked = input.and_then(|tokens| pressure.iter().find_map(|item| {
+        let left = item["remaining_before_reservations"].as_u64()?;
+        let scope = if item["scope"] == "run" { "Run" } else { "shared" };
+        (tokens > left).then_some((tokens, left, scope))
+    }));
+    let (code, message) = match blocked {
+        Some((tokens, left, scope)) => (
             "budget_input_too_large",
-            format!("The estimated input needs {tokens} tokens. The shared allowance has {left} left before reservations."),
+            format!("The estimated input needs {tokens} tokens. The {scope} allowance has {left} left before reservations."),
         ),
-        _ => (
+        None => (
             "budget_headroom_reserved",
             "Available model allowance is reserved for in-flight requests and retained closing work.".into(),
         ),
@@ -741,6 +744,26 @@ mod tests {
         let usage = fixture.harness.run_usage_summary("run").unwrap();
         assert_eq!(usage.known_total_tokens, 0);
         assert_eq!(usage.unknown_attempt_ids, [attempt]);
+    }
+
+    #[test]
+    fn first_input_is_checked_against_the_runs_own_allowance() {
+        let fixture = Fixture::new(None);
+        fixture.run("limited");
+        let mut snapshot = fixture.harness.get_run("limited").unwrap();
+        snapshot.spec.budget_group_id = None;
+        snapshot.spec.budget.max_total_tokens = Some(100);
+        let db = fixture.harness.inner.store.reader().unwrap();
+        let check = |tokens| admission_pressure(&db, &snapshot, None, Some(tokens), true).unwrap();
+        assert!(check(100).is_empty());
+        let pressure = check(101);
+        assert_eq!(pressure.len(), 1);
+        assert_eq!(pressure[0]["scope"], "run");
+        let error = wait_error(pressure, Some(101));
+        assert_eq!(error.code, "budget_input_too_large");
+        assert!(error.message.contains("Run allowance"));
+        // Historical output estimates alone must not veto a request.
+        assert!(admission_pressure(&db, &snapshot, None, Some(101), false).unwrap().is_empty());
     }
 
     #[test]

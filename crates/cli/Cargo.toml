@@ -1,6 +1,6 @@
 [package]
 name = "origo-cli"
-version = "0.1.0-preview.1"
+version = "0.1.0-preview.2"
 edition = "2021"
 publish = false
 description = "Start an autonomous study with a research objective or return to an existing session."

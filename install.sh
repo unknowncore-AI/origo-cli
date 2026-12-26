@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-release=0.1.0-preview.1
-archive=qiushi-engine-cli-linux-x64-cloaking.tgz
+release=0.1.0-preview.2
+archive=qiushi-engine-cli-linux-x64.tgz
 url="https://github.com/unknowncore-AI/qiushi-engine-cli/releases/download/v$release/$archive"
 bundle=${BASH_SOURCE[0]:-}
 if [[ -n $bundle ]]; then bundle=$(dirname "$(readlink -f "$bundle")"); fi

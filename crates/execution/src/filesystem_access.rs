@@ -55,6 +55,8 @@ pub fn ensure_filesystem_access(access: ExternalAccess) -> Result<()> {
     let mut options = ExecutorOptions::default();
     options.software_catalog = None;
     options.policy.filesystem = access.into();
+    options.policy.network = crate::product_worker::migration_network(access);
+    let isolated = options.policy.network == crate::ProcessNetwork::Isolated;
     options.policy.private_paths = vec![control.clone()];
     let executor =
         LocalExecutor::open_with_options(&workspace, control.join("execution"), options)?;
@@ -87,8 +89,9 @@ pub fn ensure_filesystem_access(access: ExternalAccess) -> Result<()> {
             .capture(Vec::new(), Duration::from_secs(10), 2048)?;
         if !result.status.success() {
             return Err(invalid(format!(
-                "{} access could not be enforced by this Runtime ({})",
+                "{} access could not be enforced by this Runtime{} ({})",
                 access.as_str(),
+                if isolated { " with the isolated network required to reopen extensions" } else { "" },
                 result.status
             )));
         }

@@ -67,6 +67,12 @@ def capture_execution_environments(service, run, step):
             {"step": step["id"], "run": run["id"], "content": encode(frozen)})
 
 
+def _capture_matches(checkpoint, run_id):
+    # Only a Run-specific command can establish a mismatch.
+    command = (checkpoint.get("workspace_capture") or {}).get("command_id", "")
+    return not command.startswith("step-files:") or command == f"step-files:{run_id}"
+
+
 def capture_run(service, run):
     if run["kind"] != "core" or run["status"] != "completed":
         return
@@ -89,11 +95,13 @@ def capture_run(service, run):
     with service.store.transaction(run["session_id"]):
         session = service.store.require("research_sessions", run["session_id"])
         step = service.store.require("research_steps", run["step_id"])
+        if step["run_id"] != run["id"] or step["status"] in {"committed", "cancelled"}:
+            return
         checkpoint = json.loads(step["checkpoint"])
         if checkpoint.get("workspace_snapshot_error", {}).get("run_id") == run["id"]:
             return
         request = checkpoint.get("workspace_capture")
-        if request is None:
+        if request is None or not _capture_matches(checkpoint, run["id"]):
             # Old prepared Steps may already have a Host receipt for cwd-only
             # capture. Their saved context has no Session-root declaration.
             cwd = checkpoint.get("working_directory") or session["working_directory"]
@@ -127,7 +135,8 @@ def capture_run(service, run):
             {"step": step["id"], "run": run["id"], "reference": encode(reference)})
         step = service.store.require("research_steps", run["step_id"])
         checkpoint = json.loads(step["checkpoint"])
-        if checkpoint.pop("workspace_snapshot_error", None) is not None:
+        if (step["run_id"] == run["id"] and step["status"] not in {"committed", "cancelled"}
+                and checkpoint.pop("workspace_snapshot_error", None) is not None):
             service.db.execute("UPDATE research_steps SET checkpoint=:checkpoint WHERE id=:id",
                                {"checkpoint": encode(checkpoint), "id": step["id"]})
 
@@ -191,6 +200,9 @@ def _fork(service, source_session, step_id, *, command_id, max_steps=None, max_t
         resolved_root = saved_request.pop("_resolved_session_directory", None)
         if existing and encode(saved_request) != encode(request):
             raise ValueError("Fork command already identifies a different request")
+        if not existing and not _capture_matches(checkpoint, step["run_id"]):
+            raise ValueError("The saved files belong to an earlier Run of this Step. "
+                             "Choose a Step with a matching snapshot to start a new fork.")
         destination = existing["session_id"] if existing else allocate_session_id(service.store) if session_id is None else session_id
         if not existing:
             validate_session_id(destination)

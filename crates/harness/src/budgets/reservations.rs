@@ -95,16 +95,29 @@ fn known_usage(db: &Connection, id: &str, group: bool) -> Result<(u64, u64, u64)
 }
 
 pub(crate) fn provisional(db: &Connection, id: &str, group: bool) -> Result<u64> {
+    let (live, retained) = estimates(db, id, group)?;
+    Ok(live.saturating_add(retained))
+}
+
+// Only the live portion can be released by waiting for a reply.
+fn estimates(db: &Connection, id: &str, group: bool) -> Result<(u64, u64)> {
     let selection = attempt_selection(group);
     let imported = imported_selection(group);
     let sql = format!("WITH amounts AS (SELECT a.status,u.total_tokens,u.estimated_total_tokens,COALESCE(u.total_tokens,COALESCE(u.input_tokens,0)+COALESCE(u.output_tokens,0)) AS known FROM attempt_usage u JOIN model_attempts a ON a.attempt_id=u.attempt_id WHERE {selection}
         UNION ALL SELECT status,total_tokens,NULL,COALESCE(total_tokens,COALESCE(input_tokens,0)+COALESCE(output_tokens,0))
-        FROM imported_attempt_usage WHERE status='requesting' AND {imported}) SELECT CAST(COALESCE(SUM(CASE WHEN status='requesting' THEN CASE WHEN COALESCE(estimated_total_tokens,0)>known THEN estimated_total_tokens ELSE known END WHEN total_tokens IS NULL AND estimated_total_tokens>known THEN estimated_total_tokens-known ELSE 0 END),0) AS BIGINT) FROM amounts");
-    let active: u64 = db.query_row(Sql::new("provisional attempt occupancy", &sql, &sql.replace("?1", "$1")), [id], |row| row.get(0))?;
+        FROM imported_attempt_usage WHERE status='requesting' AND {imported})
+        SELECT CAST(COALESCE(SUM(CASE WHEN COALESCE(estimated_total_tokens,0)>known THEN estimated_total_tokens
+                   ELSE known END) FILTER (WHERE status='requesting'),0) AS BIGINT),
+               CAST(COALESCE(SUM(estimated_total_tokens-known) FILTER (
+                   WHERE status!='requesting' AND total_tokens IS NULL AND estimated_total_tokens>known),0) AS BIGINT)
+        FROM amounts");
+    let (live, finished): (u64, u64) = db.query_row(
+        Sql::new("provisional attempt occupancy", &sql, &sql.replace("?1", "$1")),
+        [id], |row| Ok((row.get(0)?, row.get(1)?)))?;
     let retired: u64 = if group { db.query_row(Sql::new("retired provisional occupancy",
         "SELECT CAST(COALESCE(SUM(provisional_tokens),0) AS BIGINT) FROM retired_run_usage WHERE group_id=?1",
         "SELECT CAST(COALESCE(SUM(provisional_tokens),0) AS BIGINT) FROM retired_run_usage WHERE group_id=$1"), [id], |row| row.get(0))? } else { 0 };
-    Ok(active.saturating_add(retired))
+    Ok((live, finished.saturating_add(retired)))
 }
 
 fn other_closing(db: &Connection, group: &str, run: &str) -> Result<(u64, u64)> {
@@ -123,7 +136,8 @@ fn observe(
     competing_only: bool,
 ) -> Result<Option<Value>> {
     let id = group.unwrap_or(run);
-    let provisional = provisional(db, id, group.is_some())?;
+    let (live, retained) = estimates(db, id, group.is_some())?;
+    let provisional = live.saturating_add(retained);
     let (reserved, unknown_reservations) = match group {
         Some(group) => other_closing(db, group, run)?,
         None => (0, 0),
@@ -147,7 +161,8 @@ fn observe(
         "known_total_tokens": known, "provisional_attempt_tokens": provisional,
         "other_closing_tokens": reserved, "unknown_closing_reservations": unknown_reservations,
         "remaining_tokens_upper_bound": remaining, "requested_tokens": required,
-        "remaining_before_reservations": limit.saturating_sub(known),
+        "remaining_before_reservations": limit.saturating_sub(known.saturating_add(retained)),
+        "retained_estimate_tokens": retained,
         "unknown_attempts": unknown, "in_flight_attempts": in_flight
     })))
 }
@@ -170,28 +185,16 @@ pub(crate) fn admission_pressure(
     Ok(pressure)
 }
 
-// A finished call without reported usage retains its estimate. With no request
-// in flight, waiting for another completion cannot return these tokens.
-// Closing reservations are distinct and can still be released by other Runs.
-fn input_allowance(item: &Value) -> Option<u64> {
-    let left = item["remaining_before_reservations"].as_u64()?;
-    if item["in_flight_attempts"] == 0 && item["unknown_attempts"].as_u64().unwrap_or(0) > 0 {
-        Some(left.saturating_sub(item["provisional_attempt_tokens"].as_u64()?))
-    } else {
-        Some(left)
-    }
-}
-
 pub(crate) fn wait_error(pressure: Vec<Value>, input: Option<u64>) -> ErrorInfo {
     let blocked = input.and_then(|tokens| pressure.iter().find_map(|item| {
-        let left = input_allowance(item)?;
+        let left = item["remaining_before_reservations"].as_u64()?;
         let scope = if item["scope"] == "run" { "Run" } else { "shared" };
         (tokens > left).then_some((tokens, left, scope))
     }));
     let (code, message) = match blocked {
         Some((tokens, left, scope)) => (
             "budget_input_too_large",
-            format!("The estimated input needs {tokens} tokens. The {scope} allowance has {left} left after accounting for earlier calls."),
+            format!("The estimated input needs {tokens} tokens. The {scope} allowance has {left} left after reported and estimated usage. Reduce the input or increase the limit."),
         ),
         None => (
             "budget_headroom_reserved",
@@ -469,7 +472,7 @@ mod tests {
         assert_eq!(pressure["unknown_attempts"], 1);
         assert_eq!(pressure["known_total_tokens"], 0);
         assert_eq!(pressure["in_flight_attempts"], 0);
-        assert_eq!(input_allowance(&pressure), Some(300));
+        assert_eq!(pressure["remaining_before_reservations"], 300);
         let error = wait_error(vec![pressure], Some(400));
         assert_eq!(error.code, "budget_input_too_large");
         assert!(error.message.contains("300"));
@@ -780,6 +783,28 @@ mod tests {
         let usage = fixture.harness.run_usage_summary("run").unwrap();
         assert_eq!(usage.known_total_tokens, 0);
         assert_eq!(usage.unknown_attempt_ids, [attempt]);
+    }
+
+    #[test]
+    fn another_live_request_does_not_make_a_finished_estimate_releasable() {
+        let fixture = Fixture::new(Some(500));
+        for id in ["done", "live"] { fixture.run(id); }
+        let (turn, attempt) = fixture.admit("done", None, &forecast(350, 0, 0)).unwrap();
+        fixture.settle("done", &turn, &attempt, None);
+        let _live = fixture.admit("live", None, &forecast(100, 0, 0)).unwrap();
+        let db = fixture.harness.inner.store.reader().unwrap();
+        let check = |size| {
+            let row = group_pressure(&db, "group", 500, Some(size)).unwrap().unwrap();
+            wait_error(vec![row], Some(size))
+        };
+        assert_eq!(check(150).code, "budget_headroom_reserved");
+        let blocked = check(151);
+        assert_eq!(blocked.code, "budget_input_too_large");
+        let row = &blocked.details["token_budgets"][0];
+        assert_eq!(row["known_total_tokens"], 0);
+        assert_eq!(row["retained_estimate_tokens"], 350);
+        assert_eq!(row["remaining_before_reservations"], 150);
+        assert_eq!(row["remaining_tokens_upper_bound"], 50);
     }
 
     #[test]

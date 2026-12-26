@@ -148,6 +148,19 @@ Questions keep their numbers within a session. When a single question is open, t
 
 Reply from another terminal with `qiushi session answer 2 "use milliseconds" --session "$ID"`. Full question IDs from earlier versions still work.
 
+For a group of questions, get the question IDs and option values from `qiushi session show "$ID" --json`. Send one entry per question. Use an option's value when present, even when two options share a label. A text-only entry is valid.
+
+```sh
+qiushi session answer 2 --session "$ID" --answers-file - <<'JSON'
+[
+  {"question_id":"detector","selected_options":["ir"],"text":"Use a two-second exposure."},
+  {"question_id":"keep","selected_options":["raw","filtered"]}
+]
+JSON
+```
+
+Use a file path instead of `-` to read the array from disk. Plain-text answers stay plain text, including when they contain JSON.
+
 **Ctrl+P** and **Ctrl+N** recall earlier inputs. Start a message with `//` to send a literal leading slash. For terminal scrollback, use `qiushi chat --session ID --inline`.
 
 </details>

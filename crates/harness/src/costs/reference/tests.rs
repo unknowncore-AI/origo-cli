@@ -205,7 +205,8 @@ fn fixture(db: Connection) -> Connection {
     db.execute_batch(fixture_sql("CREATE TABLE runs(run_id TEXT PRIMARY KEY);CREATE TABLE turns(turn_id TEXT,run_id TEXT);CREATE TABLE model_operations(operation_key TEXT PRIMARY KEY,budget_group_id TEXT);CREATE TABLE model_attempts(attempt_id TEXT PRIMARY KEY,turn_id TEXT,operation_key TEXT,status TEXT,response TEXT,started_at TEXT DEFAULT '2026-11-04T12:00:00Z',request TEXT DEFAULT '{}' );CREATE TABLE attempt_models(attempt_id TEXT,config TEXT);CREATE TABLE attempt_usage(attempt_id TEXT,input_tokens BIGINT,output_tokens BIGINT,usage_source TEXT);CREATE TABLE run_budget_groups(run_id TEXT,group_id TEXT);CREATE TABLE retired_run_usage(run_id TEXT PRIMARY KEY,group_id TEXT,usage TEXT,costs TEXT);CREATE TABLE events(run_id TEXT,seq INTEGER,event TEXT);INSERT INTO runs VALUES('r'),('other');INSERT INTO turns VALUES('t','r'),('t2','other');INSERT INTO run_budget_groups VALUES('r','g');")).unwrap();
     if db.is_postgres() {
         db.execute_batch(fixture_sql(
-            "ALTER TABLE model_attempts ADD COLUMN row_order BIGSERIAL",
+            "ALTER TABLE model_attempts ADD COLUMN row_order BIGSERIAL;
+             ALTER TABLE events ADD COLUMN index_data TEXT",
         ))
         .unwrap();
     }
@@ -234,7 +235,23 @@ fn fixture(db: Connection) -> Connection {
         )
         .unwrap();
     }
-    db.execute(fixture_sql("INSERT INTO events VALUES('r',1,$1)"),[json!({"kind":"model_delta","data":{"attempt_id":"stream","data":{"usage":raw["usage"]}}}).to_string()]).unwrap();
+    let delta = aros_protocol::RunEvent {
+        run_id: "r".into(),
+        seq: 1,
+        kind: aros_protocol::RunEventKind::ModelDelta,
+        data: json!({"attempt_id": "stream", "data": {"usage": raw["usage"]}}),
+        ..Default::default()
+    };
+    let body = serde_json::to_string(&delta).unwrap();
+    if db.is_postgres() {
+        let index = crate::store::content_index::event(&delta).unwrap();
+        db.execute(
+            fixture_sql("INSERT INTO events(run_id,seq,event,index_data) VALUES('r',1,$1,$2)"),
+            [body, index],
+        ).unwrap();
+    } else {
+        db.execute(fixture_sql("INSERT INTO events(run_id,seq,event) VALUES('r',1,$1)"), [body]).unwrap();
+    }
     super::super::initialize(&db).unwrap();
     db
 }

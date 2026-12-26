@@ -337,7 +337,15 @@ fn postgres_purge_and_offline_transfer_preserve_retired_usage() {
     h.submit_run(run).unwrap();
     {
         let db = h.inner.store.connection.lock().unwrap();
-        db.execute_batch(Sql::new("fixture imported consumption","INSERT INTO imported_attempt_usage(attempt_id,run_id,source_id,source_attempt_id,status,input_tokens,output_tokens,total_tokens,payload,projection) VALUES('a','original','source','a','completed',7,3,10,'{}','{}');", "")).unwrap();
+        let cost = AttemptCost { attempt_id: "a".into(), ..Default::default() };
+        db.execute(
+            Sql::new(
+                "fixture imported consumption",
+                "INSERT INTO imported_attempt_usage(attempt_id,run_id,source_id,source_attempt_id,status,input_tokens,output_tokens,total_tokens,payload,projection) VALUES('a','original','source','a','completed',7,3,10,'{}',?1)",
+                "",
+            ),
+            [serde_json::to_string(&cost).unwrap()],
+        ).unwrap();
     }
     let before = h.budget_group("shared").unwrap().usage;
     h.purge_runs("first", &scope(), &[], Some("session"))

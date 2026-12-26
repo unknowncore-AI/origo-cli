@@ -43,7 +43,7 @@ use serde_json::{json, Value};
 use std::{
     error::Error,
     io::{self, IsTerminal, Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -247,7 +247,11 @@ pub enum SessionCommand {
     /// Answer a question by number within --session, or by its original ID.
     Answer {
         decision_id: String,
-        text: String,
+        /// Plain text, or - to read plain text from stdin.
+        text: Option<String>,
+        /// JSON array of answers with question_id, selected_options and/or text. Use - for stdin.
+        #[arg(long, value_name = "FILE", required_unless_present = "text", conflicts_with = "text")]
+        answers_file: Option<PathBuf>,
         #[arg(long)]
         session: Option<String>,
         #[arg(long)]
@@ -758,6 +762,24 @@ fn number(value: &Value, key: &str) -> Result<u64> {
     value[key]
         .as_u64()
         .ok_or_else(|| format!("research response has no unsigned {key}").into())
+}
+
+fn input_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+    if path == Path::new("-") {
+        return Ok(serde_json::from_reader(io::stdin().lock())?);
+    }
+    let file = std::fs::File::open(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    Ok(serde_json::from_reader(file)?)
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct QuestionAnswer {
+    question_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    selected_options: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    text: String,
 }
 
 fn input_text(text: String) -> Result<String> {
@@ -1276,9 +1298,14 @@ pub fn run_scoped(api: ResearchApi, command: SessionCommand) -> Result<()> {
             decision_id: reference,
             session,
             text,
+            answers_file,
             command_id,
             json,
         } => {
+            let reply = match answers_file {
+                Some(path) => json!({"answers": input_json::<Vec<QuestionAnswer>>(&path)?}),
+                None => json!({"answer": input_text(text.ok_or("Provide text or --answers-file.")?)?}),
+            };
             let scope = session.as_deref().or_else(|| api.shared.as_ref()?.session.as_deref());
             let snapshot;
             let id = match scope {
@@ -1294,7 +1321,7 @@ pub fn run_scoped(api: ResearchApi, command: SessionCommand) -> Result<()> {
             print(
                 &api.command(
                     &["decisions", id, "resolve"],
-                    json!({"answer":input_text(text)?}),
+                    reply,
                     command_id,
                 )?,
                 json,

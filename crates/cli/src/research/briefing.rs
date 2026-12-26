@@ -104,14 +104,7 @@ pub(super) fn sources(
     let mut selected = Vec::new();
     let mut seen = HashSet::new();
     for path in paths {
-        let selection = if path == Path::new("-") {
-            serde_json::from_reader(std::io::stdin().lock())?
-        } else {
-            serde_json::from_reader(
-                fs::File::open(&path)
-                    .map_err(|e| format!("Cannot read sources {}: {e}", path.display()))?,
-            )?
-        };
+        let selection = super::input_json(&path)?;
         let records = parse_selection(selection)?;
         if records.is_empty() {
             return Err(format!("No sources selected in {}.", path.display()).into());

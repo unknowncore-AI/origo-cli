@@ -203,6 +203,7 @@ def step_view(service, session_id, step_id, *, view="full"):
     if view == "record":
         row = service.store.one(f"""SELECT id,session_id,loop_id,ordinal,role,phase,status,run_id,
             meta_trace,artifacts,error,created_at,committed_at,
+            {json_text(service.db.dialect, 'checkpoint', 'workspace_capture', 'command_id')} AS capture_command,
             CASE WHEN trace_record IS NULL THEN {json_text(service.db.dialect, 'checkpoint', 'outputs')}
                 ELSE {json_text(service.db.dialect, 'trace_record', 'outputs')} END AS outputs
             FROM research_steps WHERE id=:step AND session_id=:session""",
@@ -210,6 +211,7 @@ def step_view(service, session_id, step_id, *, view="full"):
         if row is None:
             raise KeyError(step_id)
         result = decode(row, "meta_trace", "artifacts", "outputs")
+        result["outputs"] = outputs.visible_files(result["outputs"], result.pop("capture_command"), result["run_id"])
     else:
         row = service.store.require("research_steps", step_id)
         if row["session_id"] != session_id:

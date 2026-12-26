@@ -4,9 +4,24 @@ import json
 import posixpath
 from urllib.parse import unquote, urlsplit
 
+from .storage.sql import json_text
+
 
 OPERATION = "message_outputs"
 PREFIX = "message-outputs:"
+
+
+def capture_matches(command, run_id):
+    """Legacy snapshots without a Run-specific command retain their original scope."""
+    return (not run_id or not isinstance(command, str) or not command.startswith("step-files:")
+            or command == "step-files:" + run_id)
+
+
+def visible_files(result, command, run_id):
+    if not result or capture_matches(command, run_id):
+        return result
+    # Keep the authored citation. Never turn a mismatched archive into a live file.
+    return {**result, "files": [f for f in result.get("files", []) if f.get("mode") != "snapshot"]}
 
 
 def authored(run, record, *, checkpoint=None):
@@ -134,8 +149,31 @@ def messages(service, items):
                 f"SELECT id,result FROM research_commands WHERE operation=:operation AND id IN ({placeholders})",
                 {"operation": OPERATION, **params}):
             saved[row["id"]] = json.loads(row["result"])
+    # Only messages with archived files need the capture identity. Read one
+    # scalar per Run and leave the original publications untouched.
+    runs = list({entry["source_run_id"] for entry in saved.values()
+                 if entry and entry.get("source_run_id")
+                 and any(f.get("mode") == "snapshot" for f in entry.get("files", []))})
+    captures = {}
+    for start in range(0, len(runs), 500):
+        params = {f"r{i}": run for i, run in enumerate(runs[start:start + 500])}
+        keys = ",".join(":" + key for key in params)
+        command = json_text(service.db.dialect, "s.checkpoint", "workspace_capture", "command_id")
+        rows = service.store.all(f"""SELECT r.id, {command} AS capture FROM research_runs r
+            JOIN research_steps s ON s.id=r.step_id AND s.run_id=r.id WHERE r.id IN ({keys})""", params)
+        captures.update((row["id"], row["capture"]) for row in rows)
+    for key, entry in saved.items():
+        run = entry and entry.get("source_run_id")
+        if run in captures:
+            saved[key] = visible_files(entry, captures[run], run)
     return [{**item, "outputs": saved.get(PREFIX + item["id"])} for item in items]
 
 
 def step(item):
-    return {**item, "outputs": deepcopy((item.get("checkpoint") or {}).get("outputs"))}
+    checkpoint = item.get("checkpoint") or {}
+    command = (checkpoint.get("workspace_capture") or {}).get("command_id")
+    run = item.get("run_id")
+    result = visible_files(checkpoint.get("outputs"), command, run)
+    if not capture_matches(command, run):
+        item = {**item, "checkpoint": {**checkpoint, "outputs": result, "workspace_snapshot": None}}
+    return {**item, "outputs": deepcopy(result)}

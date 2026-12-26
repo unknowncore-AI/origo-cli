@@ -9,6 +9,7 @@ from .context.meta_trace import parse_meta_trace, result_text
 from .core.store import encode, identity, now, validate_session_id
 from .core.session_ids import allocate_session_id
 from .database import migrate
+from .outputs import capture_matches
 from .storage.locks import OperationBusy
 from .storage.sql import json_text
 from .trace_files import file_lock
@@ -68,9 +69,7 @@ def capture_execution_environments(service, run, step):
 
 
 def _capture_matches(checkpoint, run_id):
-    # Only a Run-specific command can establish a mismatch.
-    command = (checkpoint.get("workspace_capture") or {}).get("command_id", "")
-    return not command.startswith("step-files:") or command == f"step-files:{run_id}"
+    return capture_matches((checkpoint.get("workspace_capture") or {}).get("command_id"), run_id)
 
 
 def capture_run(service, run):
@@ -200,9 +199,11 @@ def _fork(service, source_session, step_id, *, command_id, max_steps=None, max_t
         resolved_root = saved_request.pop("_resolved_session_directory", None)
         if existing and encode(saved_request) != encode(request):
             raise ValueError("Fork command already identifies a different request")
-        if not existing and not _capture_matches(checkpoint, step["run_id"]):
+        if existing and existing["state"] == "completed":
+            return service.snapshot(existing["session_id"])
+        if not _capture_matches(checkpoint, step["run_id"]):
             raise ValueError("The saved files belong to an earlier Run of this Step. "
-                             "Choose a Step with a matching snapshot to start a new fork.")
+                             "Choose a Step with a matching workspace snapshot.")
         destination = existing["session_id"] if existing else allocate_session_id(service.store) if session_id is None else session_id
         if not existing:
             validate_session_id(destination)
@@ -218,8 +219,6 @@ def _fork(service, source_session, step_id, *, command_id, max_steps=None, max_t
                 {"command": command_id, "request": encode({**request, "_resolved_target_directory": target,
                     "_resolved_working_directory": working_directory,
                     "_resolved_session_directory": restored_session_directory}), "session": destination})
-        elif existing["state"] == "completed":
-            return service.snapshot(destination)
         else:
             # Old pending commands may already have restored this legacy path.
             # Continue that exact side effect instead of changing its destination.
